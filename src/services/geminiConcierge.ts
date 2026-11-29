@@ -238,16 +238,30 @@ async function callServerAiAssistant(payload: Record<string, unknown>): Promise<
     body: JSON.stringify(payload),
   });
 
-  const data = (await response.json()) as {
+  const rawText = await response.text().catch(() => '');
+  let data: {
     text?: string;
     error?: string;
     errorCode?: string;
-  };
+  } = {};
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText) as {
+        text?: string;
+        error?: string;
+        errorCode?: string;
+      };
+    } catch {
+      data = {};
+    }
+  }
 
   if (!response.ok || !data.text) {
-    const err = new Error(
-      data.error || 'تعذر الاتصال بخدمة المساعد الذكي على الخادم حالياً.'
-    ) as Error & { errorCode?: string };
+    const fallbackMsg =
+      response.status === 404
+        ? 'نقطة خدمة المساعد الذكي غير متاحة في بيئة التشغيل الحالية. يمكنك استخدام الفلاتر اليدوية أو زر واتساب.'
+        : 'تعذر الاتصال بخدمة المساعد الذكي على الخادم حالياً.';
+    const err = new Error(data.error || fallbackMsg) as Error & { errorCode?: string };
     err.errorCode = data.errorCode;
     throw err;
   }

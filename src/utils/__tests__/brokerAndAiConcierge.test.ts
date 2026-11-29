@@ -139,4 +139,42 @@ describe('AI Concierge JSON parsing, Auto-Responder ground truth, and Broker Sui
     expect(ad).toContain('https://agzstay.com/chalet/chalet-broker-1');
     expect(ad).toContain('#AgzStay');
   });
+
+  it('handles server AI error diagnostics and non-JSON 404 responses safely in geminiConcierge', async () => {
+    const { askPropertyAutoResponderWithGemini, parseEgyptianSearchQueryWithGemini } =
+      await import('@/services/geminiConcierge');
+    const prevFetch = globalThis.fetch;
+
+    try {
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            errorCode: 'gemini_referrer_restricted',
+            error: 'مفتاح GEMINI_API_KEY مقيّد بنطاق موقع (HTTP Referrer)',
+          }),
+          { status: 502 }
+        )) as typeof fetch;
+
+      const conciergeRes = await parseEgyptianSearchQueryWithGemini('شاليه في الساحل 3 غرف');
+      expect(conciergeRes.data).toBeNull();
+      expect(conciergeRes.error).toContain('HTTP Referrer');
+
+      globalThis.fetch = (async () => new Response('<html>404 Not Found</html>', { status: 404 })) as typeof fetch;
+
+      const unit = makeBrokerChalet();
+      const responderRes = await askPropertyAutoResponderWithGemini({
+        chalet: unit,
+        sameOwnerUnits: [],
+        history: [{ role: 'assistant', text: 'أهلاً بك' }],
+        userMessage: 'هل متاح غداً؟',
+        currentCheckIn: '2026-07-15',
+        currentCheckOut: '2026-07-18',
+        currentGuests: 4,
+      });
+      expect(responderRes.data).toBeNull();
+      expect(responderRes.error).toContain('غير متاحة');
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
 });

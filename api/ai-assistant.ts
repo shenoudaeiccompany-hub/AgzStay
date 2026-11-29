@@ -10,8 +10,141 @@ interface VercelResponse extends ServerResponse {
   json(data: unknown): void;
 }
 
-const GEMINI_ENDPOINT =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'] as const;
+
+function sanitizeApiKey(raw: string | undefined): string {
+  return (raw || '')
+    .trim()
+    .replace(/^["']+/, '')
+    .replace(/["']+$/, '')
+    .trim();
+}
+
+function buildGeminiUrl(model: string, apiKey: string): string {
+  return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+}
+
+function normalizeAutoResponderContents(
+  rawHistory: unknown[],
+  userMessage: string
+): Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> {
+  const normalized: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+
+  for (const item of rawHistory) {
+    if (!item || typeof item !== 'object') continue;
+    const rawText = (item as { text?: unknown }).text;
+    if (typeof rawText !== 'string' || !rawText.trim()) continue;
+    const role: 'user' | 'model' =
+      (item as { role?: unknown }).role === 'assistant' ||
+      (item as { role?: unknown }).role === 'model'
+        ? 'model'
+        : 'user';
+
+    // Gemini REST API requires conversation history to start with a 'user' turn
+    if (normalized.length === 0 && role === 'model') {
+      continue;
+    }
+
+    const text = rawText.trim().slice(0, 800);
+    const prev = normalized[normalized.length - 1];
+    if (prev && prev.role === role) {
+      prev.parts[0].text = `${prev.parts[0].text}\n${text}`.slice(0, 1400);
+    } else {
+      normalized.push({ role, parts: [{ text }] });
+    }
+  }
+
+  const prev = normalized[normalized.length - 1];
+  if (prev && prev.role === 'user') {
+    prev.parts[0].text = `${prev.parts[0].text}\n${userMessage}`.slice(0, 1400);
+  } else {
+    normalized.push({ role: 'user', parts: [{ text: userMessage }] });
+  }
+
+  return normalized;
+}
+
+function mapGeminiErrorToArabic(status: number, rawBodyText: string): {
+  errorCode: string;
+  message: string;
+  retryableWithNextModel: boolean;
+} {
+  let detail = '';
+  let apiStatus = '';
+  try {
+    const parsed = JSON.parse(rawBodyText) as {
+      error?: { message?: string; status?: string };
+    };
+    detail = parsed.error?.message || '';
+    apiStatus = parsed.error?.status || '';
+  } catch {
+    detail = rawBodyText.slice(0, 200);
+  }
+
+  const lower = `${apiStatus} ${detail}`.toLowerCase();
+
+  if (
+    status === 400 &&
+    (lower.includes('api key not valid') ||
+      lower.includes('api_key_invalid') ||
+      lower.includes('invalid api key'))
+  ) {
+    return {
+      errorCode: 'gemini_invalid_key',
+      message:
+        'مفتاح GEMINI_API_KEY المضاف على الخادم غير صالح. تأكد من نسخ المفتاح الصحيح من Google AI Studio بدون مسافات أو علامات تنصيص ثم أعد النشر.',
+      retryableWithNextModel: false,
+    };
+  }
+
+  if (status === 401 || status === 403 || lower.includes('permission_denied')) {
+    if (lower.includes('referer') || lower.includes('referrer')) {
+      return {
+        errorCode: 'gemini_referrer_restricted',
+        message:
+          'مفتاح GEMINI_API_KEY مقيّد بنطاق موقع (HTTP Referrer) لذا يرفض الخادم استخدامه (403). قم بإزالة قيود النطاق من المفتاح في Google Cloud أو أنشئ مفتاحاً غير مقيد ثم أعد النشر.',
+        retryableWithNextModel: false,
+      };
+    }
+    return {
+      errorCode: 'gemini_permission_denied',
+      message:
+        'مفتاح GEMINI_API_KEY مرفوض من جوجل (403): تأكد من صلاحية المفتاح وتفعيل Generative Language API في مشروع Google Cloud.',
+      retryableWithNextModel: false,
+    };
+  }
+
+  if (status === 429 || lower.includes('resource_exhausted') || lower.includes('quota')) {
+    return {
+      errorCode: 'gemini_quota_exceeded',
+      message:
+        'تم تجاوز الحد المسموح لطلبات Gemini API مؤقتاً (429). يرجى الانتظار دقيقة ثم المحاولة مجدداً أو مراجعة الحصة في Google AI Studio.',
+      retryableWithNextModel: true,
+    };
+  }
+
+  if (status === 404 || lower.includes('not found') || lower.includes('is not supported')) {
+    return {
+      errorCode: 'gemini_model_unavailable',
+      message: 'نموذج المساعد الذكي غير متاح لهذا المفتاح حالياً (404).',
+      retryableWithNextModel: true,
+    };
+  }
+
+  if (status >= 500) {
+    return {
+      errorCode: 'gemini_upstream_error',
+      message: `خدمة Gemini مزدحمة مؤقتاً (${status}). يرجى المحاولة بعد قليل.`,
+      retryableWithNextModel: true,
+    };
+  }
+
+  return {
+    errorCode: 'gemini_bad_request',
+    message: `تعذر معالجة طلب المساعد الذكي من خادم Gemini (رمز ${status}).`,
+    retryableWithNextModel: false,
+  };
+}
 
 async function readJsonBody(req: VercelRequest): Promise<Record<string, unknown>> {
   if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
@@ -43,7 +176,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     return;
   }
 
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const apiKey = sanitizeApiKey(process.env.GEMINI_API_KEY);
   if (!apiKey) {
     res.status(503);
     res.json({
@@ -58,15 +191,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   try {
     body = await readJsonBody(req);
   } catch (err) {
-    const msg = err instanceof Error && err.message === 'payload_too_large'
-      ? 'حجم الطلب كبير جداً.'
-      : 'صيغة الطلب غير صالحة.';
+    const msg =
+      err instanceof Error && err.message === 'payload_too_large'
+        ? 'حجم الطلب كبير جداً.'
+        : 'صيغة الطلب غير صالحة.';
     res.status(400);
     res.json({ error: msg });
     return;
   }
 
-  const mode = body.mode === 'auto_responder' ? 'auto_responder' : body.mode === 'concierge' ? 'concierge' : null;
+  const mode =
+    body.mode === 'auto_responder'
+      ? 'auto_responder'
+      : body.mode === 'concierge'
+      ? 'concierge'
+      : null;
   if (!mode) {
     res.status(400);
     res.json({ error: 'نوع المساعد غير محدد.' });
@@ -175,18 +314,7 @@ ${JSON.stringify(groundTruth).slice(0, 20000)}
   "suggested_alternative_unit_ids": ["unit-id"]
 }`;
 
-    const contents = [
-      ...rawHistory
-        .filter(
-          (item): item is { role?: string; text?: string } =>
-            Boolean(item && typeof item === 'object' && typeof (item as { text?: unknown }).text === 'string')
-        )
-        .map((t) => ({
-          role: t.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: String(t.text).slice(0, 800) }],
-        })),
-      { role: 'user', parts: [{ text: userMessage }] },
-    ];
+    const contents = normalizeAutoResponderContents(rawHistory, userMessage);
 
     geminiPayload = {
       systemInstruction: { parts: [{ text: systemInstruction }] },
@@ -198,46 +326,86 @@ ${JSON.stringify(groundTruth).slice(0, 20000)}
     };
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  let lastMappedError: {
+    errorCode: string;
+    message: string;
+    retryableWithNextModel: boolean;
+  } | null = null;
 
-  try {
-    const response = await fetch(`${GEMINI_ENDPOINT}?key=${encodeURIComponent(apiKey)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(geminiPayload),
-      signal: controller.signal,
-    });
+  for (const model of GEMINI_MODELS) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 14000);
 
-    if (!response.ok) {
-      res.status(response.status === 401 || response.status === 403 ? 502 : 502);
-      res.json({
-        error: 'تعذر التواصل مع خدمة المساعد الذكي على الخادم حالياً. يرجى المحاولة بعد قليل.',
+    try {
+      const response = await fetch(buildGeminiUrl(model, apiKey), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(geminiPayload),
+        signal: controller.signal,
       });
-      return;
-    }
 
-    const data = (await response.json()) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
-      }>;
-    };
-    const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-    if (!text.trim()) {
-      res.status(502);
-      res.json({ error: 'لم يعد المساعد الذكي بمحتوى صالح.' });
-      return;
-    }
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => '');
+        const mapped = mapGeminiErrorToArabic(response.status, errBody);
+        console.error('[ai-assistant] Gemini upstream error', {
+          model,
+          status: response.status,
+          errorCode: mapped.errorCode,
+        });
+        lastMappedError = mapped;
+        if (mapped.retryableWithNextModel) {
+          continue;
+        }
+        res.status(502);
+        res.json({
+          errorCode: mapped.errorCode,
+          error: mapped.message,
+        });
+        return;
+      }
 
-    res.status(200);
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ text });
-  } catch {
-    res.status(504);
-    res.json({
-      error: 'انتهت مهلة الاتصال بالمساعد الذكي، يرجى المحاولة مرة أخرى.',
-    });
-  } finally {
-    clearTimeout(timeout);
+      const data = (await response.json()) as {
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string }> };
+        }>;
+      };
+      const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+      if (!text.trim()) {
+        lastMappedError = {
+          errorCode: 'gemini_empty_response',
+          message: 'لم يعد المساعد الذكي بمحتوى صالح.',
+          retryableWithNextModel: true,
+        };
+        continue;
+      }
+
+      res.status(200);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ text });
+      return;
+    } catch (err) {
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      console.error('[ai-assistant] Fetch exception', {
+        model,
+        isAbort,
+      });
+      lastMappedError = {
+        errorCode: isAbort ? 'gemini_timeout' : 'gemini_network_error',
+        message: isAbort
+          ? 'انتهت مهلة الاتصال بالمساعد الذكي، يرجى المحاولة مرة أخرى.'
+          : 'تعذر الوصول إلى خادم Gemini حالياً. يرجى المحاولة بعد قليل.',
+        retryableWithNextModel: true,
+      };
+    } finally {
+      clearTimeout(timeout);
+    }
   }
+
+  res.status(502);
+  res.json({
+    errorCode: lastMappedError?.errorCode ?? 'gemini_unavailable',
+    error:
+      lastMappedError?.message ??
+      'تعذر التواصل مع خدمة المساعد الذكي على الخادم حالياً. يرجى المحاولة بعد قليل.',
+  });
 }
