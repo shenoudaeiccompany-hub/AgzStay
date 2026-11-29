@@ -28,7 +28,10 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { ArabicDateRangeField } from '@/components/ArabicCalendarPicker';
+import {
+  ArabicDateRangeField,
+  InlineAvailabilityCalendar,
+} from '@/components/ArabicCalendarPicker';
 import {
   AMENITIES,
   EDITABLE_ADVERTISER_ROLES,
@@ -51,6 +54,8 @@ import {
   fetchMySubscriptionSummary,
   fetchOwnerChalets,
   fetchOwnerContactRevealStats,
+  fetchOwnerViewAnalytics,
+  fetchBrokerCatalogProfile,
   getCurrentAuthUser,
   insertChaletWithContact,
   isValidEgyptianMobile,
@@ -63,9 +68,10 @@ import {
   updateChaletWithContact,
   updateMyPassword,
   updateMyProfile,
-  uploadPropertyImages,
+  uploadPropertyImagesWithStats,
   uploadVerificationDocumentFile,
   upsertChaletPricingRule,
+  upsertMyBrokerProfileRpc,
 } from '@/services/agzstayRepository';
 import type {
   AdvertiserRoleLabel,
@@ -77,6 +83,7 @@ import type {
   MySubscriptionSummary,
   OwnerRevealStats,
   OwnerVerificationRecord,
+  OwnerViewAnalytics,
   PropertyType,
   RouteSection,
   UserProfile,
@@ -88,6 +95,15 @@ import {
   formatArabicDate,
   formatIsoDate,
 } from '@/utils/bookingPricing';
+import {
+  buildBrokerSlug,
+  buildSocialMediaListingCopy,
+  getBrokerCatalogUrl,
+} from '@/utils/brokerCatalog';
+import {
+  extractChaletFeesFromRules,
+  formatExtraFeeRuleLines,
+} from '@/utils/chaletFilters';
 import { buildResponsiveImageAttributes } from '@/utils/imageOptimization';
 
 interface OwnerPortalProps {
@@ -116,6 +132,8 @@ interface UnitFormState {
   seasonalEnd: string;
   depositType: DepositType;
   depositValueText: string;
+  cleaningFeeText: string;
+  securityDepositText: string;
   bedrooms: string;
   bathrooms: string;
   maxGuests: string;
@@ -149,6 +167,8 @@ function createEmptyUnitForm(defaultPhone = '', defaultAdvType: AdvertiserTypeCo
     seasonalEnd: '',
     depositType: 'percent',
     depositValueText: '',
+    cleaningFeeText: '',
+    securityDepositText: '',
     bedrooms: '2',
     bathrooms: '1',
     maxGuests: '4',
@@ -165,6 +185,9 @@ function unitToFormState(unit: Chalet, fallbackPhone = ''): UnitFormState {
   const matchedCity = govCities.some((c) => c.name === unit.city);
   const cityAreas = matchedCity ? getAreasForCity(unit.governorate, unit.city) : [];
   const matchedArea = matchedCity && cityAreas.includes(unit.areaOrVillage);
+  const parsedFees = extractChaletFeesFromRules(unit.rules ?? []);
+  const effectiveCleaning = unit.cleaningFee ?? parsedFees.cleaningFee;
+  const effectiveSecurity = unit.securityDeposit ?? parsedFees.securityDeposit;
 
   return {
     title: unit.title,
@@ -186,12 +209,14 @@ function unitToFormState(unit: Chalet, fallbackPhone = ''): UnitFormState {
     seasonalEnd: unit.seasonalEnd ?? '',
     depositType: unit.depositType,
     depositValueText: unit.depositValue > 0 ? String(unit.depositValue) : '',
+    cleaningFeeText: effectiveCleaning > 0 ? String(effectiveCleaning) : '',
+    securityDepositText: effectiveSecurity > 0 ? String(effectiveSecurity) : '',
     bedrooms: String(unit.bedrooms || 1),
     bathrooms: String(unit.bathrooms || 1),
     maxGuests: String(unit.maxGuests || 2),
     areaSqmText: unit.areaSqm ? String(unit.areaSqm) : '',
     amenities: unit.amenities ?? [],
-    rulesText: (unit.rules ?? []).join('\n'),
+    rulesText: parsedFees.displayRules.join('\n'),
     images: unit.images ?? [],
     manualImageUrl: '',
   };
@@ -236,6 +261,11 @@ export function OwnerPortal({
   const [subSummary, setSubSummary] = useState<MySubscriptionSummary | null>(null);
   const [myVerification, setMyVerification] = useState<OwnerVerificationRecord | null>(null);
   const [revealStats, setRevealStats] = useState<OwnerRevealStats | null>(null);
+  const [viewAnalytics, setViewAnalytics] = useState<OwnerViewAnalytics | null>(null);
+  const [portfolioFilter, setPortfolioFilter] = useState<'all' | 'active' | 'featured' | 'pending'>('all');
+  const [brokerBio, setBrokerBio] = useState('');
+  const [savingBrokerBio, setSavingBrokerBio] = useState(false);
+  const [copiedCatalogUrl, setCopiedCatalogUrl] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [feedback, setFeedback] = useState<{
@@ -283,11 +313,13 @@ export function OwnerPortal({
         setVerPhone((prev) => prev || profRes.data?.phone || '');
       }
 
-      const [unitsRes, subRes, verRes, statsRes] = await Promise.all([
+      const [unitsRes, subRes, verRes, statsRes, viewsRes, brokerProf] = await Promise.all([
         fetchOwnerChalets(),
         fetchMySubscriptionSummary(),
         fetchMyOwnerVerification(),
         fetchOwnerContactRevealStats(),
+        fetchOwnerViewAnalytics(),
+        fetchBrokerCatalogProfile({ ownerId: user.id }),
       ]);
 
       if (unitsRes.error) {
@@ -311,6 +343,14 @@ export function OwnerPortal({
 
       if (!statsRes.error && statsRes.data) {
         setRevealStats(statsRes.data);
+      }
+
+      if (!viewsRes.error && viewsRes.data) {
+        setViewAnalytics(viewsRes.data);
+      }
+
+      if (brokerProf?.bio !== undefined) {
+        setBrokerBio(brokerProf.bio);
       }
     } finally {
       setLoading(false);
@@ -368,6 +408,33 @@ export function OwnerPortal({
     () => getAreasForCity(form.governorate, form.city),
     [form.governorate, form.city]
   );
+
+  const portfolioCounts = useMemo(() => {
+    const active = units.filter((u) => u.availabilityStatus === 'active').length;
+    const featured = units.filter((u) => u.isFeatured).length;
+    const pending = units.filter((u) => u.availabilityStatus !== 'active').length;
+    return { all: units.length, active, featured, pending };
+  }, [units]);
+
+  const filteredUnits = useMemo(() => {
+    switch (portfolioFilter) {
+      case 'active':
+        return units.filter((u) => u.availabilityStatus === 'active');
+      case 'featured':
+        return units.filter((u) => u.isFeatured);
+      case 'pending':
+        return units.filter((u) => u.availabilityStatus !== 'active');
+      case 'all':
+      default:
+        return units;
+    }
+  }, [portfolioFilter, units]);
+
+  const myCatalogSlug = useMemo(
+    () => buildBrokerSlug(profile?.name || authUser?.email || 'broker', authUser?.id),
+    [authUser?.email, authUser?.id, profile?.name]
+  );
+  const myCatalogUrl = useMemo(() => getBrokerCatalogUrl(myCatalogSlug), [myCatalogSlug]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -634,15 +701,23 @@ export function OwnerPortal({
     setUploadingImages(true);
     setFeedback(null);
     try {
-      const res = await uploadPropertyImages(files);
+      const res = await uploadPropertyImagesWithStats(files);
       if (res.error || !res.data) {
         setFeedback({ type: 'error', text: res.error ?? 'تعذر رفع الصور.' });
         return;
       }
+      const { urls, savedPercent } = res.data;
       setForm((prev) => ({
         ...prev,
-        images: [...prev.images, ...res.data],
+        images: [...prev.images, ...urls],
       }));
+      setFeedback({
+        type: 'success',
+        text:
+          savedPercent > 0
+            ? `تم ضغط ورفع ${urls.length.toLocaleString('ar-EG')} صور بصيغة WebP (توفير ${savedPercent.toLocaleString('ar-EG')}٪ من الحجم لتسريع التصفح).`
+            : `تم رفع ${urls.length.toLocaleString('ar-EG')} صور بصيغة WebP بنجاح.`,
+      });
     } finally {
       setUploadingImages(false);
     }
@@ -702,10 +777,23 @@ export function OwnerPortal({
     }
 
     const parsedDeposit = form.depositValueText.trim() ? Number(form.depositValueText) : 0;
-    const rules = form.rulesText
+    const parsedCleaningFee = form.cleaningFeeText.trim() ? Number(form.cleaningFeeText) : 0;
+    const parsedSecurityDeposit = form.securityDepositText.trim()
+      ? Number(form.securityDepositText)
+      : 0;
+    const customRules = form.rulesText
       .split('\n')
       .map((r) => r.trim())
       .filter(Boolean);
+    const rules = [
+      ...customRules,
+      ...formatExtraFeeRuleLines(
+        Number.isFinite(parsedCleaningFee) && parsedCleaningFee > 0 ? parsedCleaningFee : 0,
+        Number.isFinite(parsedSecurityDeposit) && parsedSecurityDeposit > 0
+          ? parsedSecurityDeposit
+          : 0
+      ),
+    ];
 
     const existingUnit = editingUnitId ? units.find((u) => u.id === editingUnitId) : undefined;
     const ownerDisplayName = profile?.name?.trim() || authUser.email.split('@')[0] || 'معلن AgzStay';
@@ -810,7 +898,7 @@ export function OwnerPortal({
     } catch {
       // fallback
     }
-    const text = buildOwnerMarketingCopy(unit, shareUrl);
+    const text = buildSocialMediaListingCopy(unit, shareUrl) || buildOwnerMarketingCopy(unit, shareUrl);
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
@@ -828,6 +916,38 @@ export function OwnerPortal({
       }, 2400);
     } catch {
       setCopiedMarketingUnitId(unit.id);
+    }
+  };
+
+  const handleCopyBrokerCatalogLink = async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(myCatalogUrl);
+      }
+      setCopiedCatalogUrl(true);
+      window.setTimeout(() => setCopiedCatalogUrl(false), 2400);
+    } catch {
+      setCopiedCatalogUrl(true);
+    }
+  };
+
+  const handleSaveBrokerBio = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authUser) return;
+    setSavingBrokerBio(true);
+    try {
+      const res = await upsertMyBrokerProfileRpc({
+        slug: myCatalogSlug,
+        displayName: profile?.name || authUser.email,
+        bio: brokerBio,
+      });
+      if (res.error) {
+        setFeedback({ type: 'error', text: res.error });
+        return;
+      }
+      setFeedback({ type: 'success', text: 'تم تحديث نبذة الكتالوج الخاص بك بنجاح.' });
+    } finally {
+      setSavingBrokerBio(false);
     }
   };
 
@@ -896,6 +1016,32 @@ export function OwnerPortal({
         setFeedback({ type: 'error', text: res.error });
         return;
       }
+      await loadOwnerData(authUser);
+      onDataChanged?.();
+    } finally {
+      setSavingCalendar(false);
+    }
+  };
+
+  const handleToggleSingleBlockedDate = async (unit: Chalet, dateIso: string) => {
+    if (!authUser || savingCalendar) return;
+    const alreadyBlocked = unit.blockedDates.includes(dateIso);
+    const nextBlocked = alreadyBlocked
+      ? unit.blockedDates.filter((d) => d !== dateIso)
+      : Array.from(new Set([...unit.blockedDates, dateIso])).sort();
+    setSavingCalendar(true);
+    try {
+      const res = await updateChaletWithContact(unit.id, { blockedDates: nextBlocked });
+      if (res.error) {
+        setFeedback({ type: 'error', text: res.error });
+        return;
+      }
+      setFeedback({
+        type: 'success',
+        text: alreadyBlocked
+          ? `تمت إتاحة يوم ${formatArabicDate(dateIso)} في التقويم.`
+          : `تم حجز/إغلاق يوم ${formatArabicDate(dateIso)} في التقويم.`,
+      });
       await loadOwnerData(authUser);
       onDataChanged?.();
     } finally {
@@ -1539,15 +1685,21 @@ export function OwnerPortal({
             </div>
           </div>
 
-          <div className="mt-4 grid grid-cols-3 gap-2.5">
+          <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             <div className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-3 text-center">
-              <span className="block text-[11px] font-semibold text-[#6B7280]">الإجمالي الكلي</span>
+              <span className="block text-[11px] font-semibold text-[#6B7280]">إجمالي المشاهدات</span>
+              <span className="mt-1 block text-xl font-bold text-[#1E3A5F]">
+                {(viewAnalytics?.totalViews ?? 0).toLocaleString('ar-EG')}
+              </span>
+            </div>
+            <div className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-3 text-center">
+              <span className="block text-[11px] font-semibold text-[#6B7280]">كشف الرقم (الكلي)</span>
               <span className="mt-1 block text-xl font-bold text-[#1E3A5F]">
                 {(revealStats?.totalReveals ?? 0).toLocaleString('ar-EG')}
               </span>
             </div>
             <div className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-3 text-center">
-              <span className="block text-[11px] font-semibold text-[#6B7280]">آخر ٧ أيام</span>
+              <span className="block text-[11px] font-semibold text-[#6B7280]">تفاعل آخر ٧ أيام</span>
               <span className="mt-1 block text-xl font-bold text-emerald-700">
                 {(revealStats?.revealsLast7Days ?? 0).toLocaleString('ar-EG')}
               </span>
@@ -1558,6 +1710,54 @@ export function OwnerPortal({
                 {(revealStats?.revealsLast30Days ?? 0).toLocaleString('ar-EG')}
               </span>
             </div>
+          </div>
+
+          {/* Dedicated Broker Catalog Share & Bio Bar */}
+          <div className="mt-4 rounded-xl border border-[#C5A880]/60 bg-[#FAF6F0] p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="block text-xs font-bold text-[#1E3A5F]">
+                  رابط الكتالوج الخاص بك (بدون إعلانات منافسين)
+                </span>
+                <span className="text-[11px] text-[#6B7280]" dir="ltr">
+                  /b/{myCatalogSlug}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopyBrokerCatalogLink()}
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                  copiedCatalogUrl
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                    : 'border-[#C5A880] bg-white text-[#1E3A5F] hover:bg-stone-50'
+                }`}
+              >
+                {copiedCatalogUrl ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5 text-[#C5A880]" />
+                )}
+                <span>{copiedCatalogUrl ? 'تم نسخ رابط الكتالوج' : 'نسخ رابط الكتالوج'}</span>
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveBrokerBio} className="mt-2.5 flex flex-col gap-2 sm:flex-row">
+              <input
+                type="text"
+                maxLength={250}
+                value={brokerBio}
+                onChange={(e) => setBrokerBio(e.target.value)}
+                placeholder="اكتب نبذة مختصرة عن مكتبك أو خبرتك لتظهر في صفحة الكتالوج..."
+                className="h-9 flex-1 rounded-lg border border-stone-200 bg-white px-3 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={savingBrokerBio}
+                className="h-9 shrink-0 rounded-lg bg-[#1E3A5F] px-3.5 text-xs font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+              >
+                {savingBrokerBio ? 'جاري الحفظ...' : 'حفظ النبذة'}
+              </button>
+            </form>
           </div>
         </section>
 
@@ -2048,6 +2248,38 @@ export function OwnerPortal({
               </div>
             </div>
 
+            {/* Optional Cleaning Fee & Refundable Security Deposit */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {!isMonthlySelected && (
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                    رسوم النظافة والتجهيز (ج.م) — اختياري
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={form.cleaningFeeText}
+                    onChange={(e) => setForm((p) => ({ ...p, cleaningFeeText: e.target.value }))}
+                    placeholder="مثال: 500"
+                    className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                  />
+                </div>
+              )}
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                  التأمين المسترد عند الاستلام (ج.م) — اختياري
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={form.securityDepositText}
+                  onChange={(e) => setForm((p) => ({ ...p, securityDepositText: e.target.value }))}
+                  placeholder="مثال: 2000"
+                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                />
+              </div>
+            </div>
+
             {/* Optional Flexible Weekend & Seasonal Pricing */}
             {!isMonthlySelected && (
               <div className="rounded-2xl border border-stone-200/70 bg-[#FAF9F6] p-4">
@@ -2336,12 +2568,47 @@ export function OwnerPortal({
         </section>
       )}
 
-      {/* Owner Units List */}
+      {/* Owner Units List + Quick Portfolio Filters */}
       <section className="mt-7">
-        <div className="mb-4 flex items-center justify-between">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-bold text-[#1E3A5F]">
-            وحداتي المنشورة ({units.length.toLocaleString('ar-EG')})
+            وحداتي المنشورة ({filteredUnits.length.toLocaleString('ar-EG')})
           </h2>
+
+          {units.length > 0 && (
+            <div
+              role="tablist"
+              aria-label="فلاتر محفظة الوحدات"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {(
+                [
+                  { id: 'all', label: 'الكل', count: portfolioCounts.all },
+                  { id: 'active', label: 'متاح حالياً', count: portfolioCounts.active },
+                  { id: 'featured', label: 'مميز', count: portfolioCounts.featured },
+                  { id: 'pending', label: 'بانتظار التفعيل', count: portfolioCounts.pending },
+                ] as const
+              ).map((tab) => {
+                const active = portfolioFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setPortfolioFilter(tab.id)}
+                    className={`min-h-[36px] rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                      active
+                        ? 'bg-[#1E3A5F] text-white shadow-xs'
+                        : 'border border-stone-200/80 bg-white text-[#6B7280] hover:border-[#C5A880] hover:text-[#1E3A5F]'
+                    }`}
+                  >
+                    {tab.label} ({tab.count.toLocaleString('ar-EG')})
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {loading && units.length === 0 ? (
@@ -2376,9 +2643,13 @@ export function OwnerPortal({
               <span>أضف وحدتك الأولى الآن</span>
             </button>
           </div>
+        ) : filteredUnits.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs font-semibold text-[#6B7280]">
+            لا توجد وحدات مطابقة لهذا التصنيف حالياً.
+          </div>
         ) : (
           <div className="space-y-4">
-            {units.map((unit) => {
+            {filteredUnits.map((unit) => {
               const isHidden = unit.availabilityStatus !== 'active';
               const isCalendarOpen = calendarUnitId === unit.id;
               return (
@@ -2432,18 +2703,29 @@ export function OwnerPortal({
                               معلن موثق
                             </span>
                           )}
-                          {revealStats?.perChalet[unit.id] && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E3A5F]">
-                              <Phone className="h-3 w-3 text-[#C5A880]" />
-                              كشف الرقم:{' '}
-                              {revealStats.perChalet[unit.id].totalReveals.toLocaleString('ar-EG')}
-                              {revealStats.perChalet[unit.id].revealsLast7Days > 0 && (
-                                <span className="text-emerald-700">
-                                  ({revealStats.perChalet[unit.id].revealsLast7Days.toLocaleString('ar-EG')} آخر ٧ أيام)
-                                </span>
-                              )}
-                            </span>
-                          )}
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E3A5F]">
+                            <Eye className="h-3 w-3 text-[#C5A880]" />
+                            المشاهدات:{' '}
+                            {(viewAnalytics?.perChaletViews[unit.id]?.totalViews ?? 0).toLocaleString(
+                              'ar-EG'
+                            )}
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E3A5F]">
+                            <Phone className="h-3 w-3 text-[#C5A880]" />
+                            كشف الرقم:{' '}
+                            {(revealStats?.perChalet[unit.id]?.totalReveals ?? 0).toLocaleString(
+                              'ar-EG'
+                            )}
+                            {(revealStats?.perChalet[unit.id]?.revealsLast7Days ?? 0) > 0 && (
+                              <span className="text-emerald-700">
+                                (
+                                {revealStats!.perChalet[unit.id].revealsLast7Days.toLocaleString(
+                                  'ar-EG'
+                                )}{' '}
+                                آخر ٧ أيام)
+                              </span>
+                            )}
+                          </span>
                         </div>
 
                         <h3 className="mt-1.5 text-base font-bold text-[#1F2937]">{unit.title}</h3>
@@ -2480,7 +2762,9 @@ export function OwnerPortal({
                           <Copy className="h-3.5 w-3.5 text-[#C5A880]" />
                         )}
                         <span>
-                          {copiedMarketingUnitId === unit.id ? 'تم نسخ الإعلان' : 'نسخ إعلان واتساب'}
+                          {copiedMarketingUnitId === unit.id
+                            ? 'تم نسخ الإعلان'
+                            : 'نسخ إعلان سوشيال ميديا'}
                         </span>
                       </button>
 
@@ -2533,40 +2817,66 @@ export function OwnerPortal({
                     </div>
                   </div>
 
-                  {/* Manual Calendar Blocker Panel */}
+                  {/* Interactive One-Click Calendar Blocker Panel */}
                   {isCalendarOpen && (
-                    <div className="mt-4 border-t border-stone-100 pt-4">
-                      <h4 className="text-xs font-bold text-[#1E3A5F]">
-                        حجب التواريخ المحجوزة أو المغلقة يدوياً
-                      </h4>
-                      <div className="mt-2.5 flex flex-col gap-3 sm:flex-row sm:items-end">
-                        <div className="flex-1">
-                          <ArabicDateRangeField
-                            checkInDate={blockStartDate}
-                            checkOutDate={blockEndDate}
-                            checkInLabel="من تاريخ"
-                            checkOutLabel="إلى تاريخ"
-                            allowClear={false}
-                            allowSameDay
-                            defaultSpanDays={0}
-                            onChange={(start, end) => {
-                              setBlockStartDate(start);
-                              setBlockEndDate(end || start);
-                            }}
+                    <div className="mt-4 space-y-4 border-t border-stone-100 pt-4">
+                      <div>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h4 className="text-xs font-bold text-[#1E3A5F]">
+                            تقويم التوافر المباشر (اضغط على أي يوم لتحديده كمحجوز أو إتاحته فوراً)
+                          </h4>
+                          {savingCalendar && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#1E3A5F]">
+                              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                              جاري الحفظ...
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-2.5">
+                          <InlineAvailabilityCalendar
+                            mode="owner-toggle"
+                            blockedDates={new Set(unit.blockedDates)}
+                            disabled={savingCalendar}
+                            onToggleDate={(dateIso) =>
+                              void handleToggleSingleBlockedDate(unit, dateIso)
+                            }
                           />
                         </div>
-                        <button
-                          type="button"
-                          disabled={savingCalendar}
-                          onClick={() => void handleAddBlockedDatesRange(unit)}
-                          className="h-11 shrink-0 rounded-xl bg-[#1E3A5F] px-5 text-xs font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
-                        >
-                          {savingCalendar ? 'جاري الحفظ...' : 'إغلاق التواريخ'}
-                        </button>
+                      </div>
+
+                      <div className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-3.5">
+                        <h4 className="text-xs font-bold text-[#1E3A5F]">
+                          أو حجب فترة تواريخ كاملة دفعة واحدة
+                        </h4>
+                        <div className="mt-2.5 flex flex-col gap-3 sm:flex-row sm:items-end">
+                          <div className="flex-1">
+                            <ArabicDateRangeField
+                              checkInDate={blockStartDate}
+                              checkOutDate={blockEndDate}
+                              checkInLabel="من تاريخ"
+                              checkOutLabel="إلى تاريخ"
+                              allowClear={false}
+                              allowSameDay
+                              defaultSpanDays={0}
+                              onChange={(start, end) => {
+                                setBlockStartDate(start);
+                                setBlockEndDate(end || start);
+                              }}
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            disabled={savingCalendar}
+                            onClick={() => void handleAddBlockedDatesRange(unit)}
+                            className="h-11 shrink-0 rounded-xl bg-[#1E3A5F] px-5 text-xs font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+                          >
+                            {savingCalendar ? 'جاري الحفظ...' : 'إغلاق الفترة'}
+                          </button>
+                        </div>
                       </div>
 
                       {unit.blockedDates.length > 0 && (
-                        <div className="mt-3 flex flex-wrap gap-1.5">
+                        <div className="flex flex-wrap gap-1.5">
                           {unit.blockedDates.map((iso) => (
                             <button
                               key={iso}

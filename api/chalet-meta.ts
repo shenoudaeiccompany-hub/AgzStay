@@ -22,6 +22,15 @@ interface ChaletMetaRow {
   bedrooms?: number;
   max_guests?: number;
   images?: string[] | null;
+  owner_id?: string | null;
+  owner_name?: string | null;
+}
+
+interface BrokerProfileMetaRow {
+  owner_id: string;
+  slug: string;
+  display_name?: string;
+  bio?: string;
 }
 
 function escapeHtml(value: string): string {
@@ -40,8 +49,8 @@ function safeJsonLd(data: unknown): string {
     .replace(/&/g, '\\u0026');
 }
 
-function getQueryId(req: VercelRequest): string {
-  const fromQuery = req.query?.id;
+function readParam(req: VercelRequest, name: string): string {
+  const fromQuery = req.query?.[name];
   if (typeof fromQuery === 'string' && fromQuery.trim()) {
     return fromQuery.trim();
   }
@@ -50,20 +59,42 @@ function getQueryId(req: VercelRequest): string {
   }
   try {
     const parsed = new URL(req.url ?? '/', 'https://agzstay.com');
-    const qId = parsed.searchParams.get('id');
-    if (qId) return qId.trim();
-    const match = parsed.pathname.match(/\/(?:unit|chalet)\/([^/]+)/);
-    return match?.[1] ?? '';
+    const qVal = parsed.searchParams.get(name);
+    if (qVal) return qVal.trim();
   } catch {
-    return '';
+    // ignore
   }
+  return '';
+}
+
+function resolveTarget(req: VercelRequest): { kind: 'chalet' | 'broker'; value: string } {
+  const brokerSlug = readParam(req, 'brokerSlug');
+  if (brokerSlug) return { kind: 'broker', value: brokerSlug };
+
+  const chaletId = readParam(req, 'id');
+  if (chaletId) return { kind: 'chalet', value: chaletId };
+
+  try {
+    const parsed = new URL(req.url ?? '/', 'https://agzstay.com');
+    const brokerMatch = parsed.pathname.match(/\/(?:b|host)\/([^/]+)/);
+    if (brokerMatch?.[1]) {
+      return { kind: 'broker', value: decodeURIComponent(brokerMatch[1]) };
+    }
+    const chaletMatch = parsed.pathname.match(/\/(?:unit|chalet)\/([^/]+)/);
+    if (chaletMatch?.[1]) {
+      return { kind: 'chalet', value: decodeURIComponent(chaletMatch[1]) };
+    }
+  } catch {
+    // ignore
+  }
+  return { kind: 'chalet', value: '' };
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   const proto = String(req.headers['x-forwarded-proto'] ?? 'https');
   const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? 'agzstay.com');
   const origin = `${proto}://${host}`;
-  const chaletId = getQueryId(req);
+  const target = resolveTarget(req);
 
   const supabaseUrl = (
     process.env.VITE_SUPABASE_URL ||
@@ -78,6 +109,113 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     process.env.SUPABASE_PUBLISHABLE_KEY ||
     '';
 
+  if (target.kind === 'broker' && target.value) {
+    let brokerProfile: BrokerProfileMetaRow | null = null;
+    let firstBrokerChalet: ChaletMetaRow | null = null;
+    let unitsCount = 0;
+
+    if (supabaseUrl && supabaseKey) {
+      try {
+        const bpUrl = `${supabaseUrl}/rest/v1/broker_profiles?slug=eq.${encodeURIComponent(
+          target.value
+        )}&select=owner_id,slug,display_name,bio&limit=1`;
+        const bpRes = await fetch(bpUrl, {
+          headers: {
+            apikey: supabaseKey,
+            Authorization: `Bearer ${supabaseKey}`,
+            Accept: 'application/json',
+          },
+        });
+        if (bpRes.ok) {
+          const rows = (await bpRes.json()) as BrokerProfileMetaRow[];
+          if (Array.isArray(rows) && rows[0]) brokerProfile = rows[0];
+        }
+
+        const ownerFilter = brokerProfile?.owner_id
+          ? `owner_id=eq.${encodeURIComponent(brokerProfile.owner_id)}`
+          : '';
+        if (ownerFilter) {
+          const chUrl = `${supabaseUrl}/rest/v1/chalets?${ownerFilter}&availability_status=eq.active&select=id,title,images,owner_name,governorate,city&limit=20`;
+          const chRes = await fetch(chUrl, {
+            headers: {
+              apikey: supabaseKey,
+              Authorization: `Bearer ${supabaseKey}`,
+              Accept: 'application/json',
+            },
+          });
+          if (chRes.ok) {
+            const cRows = (await chRes.json()) as ChaletMetaRow[];
+            if (Array.isArray(cRows)) {
+              unitsCount = cRows.length;
+              firstBrokerChalet = cRows[0] ?? null;
+            }
+          }
+        }
+      } catch {
+        // Fallback to default broker metadata below
+      }
+    }
+
+    const displayName =
+      brokerProfile?.display_name ||
+      firstBrokerChalet?.owner_name ||
+      target.value.split('--')[0]?.replace(/-/g, ' ') ||
+      'كتالوج المعلن';
+    const canonicalUrl = `${origin}/b/${encodeURIComponent(target.value)}`;
+    const title = `كتالوج ${displayName} (${unitsCount > 0 ? `${unitsCount} وحدة متاحة` : 'وحدات مختارة'}) | AgzStay`;
+    const description =
+      brokerProfile?.bio ||
+      `تصفح جميع وحدات ${displayName} المتاحة على AgzStay بدون إعلانات منافسين مع تقويم التوافر وحاسبة السعر الشفافة.`;
+    const imageUrl =
+      firstBrokerChalet?.images && firstBrokerChalet.images[0]
+        ? firstBrokerChalet.images[0]
+        : `${origin}/icon-512.png`;
+
+    const jsonLd = {
+      '@context': 'https://schema.org',
+      '@type': 'CollectionPage',
+      name: title,
+      description,
+      url: canonicalUrl,
+      image: imageUrl,
+    };
+
+    const html = `<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <title>${escapeHtml(title)}</title>
+    <meta name="description" content="${escapeHtml(description)}" />
+    <link rel="canonical" href="${escapeHtml(canonicalUrl)}" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="ar_EG" />
+    <meta property="og:site_name" content="AgzStay - إجازة ستاي" />
+    <meta property="og:url" content="${escapeHtml(canonicalUrl)}" />
+    <meta property="og:title" content="${escapeHtml(title)}" />
+    <meta property="og:description" content="${escapeHtml(description)}" />
+    <meta property="og:image" content="${escapeHtml(imageUrl)}" />
+    <meta property="og:image:alt" content="${escapeHtml(title)}" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="${escapeHtml(title)}" />
+    <meta name="twitter:description" content="${escapeHtml(description)}" />
+    <meta name="twitter:image" content="${escapeHtml(imageUrl)}" />
+    <script type="application/ld+json">${safeJsonLd(jsonLd)}</script>
+  </head>
+  <body>
+    <h1>${escapeHtml(title)}</h1>
+    <p>${escapeHtml(description)}</p>
+    <a href="${escapeHtml(canonicalUrl)}">فتح الكتالوج على AgzStay</a>
+  </body>
+</html>`;
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+    res.send(html);
+    return;
+  }
+
+  const chaletId = target.value;
   let chalet: ChaletMetaRow | null = null;
 
   if (supabaseUrl && supabaseKey && chaletId) {

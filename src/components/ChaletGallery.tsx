@@ -1,4 +1,6 @@
+import { useRef, useState, type TouchEvent as ReactTouchEvent } from 'react';
 import { ChevronLeft, ChevronRight, Home, Maximize2 } from 'lucide-react';
+import { computeSwipeTargetIndex } from '@/utils/carouselSwipe';
 import { buildResponsiveImageAttributes } from '@/utils/imageOptimization';
 
 interface ChaletGalleryProps {
@@ -22,19 +24,102 @@ export function ChaletGallery({
   onSelectImage,
   onOpenLightbox,
 }: ChaletGalleryProps) {
+  const [dragOffsetX, setDragOffsetX] = useState(0);
+  const touchStartRef = useRef<{ x: number; y: number; horizontalLocked: boolean } | null>(null);
+  const suppressClickRef = useRef(false);
+
   const activeUrl = images[activeImageIndex] ?? '';
   const heroResponsive = buildResponsiveImageAttributes(
     activeUrl,
     '(max-width: 1024px) 100vw, 896px'
   );
 
+  const handleTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
+    if (images.length <= 1 || e.touches.length !== 1) return;
+    touchStartRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+      horizontalLocked: false,
+    };
+  };
+
+  const handleTouchMove = (e: ReactTouchEvent<HTMLDivElement>) => {
+    const start = touchStartRef.current;
+    if (!start || images.length <= 1 || e.touches.length !== 1) return;
+    const dx = e.touches[0].clientX - start.x;
+    const dy = e.touches[0].clientY - start.y;
+
+    if (!start.horizontalLocked) {
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+        start.horizontalLocked = true;
+      } else if (Math.abs(dy) > 12) {
+        touchStartRef.current = null;
+        setDragOffsetX(0);
+        return;
+      }
+    }
+
+    if (start.horizontalLocked) {
+      suppressClickRef.current = true;
+      setDragOffsetX(Math.max(-120, Math.min(120, dx)));
+    }
+  };
+
+  const handleTouchEnd = (e: ReactTouchEvent<HTMLDivElement>) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start || images.length <= 1 || e.changedTouches.length === 0) {
+      setDragOffsetX(0);
+      return;
+    }
+
+    const t = e.changedTouches[0];
+    const target = computeSwipeTargetIndex({
+      deltaX: t.clientX - start.x,
+      deltaY: t.clientY - start.y,
+      currentIndex: activeImageIndex,
+      total: images.length,
+      thresholdPx: 36,
+    });
+    if (target !== null) {
+      onSelectImage(target);
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 200);
+    } else if (start.horizontalLocked) {
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 150);
+    }
+    setDragOffsetX(0);
+  };
+
   return (
     <div className="bg-stone-100">
-      <div className="group relative h-64 w-full overflow-hidden bg-stone-100 sm:h-96">
+      <div
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={() => {
+          touchStartRef.current = null;
+          setDragOffsetX(0);
+        }}
+        className="group relative h-64 w-full touch-pan-y select-none overflow-hidden bg-stone-100 sm:h-96"
+      >
         <button
           type="button"
-          onClick={onOpenLightbox}
+          onClick={() => {
+            if (suppressClickRef.current) {
+              suppressClickRef.current = false;
+              return;
+            }
+            onOpenLightbox();
+          }}
           aria-label="عرض الصور بحجم الشاشة الكاملة"
+          style={{
+            transform: dragOffsetX !== 0 ? `translate3d(${dragOffsetX}px, 0, 0)` : undefined,
+            transition: dragOffsetX !== 0 ? 'none' : 'transform 220ms ease-out',
+          }}
           className="block h-full w-full cursor-zoom-in focus:outline-none"
         >
           {!imageError && activeUrl ? (
@@ -47,6 +132,7 @@ export function ChaletGallery({
               height={384}
               loading="eager"
               decoding="async"
+              draggable={false}
               onError={onImageError}
               className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.02]"
             />

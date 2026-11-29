@@ -6,6 +6,7 @@ import migration007Sql from '../../../supabase/migrations/007_maintenance_and_le
 import migration008Sql from '../../../supabase/migrations/008_verification_reports_and_stats.sql?raw';
 import migration009Sql from '../../../supabase/migrations/009_marketplace_enhancements.sql?raw';
 import migration010Sql from '../../../supabase/migrations/010_ux_support_audit_and_booking_hardening.sql?raw';
+import migration011Sql from '../../../supabase/migrations/011_broker_suite_and_views.sql?raw';
 import pgTapSql from '../../../supabase/tests/006_secure_v2.test.sql?raw';
 import repoSource from '@/services/agzstayRepository.ts?raw';
 
@@ -293,4 +294,62 @@ describe('006_secure_v2.sql security & concurrency invariants', () => {
     expect(adminDashboardSource).toContain('adminUpdateSupportTicketRpc');
     expect(adminDashboardSource).toContain('fetchAdminAuditLogsPage');
   });
+
+  it('preserves signed receipt URLs, wires WebP upload compression, live availability calendars, advertiser profiles, and smart WhatsApp after contact reveal', () => {
+    expect(repoSource).toContain("from('receipts').createSignedUrl");
+    expect(repoSource).toContain('uploadPropertyImagesWithStats');
+    expect(repoSource).toContain('compressImageWithStats');
+    expect(adminDashboardSource).toContain('resolveReceiptPreviewUrl');
+
+    expect(heroSearchSource).toContain('GUEST_POLICY_OPTIONS');
+    expect(heroSearchSource).toContain('PROXIMITY_OPTIONS');
+    expect(heroSearchSource).toContain('ESSENTIAL_FILTER_AMENITIES');
+
+    expect(propertyDetailSource).toContain('InlineAvailabilityCalendar');
+    expect(propertyDetailSource).toContain('buildSmartWhatsAppInquiryMessage');
+    expect(propertyDetailSource).toContain('onOpenHostProfile');
+
+    expect(ownerPortalSource).toContain('InlineAvailabilityCalendar');
+    expect(ownerPortalSource).toContain('handleToggleSingleBlockedDate');
+    expect(ownerPortalSource).toContain('uploadPropertyImagesWithStats');
+  });
+
+  it('enforces migration 011 security invariants and wires AI Concierge, Auto-Responder, Broker Suite (/b/:slug), and Compare UI', () => {
+    const secDefHeaders =
+      migration011Sql.match(/create\s+or\s+replace\s+function\s+[\s\S]*?as\s+\$\$/gi) ?? [];
+    expect(secDefHeaders.length).toBeGreaterThanOrEqual(3);
+    for (const header of secDefHeaders) {
+      if (/security\s+definer/i.test(header)) {
+        expect(header).toMatch(/set\s+search_path\s*=\s*''/i);
+      }
+    }
+
+    const codeOnly = migration011Sql.replace(/--.*$/gm, '').toLowerCase();
+    expect(codeOnly).not.toContain('x-forwarded-for');
+    expect(codeOnly).not.toContain('request.headers');
+    expect(migration011Sql).toContain('pg_catalog.inet_client_addr()');
+    expect(migration011Sql).toContain('pg_catalog.pg_advisory_xact_lock');
+    expect(migration011Sql).toContain('public.record_chalet_view(');
+    expect(migration011Sql).toContain('public.get_owner_chalet_analytics()');
+    expect(migration011Sql).toContain('public.upsert_my_broker_profile(');
+
+    const policyBlocks = migration011Sql.match(/create\s+policy\s+[\s\S]*?;/gi) ?? [];
+    for (const policy of policyBlocks) {
+      if (policy.toLowerCase().includes('auth.uid()')) {
+        expect(policy.toLowerCase()).toContain('(select auth.uid())');
+      }
+    }
+
+    // Repo remains free of .select('*')
+    expect(repoSource).not.toMatch(/\.select\(\s*'\*'\s*\)/);
+
+    // Feature wiring assertions
+    expect(heroSearchSource).toContain('parseEgyptianSearchQueryWithGemini');
+    expect(propertyDetailSource).toContain('PropertyAutoResponder');
+    expect(propertyDetailSource).toContain('recordChaletViewRpc');
+    expect(ownerPortalSource).toContain('buildSocialMediaListingCopy');
+    expect(ownerPortalSource).toContain('portfolioFilter');
+    expect(ownerPortalSource).toContain('fetchOwnerViewAnalytics');
+  });
 });
+

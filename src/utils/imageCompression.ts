@@ -52,7 +52,18 @@ async function loadImageFromFile(file: File): Promise<{
   });
 }
 
-export async function compressImage(file: File, max = MAX_IMAGE_DIMENSION): Promise<Blob> {
+export interface WebpCompressionStats {
+  blob: Blob;
+  originalBytes: number;
+  compressedBytes: number;
+  savedPercent: number;
+  mimeType: string;
+}
+
+export async function compressImageWithStats(
+  file: File,
+  max = MAX_IMAGE_DIMENSION
+): Promise<WebpCompressionStats> {
   const source = await loadImageFromFile(file);
   try {
     const scale = Math.min(1, max / Math.max(source.width, source.height));
@@ -68,16 +79,43 @@ export async function compressImage(file: File, max = MAX_IMAGE_DIMENSION): Prom
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     source.draw(ctx, width, height);
-    return await new Promise<Blob>((res, rej) =>
-      canvas.toBlob(
-        (b) => (b ? res(b) : rej(new Error('compress failed'))),
-        'image/webp',
-        WEBP_QUALITY
-      )
+
+    const webpBlob = await new Promise<Blob | null>((res) =>
+      canvas.toBlob(res, 'image/webp', WEBP_QUALITY)
     );
+    const chosenBlob =
+      webpBlob && webpBlob.size > 0
+        ? webpBlob
+        : await new Promise<Blob>((res, rej) =>
+            canvas.toBlob(
+              (b) => (b ? res(b) : rej(new Error('compress failed'))),
+              'image/jpeg',
+              WEBP_QUALITY
+            )
+          );
+
+    const originalBytes = file.size;
+    const compressedBytes = chosenBlob.size;
+    const savedPercent =
+      originalBytes > 0
+        ? Math.max(0, Math.round(((originalBytes - compressedBytes) / originalBytes) * 100))
+        : 0;
+
+    return {
+      blob: chosenBlob,
+      originalBytes,
+      compressedBytes,
+      savedPercent,
+      mimeType: chosenBlob.type || 'image/webp',
+    };
   } finally {
     source.cleanup();
   }
+}
+
+export async function compressImage(file: File, max = MAX_IMAGE_DIMENSION): Promise<Blob> {
+  const stats = await compressImageWithStats(file, max);
+  return stats.blob;
 }
 
 export async function compressPropertyImage(file: File): Promise<File> {

@@ -9,24 +9,37 @@ import {
   Map as MapIcon,
   MapPin,
   Navigation,
+  RefreshCw,
   RotateCcw,
   Search,
   SlidersHorizontal,
+  Sparkles,
   Umbrella,
   Users,
+  Wand2,
+  Waves,
+  X,
 } from 'lucide-react';
 import { ArabicDateRangeField } from '@/components/ArabicCalendarPicker';
 import { ADVERTISER_ROLES, AMENITIES, PROPERTY_TYPES, formatEGP } from '@/data/chalets';
+import { parseEgyptianSearchQueryWithGemini } from '@/services/geminiConcierge';
 import {
   ALL_GOVERNORATE_NAMES,
   getAreasForCity,
   getCitiesForGovernorate,
 } from '@/data/egyptLocations';
+import {
+  ESSENTIAL_FILTER_AMENITIES,
+  GUEST_POLICY_OPTIONS,
+  PROXIMITY_OPTIONS,
+} from '@/utils/chaletFilters';
 import type {
   AdvertiserRoleLabel,
   AmenityId,
   FilterState,
+  GuestPolicyFilter,
   PropertyType,
+  ProximityFilter,
   RentalSegment,
   SortOption,
   ViewMode,
@@ -44,6 +57,8 @@ interface HeroSearchProps {
   onAreaChange: (area: string) => void;
   onPropertyTypeChange: (type: PropertyType | 'الكل') => void;
   onAdvertiserRoleChange: (role: AdvertiserRoleLabel | 'الكل') => void;
+  onGuestPolicyChange: (policy: GuestPolicyFilter) => void;
+  onProximityChange: (proximity: ProximityFilter) => void;
   onMaxPriceChange: (maxPrice: number | null) => void;
   onMinBedroomsChange: (minBedrooms: number | null) => void;
   onMinGuestsChange: (minGuests: number | null) => void;
@@ -52,6 +67,7 @@ interface HeroSearchProps {
   onDateRangeChange: (checkIn: string, checkOut: string) => void;
   onSortChange: (sort: SortOption) => void;
   onViewModeChange: (mode: ViewMode) => void;
+  onApplyAiFilters: (parsed: import('@/types/chalet').AiConciergeFilterResult) => void;
   onReset: () => void;
 }
 
@@ -69,6 +85,8 @@ export function HeroSearch({
   onAreaChange,
   onPropertyTypeChange,
   onAdvertiserRoleChange,
+  onGuestPolicyChange,
+  onProximityChange,
   onMaxPriceChange,
   onMinBedroomsChange,
   onMinGuestsChange,
@@ -77,9 +95,36 @@ export function HeroSearch({
   onDateRangeChange,
   onSortChange,
   onViewModeChange,
+  onApplyAiFilters,
   onReset,
 }: HeroSearchProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [aiQuery, setAiQuery] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState('');
+  const [aiBadges, setAiBadges] = useState<string[]>([]);
+
+  const handleRunAiConcierge = async (queryOverride?: string) => {
+    const q = (queryOverride ?? aiQuery).trim();
+    if (!q) {
+      setAiError('اكتب ما تبحث عنه أولاً بالعامية المصرية أو الفصحى.');
+      return;
+    }
+    if (queryOverride) setAiQuery(queryOverride);
+    setAiLoading(true);
+    setAiError('');
+    try {
+      const res = await parseEgyptianSearchQueryWithGemini(q);
+      if (res.error || !res.data) {
+        setAiError(res.error ?? 'تعذر تحليل الطلب حالياً.');
+        return;
+      }
+      setAiBadges(res.data.understoodBadges);
+      onApplyAiFilters(res.data);
+    } finally {
+      setAiLoading(false);
+    }
+  };
   const cities = getCitiesForGovernorate(filters.governorate);
   const areas = getAreasForCity(filters.governorate, filters.city);
 
@@ -94,6 +139,8 @@ export function HeroSearch({
     (filters.minBedrooms !== null ? 1 : 0) +
     (filters.minGuests !== null ? 1 : 0) +
     (filters.verifiedOnly ? 1 : 0) +
+    (filters.guestPolicy !== 'all' ? 1 : 0) +
+    (filters.proximity !== 'all' ? 1 : 0) +
     filters.amenities.length;
 
   const hasAnyFilter =
@@ -104,6 +151,8 @@ export function HeroSearch({
     filters.areaOrVillage !== 'الكل' ||
     filters.propertyType !== 'الكل' ||
     filters.advertiserRole !== 'الكل' ||
+    filters.guestPolicy !== 'all' ||
+    filters.proximity !== 'all' ||
     filters.maxPrice !== null ||
     advancedFiltersCount > 0 ||
     filters.checkInDate !== '' ||
@@ -133,6 +182,121 @@ export function HeroSearch({
 
         {/* Unified White Search & Filter Card */}
         <div className="mx-auto mt-8 max-w-6xl rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs sm:p-6">
+          {/* Feature 1: Egyptian Arabic AI Property Concierge */}
+          <div className="mb-5 rounded-2xl border border-[#C5A880]/70 bg-[#FAF6F0] p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#1E3A5F] text-[#C5A880]">
+                  <Wand2 className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2 className="text-xs font-extrabold text-[#1E3A5F] sm:text-sm">
+                    اسأل المساعد الذكي عن وحدتك
+                  </h2>
+                  <p className="text-[11px] text-[#6B7280]">
+                    اكتب طلبك بالعامية المصرية وسيقوم المساعد بتطبيق الفلاتر المناسبة فوراً
+                  </p>
+                </div>
+              </div>
+              {aiBadges.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAiBadges([]);
+                    setAiQuery('');
+                    setAiError('');
+                    onReset();
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#6B7280] hover:text-[#1E3A5F]"
+                >
+                  <X className="h-3 w-3" />
+                  <span>مسح بحث المساعد</span>
+                </button>
+              )}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleRunAiConcierge();
+              }}
+              className="mt-3 flex flex-col gap-2.5 sm:flex-row"
+            >
+              <input
+                type="text"
+                value={aiQuery}
+                onChange={(e) => {
+                  setAiQuery(e.target.value);
+                  if (aiError) setAiError('');
+                }}
+                placeholder='مثال: "شاليه في الساحل لعيلة 6 أفراد صف أول وتكييفات في حدود 4000 جنيه"'
+                aria-label="اسأل المساعد الذكي عن وحدتك"
+                className="h-11 flex-1 rounded-xl border border-stone-200 bg-white px-3.5 text-xs font-medium text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none sm:text-sm"
+              />
+              <button
+                type="submit"
+                disabled={aiLoading}
+                className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-[#1E3A5F] px-5 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#172E4D] disabled:opacity-60"
+              >
+                {aiLoading ? (
+                  <RefreshCw className="h-4 w-4 animate-spin text-[#C5A880]" />
+                ) : (
+                  <Sparkles className="h-4 w-4 text-[#C5A880]" />
+                )}
+                <span>{aiLoading ? 'جاري الفهم والتصفية...' : 'ابحث بالذكاء الاصطناعي'}</span>
+              </button>
+            </form>
+
+            {/* Quick Egyptian Colloquial Examples */}
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] font-bold text-[#6B7280]">أمثلة سريعة:</span>
+              {[
+                'شاليه في الساحل لعيلة 6 أفراد صف أول وتكييفات في حدود 4000 جنيه',
+                'فيلا في العين السخنة في كمبوند بحمام سباحة وواي فاي',
+                'شقة إيجار شهري في القاهرة',
+              ].map((sample) => (
+                <button
+                  key={sample}
+                  type="button"
+                  disabled={aiLoading}
+                  onClick={() => void handleRunAiConcierge(sample)}
+                  className="rounded-full border border-stone-200/80 bg-white px-2.5 py-1 text-[10px] font-semibold text-[#1E3A5F] transition hover:border-[#C5A880] hover:bg-[#FAF9F6]"
+                >
+                  {sample}
+                </button>
+              ))}
+            </div>
+
+            {aiError && (
+              <p
+                role="alert"
+                className="mt-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900"
+              >
+                {aiError}
+              </p>
+            )}
+
+            {aiBadges.length > 0 && (
+              <div
+                className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[#C5A880]/30 pt-2.5"
+                role="status"
+              >
+                <span className="text-[11px] font-bold text-[#1E3A5F]">
+                  الفلاتر التي فهمها المساعد:
+                </span>
+                {aiBadges.map((badge) => (
+                  <span
+                    key={badge}
+                    className="inline-flex items-center gap-1 rounded-full bg-[#1E3A5F] px-2.5 py-0.5 text-[11px] font-semibold text-white"
+                  >
+                    <Sparkles className="h-3 w-3 text-[#C5A880]" />
+                    <span>{badge}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
           {/* Segmented Mode Tabs: All / Vacation Daily / Monthly Residential */}
           <div
             role="tablist"
@@ -390,6 +554,105 @@ export function HeroSearch({
                   onChange={onDateRangeChange}
                 />
               )}
+            </div>
+          </div>
+
+          {/* Specialized Egyptian Market Quick Filters Strip */}
+          <div className="mt-4 space-y-3 border-t border-stone-100 pt-4">
+            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-12">
+              {/* Guest Policy Filter */}
+              <div className="lg:col-span-5">
+                <span className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-[#6B7280]">
+                  <Users className="h-3.5 w-3.5 text-[#C5A880]" />
+                  <span>نوع النزلاء</span>
+                </span>
+                <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="نوع النزلاء">
+                  {GUEST_POLICY_OPTIONS.map((opt) => {
+                    const active = filters.guestPolicy === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onGuestPolicyChange(opt.id)}
+                        aria-pressed={active}
+                        className={`min-h-[40px] rounded-xl border px-2 py-1.5 text-[11px] font-bold transition sm:text-xs ${
+                          active
+                            ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white shadow-xs'
+                            : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#C5A880]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Unit Location & Proximity */}
+              <div className="lg:col-span-4">
+                <label
+                  htmlFor="filter-proximity"
+                  className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-[#6B7280]"
+                >
+                  <Waves className="h-3.5 w-3.5 text-[#C5A880]" />
+                  <span>موقع وقرب الوحدة</span>
+                </label>
+                <select
+                  id="filter-proximity"
+                  value={filters.proximity}
+                  onChange={(e) => onProximityChange(e.target.value as ProximityFilter)}
+                  className="h-10 w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs font-semibold text-[#1F2937] transition focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                >
+                  {PROXIMITY_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Verified Hosts Only Quick Toggle */}
+              <div className="flex items-end lg:col-span-3">
+                <button
+                  type="button"
+                  onClick={() => onVerifiedOnlyChange(!filters.verifiedOnly)}
+                  aria-pressed={filters.verifiedOnly}
+                  className={`flex h-10 w-full items-center justify-center gap-2 rounded-xl border px-3.5 text-xs font-bold transition ${
+                    filters.verifiedOnly
+                      ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
+                      : 'border-stone-200/80 bg-[#FAF9F6] text-[#1E3A5F] hover:border-emerald-500'
+                  }`}
+                >
+                  <BadgeCheck className="h-4 w-4" />
+                  <span>وحدات موثقة فقط</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Essential Amenities Quick Pills */}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#6B7280]">
+                <Sparkles className="h-3.5 w-3.5 text-[#C5A880]" />
+                تجهيزات أساسية:
+              </span>
+              {ESSENTIAL_FILTER_AMENITIES.map((item) => {
+                const active = filters.amenities.includes(item.id);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onToggleAmenity(item.id)}
+                    aria-pressed={active}
+                    className={`min-h-[34px] rounded-xl border px-3 py-1 text-[11px] font-semibold transition sm:text-xs ${
+                      active
+                        ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white shadow-xs'
+                        : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#C5A880]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 

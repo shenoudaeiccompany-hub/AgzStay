@@ -86,16 +86,40 @@ export function isChaletAvailableForRange(
   return findConflictingDates(checkIn, nights, blocked).length === 0;
 }
 
+const ARABIC_WEEKDAYS = [
+  'الأحد',
+  'الاثنين',
+  'الثلاثاء',
+  'الأربعاء',
+  'الخميس',
+  'الجمعة',
+  'السبت',
+] as const;
+
+export interface NightlyRateEntry {
+  dateIso: string;
+  arabicDate: string;
+  weekdayName: string;
+  rateType: 'regular' | 'weekend' | 'seasonal';
+  rateLabel: string;
+  price: number;
+}
+
 export interface InformationalPriceSummary {
   isMonthlyOnly: boolean;
   nights: number;
   unitPrice: number;
   averageNightlyPrice: number;
   subtotal: number;
+  cleaningFee: number;
+  securityDeposit: number;
+  estimatedTotalWithFees: number;
+  estimatedTotalWithDeposit: number;
   hasDynamicPricing: boolean;
   regularNightsCount: number;
   weekendNightsCount: number;
   seasonalNightsCount: number;
+  nightlyRates: NightlyRateEntry[];
   hasInformationalDeposit: boolean;
   depositAmount: number;
   depositDisplayText: string;
@@ -113,6 +137,8 @@ export function calculateInformationalQuote(
     | 'seasonalEnd'
     | 'depositType'
     | 'depositValue'
+    | 'cleaningFee'
+    | 'securityDeposit'
   >,
   nights: number,
   checkInIso?: string
@@ -127,6 +153,7 @@ export function calculateInformationalQuote(
   let regularNightsCount = isMonthlyOnly ? 0 : safeNights;
   let weekendNightsCount = 0;
   let seasonalNightsCount = 0;
+  const nightlyRates: NightlyRateEntry[] = [];
 
   const weekendPrice =
     chalet.weekendPrice && chalet.weekendPrice > 0 ? Number(chalet.weekendPrice) : 0;
@@ -135,11 +162,14 @@ export function calculateInformationalQuote(
   const seasonalStart = chalet.seasonalStart || '';
   const seasonalEnd = chalet.seasonalEnd || '';
 
-  if (!isMonthlyOnly && checkInIso && (weekendPrice > 0 || seasonalPrice > 0)) {
+  if (!isMonthlyOnly && checkInIso) {
     const stayDates = expandStayDates(checkInIso, safeNights);
     subtotal = 0;
     regularNightsCount = 0;
     for (const iso of stayDates) {
+      const parsedDay = parseIsoDate(iso).getDay();
+      const weekdayName = ARABIC_WEEKDAYS[parsedDay] ?? '';
+
       if (
         seasonalPrice > 0 &&
         seasonalStart &&
@@ -149,22 +179,54 @@ export function calculateInformationalQuote(
       ) {
         subtotal += seasonalPrice;
         seasonalNightsCount += 1;
-      } else {
-        const day = parseIsoDate(iso).getDay();
+        nightlyRates.push({
+          dateIso: iso,
+          arabicDate: formatArabicDate(iso),
+          weekdayName,
+          rateType: 'seasonal',
+          rateLabel: 'موسم',
+          price: seasonalPrice,
+        });
+      } else if (weekendPrice > 0 && (parsedDay === 4 || parsedDay === 5)) {
         // Egypt weekend: Thursday (4) & Friday (5)
-        if (weekendPrice > 0 && (day === 4 || day === 5)) {
-          subtotal += weekendPrice;
-          weekendNightsCount += 1;
-        } else {
-          subtotal += unitPrice;
-          regularNightsCount += 1;
-        }
+        subtotal += weekendPrice;
+        weekendNightsCount += 1;
+        nightlyRates.push({
+          dateIso: iso,
+          arabicDate: formatArabicDate(iso),
+          weekdayName,
+          rateType: 'weekend',
+          rateLabel: 'ويك إند',
+          price: weekendPrice,
+        });
+      } else {
+        subtotal += unitPrice;
+        regularNightsCount += 1;
+        nightlyRates.push({
+          dateIso: iso,
+          arabicDate: formatArabicDate(iso),
+          weekdayName,
+          rateType: 'regular',
+          rateLabel: 'ليلة عادية',
+          price: unitPrice,
+        });
       }
     }
   }
 
   const hasDynamicPricing = weekendNightsCount > 0 || seasonalNightsCount > 0;
   const averageNightlyPrice = isMonthlyOnly ? unitPrice : Math.round(subtotal / safeNights);
+
+  const cleaningFee =
+    !isMonthlyOnly && chalet.cleaningFee && chalet.cleaningFee > 0
+      ? Math.round(Number(chalet.cleaningFee))
+      : 0;
+  const securityDeposit =
+    chalet.securityDeposit && chalet.securityDeposit > 0
+      ? Math.round(Number(chalet.securityDeposit))
+      : 0;
+  const estimatedTotalWithFees = subtotal + cleaningFee;
+  const estimatedTotalWithDeposit = estimatedTotalWithFees + securityDeposit;
 
   const rawDeposit = Number(chalet.depositValue || 0);
   const hasInformationalDeposit = Number.isFinite(rawDeposit) && rawDeposit > 0;
@@ -177,7 +239,7 @@ export function calculateInformationalQuote(
       depositAmount = Math.round(rawDeposit);
       depositDisplayText = `مبلغ ثابت: ${depositAmount.toLocaleString('ar-EG')} ج.م`;
     } else {
-      depositAmount = Math.round((subtotal * rawDeposit) / 100);
+      depositAmount = Math.round((estimatedTotalWithFees * rawDeposit) / 100);
       depositDisplayText = `${rawDeposit.toLocaleString('ar-EG')}٪ (${depositAmount.toLocaleString('ar-EG')} ج.م)`;
     }
   }
@@ -188,10 +250,15 @@ export function calculateInformationalQuote(
     unitPrice,
     averageNightlyPrice,
     subtotal,
+    cleaningFee,
+    securityDeposit,
+    estimatedTotalWithFees,
+    estimatedTotalWithDeposit,
     hasDynamicPricing,
     regularNightsCount,
     weekendNightsCount,
     seasonalNightsCount,
+    nightlyRates,
     hasInformationalDeposit,
     depositAmount,
     depositDisplayText,
@@ -209,6 +276,61 @@ export function buildWhatsAppPhoneUrl(rawPhone: string, message: string): string
     international = `2${digits}`;
   }
   return `https://wa.me/${international}?text=${encodeURIComponent(message)}`;
+}
+
+export function buildSmartWhatsAppInquiryMessage(
+  chalet: Pick<
+    Chalet,
+    'title' | 'ownerName' | 'propertyType' | 'depositType' | 'governorate' | 'city' | 'areaOrVillage'
+  >,
+  options: {
+    checkIn: string;
+    checkOut: string;
+    guests: number;
+    quote: InformationalPriceSummary;
+  }
+): string {
+  const locationDisplay = [chalet.governorate, chalet.city, chalet.areaOrVillage]
+    .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
+    .join(' • ');
+  const { checkIn, checkOut, guests, quote } = options;
+
+  const lines = [
+    `مرحباً ${chalet.ownerName}، أستفسر عبر منصة AgzStay - إجازة ستاي عن وحدة: "${chalet.title}" (${locationDisplay}).`,
+    `نوع الوحدة: ${chalet.propertyType}`,
+  ];
+
+  if (quote.isMonthlyOnly) {
+    lines.push(`موعد المعاينة / السكن المطلوب: ${checkIn ? formatArabicDate(checkIn) : 'حسب التوافر'}`);
+    lines.push(`الإيجار الشهري المعلن: ${Math.round(quote.subtotal).toLocaleString('ar-EG')} ج.م`);
+  } else {
+    if (checkIn && checkOut) {
+      lines.push(
+        `تواريخ الاستفسار المطلوبة: من ${formatArabicDate(checkIn)} إلى ${formatArabicDate(checkOut)} (${quote.nights.toLocaleString('ar-EG')} ليالٍ)`
+      );
+    }
+    lines.push(`عدد الأفراد: ${guests.toLocaleString('ar-EG')} أفراد`);
+    lines.push(
+      `التكلفة التقديرية للإقامة: ${Math.round(quote.estimatedTotalWithFees).toLocaleString('ar-EG')} ج.م${
+        quote.cleaningFee > 0
+          ? ` (شاملة ${Math.round(quote.cleaningFee).toLocaleString('ar-EG')} ج.م نظافة)`
+          : ''
+      }`
+    );
+    if (quote.securityDeposit > 0) {
+      lines.push(
+        `التأمين المسترد عند الاستلام: ${Math.round(quote.securityDeposit).toLocaleString('ar-EG')} ج.م`
+      );
+    }
+  }
+
+  if (quote.hasInformationalDeposit) {
+    lines.push(
+      `جدية الحجز (${chalet.depositType === 'fixed' ? 'مبلغ ثابت' : 'نسبة مئوية'}): ${quote.depositDisplayText} (بعد التواصل والمعاينة)`
+    );
+  }
+
+  return lines.join('\n');
 }
 
 export function buildOwnerMarketingCopy(chalet: Chalet, shareUrl: string): string {

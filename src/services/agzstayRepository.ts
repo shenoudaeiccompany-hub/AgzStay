@@ -8,25 +8,34 @@ import { isSupabaseConfigured, requireSupabase, supabase } from '@/lib/supabase'
 import type {
   AdvertiserRoleLabel,
   AdvertiserTypeCode,
+  AiLeadInquiryRecord,
+  AiLeadInquiryStatus,
   AmenityId,
   AuditLogRecord,
   AuthUserSummary,
   BookingAuditEvent,
   BookingRecord,
   BookingStatus,
+  BrokerCatalogProfile,
   Chalet,
+  ChaletIcalSettings,
   ChaletPricingRuleInput,
   ChaletRevealStat,
   ChaletReviewRecord,
+  ChaletViewStat,
+  CoBrokeringMarketplaceItem,
+  CoBrokeringSetting,
   DepositType,
   ListingAvailabilityStatus,
   ListingReportRecord,
   ListingReportStatus,
   MySubscriptionSummary,
   NotificationType,
+  NotificationWebhookConfig,
   OwnerRevealStats,
   OwnerVerificationRecord,
   OwnerVerificationStatus,
+  OwnerViewAnalytics,
   PendingSubscriptionInfo,
   ProfileRole,
   PropertyType,
@@ -45,7 +54,8 @@ import type {
   VerificationDocumentType,
 } from '@/types/chalet';
 import { MESSAGES, extractErrorCodeKey, formatSupabaseError } from '@/utils/arabicErrors';
-import { compressImage } from '@/utils/imageCompression';
+import { compressImageWithStats } from '@/utils/imageCompression';
+import { extractChaletFeesFromRules } from '@/utils/chaletFilters';
 
 export type RepoResult<T> =
   | { data: T; error: null; errorCode?: undefined }
@@ -183,6 +193,9 @@ function mapChaletFromRow(row: Record<string, unknown>, ownerPhoneOverride?: str
       ? Number(row.down_payment_percent)
       : 0;
 
+  const rawRules = Array.isArray(row.rules) ? (row.rules as string[]) : [];
+  const parsedFees = extractChaletFeesFromRules(rawRules);
+
   return {
     id: String(row.id),
     ownerId: row.owner_id ? String(row.owner_id) : undefined,
@@ -205,6 +218,8 @@ function mapChaletFromRow(row: Record<string, unknown>, ownerPhoneOverride?: str
       row.monthly_price !== undefined && row.monthly_price !== null
         ? Number(row.monthly_price)
         : undefined,
+    cleaningFee: parsedFees.cleaningFee > 0 ? parsedFees.cleaningFee : undefined,
+    securityDeposit: parsedFees.securityDeposit > 0 ? parsedFees.securityDeposit : undefined,
     bedrooms: Number(row.bedrooms ?? 1),
     bathrooms: Number(row.bathrooms ?? 1),
     areaSqm:
@@ -221,7 +236,7 @@ function mapChaletFromRow(row: Record<string, unknown>, ownerPhoneOverride?: str
     images: Array.isArray(row.images) ? (row.images as string[]) : [],
     amenities: Array.isArray(row.amenities) ? (row.amenities as AmenityId[]) : [],
     blockedDates: Array.isArray(row.blocked_dates) ? (row.blocked_dates as string[]) : [],
-    rules: Array.isArray(row.rules) ? (row.rules as string[]) : [],
+    rules: rawRules,
     availabilityStatus: (row.availability_status as ListingAvailabilityStatus) ?? 'active',
     createdAt: row.created_at ? String(row.created_at) : undefined,
   };
@@ -809,7 +824,16 @@ export async function fetchAdminAccessDiagnostic(): Promise<AdminAccessDiagnosti
 
 // ---------- Storage Uploads (`property-images` & private `receipts`) ----------
 
-export async function uploadPropertyImages(files: File[]): Promise<RepoResult<string[]>> {
+export interface UploadedImagesBatchResult {
+  urls: string[];
+  originalBytes: number;
+  compressedBytes: number;
+  savedPercent: number;
+}
+
+export async function uploadPropertyImagesWithStats(
+  files: File[]
+): Promise<RepoResult<UploadedImagesBatchResult>> {
   if (!isSupabaseConfigured || !supabase) {
     return { data: null, error: 'الاتصال بـ Supabase غير مهيأ في هذه البيئة.' };
   }
@@ -819,6 +843,8 @@ export async function uploadPropertyImages(files: File[]): Promise<RepoResult<st
   }
 
   const urls: string[] = [];
+  let originalBytes = 0;
+  let compressedBytes = 0;
 
   try {
     for (const file of files) {
@@ -828,12 +854,13 @@ export async function uploadPropertyImages(files: File[]): Promise<RepoResult<st
           error: `حجم الصورة "${file.name}" غير صالح أو يتجاوز ٥ ميجابايت.`,
         };
       }
-      const blob = await compressImage(file);
-      const safeName = sanitizeFileName(file.name, 'webp');
+      const compressed = await compressImageWithStats(file);
+      const isWebp = compressed.mimeType.includes('webp');
+      const safeName = sanitizeFileName(file.name, isWebp ? 'webp' : 'jpg');
       const path = `${user.id}/${Date.now()}_${safeName}`;
       const { error } = await supabase.storage
         .from('property-images')
-        .upload(path, blob, { contentType: 'image/webp', upsert: false });
+        .upload(path, compressed.blob, { contentType: compressed.mimeType, upsert: false });
 
       if (error) {
         return {
@@ -842,16 +869,36 @@ export async function uploadPropertyImages(files: File[]): Promise<RepoResult<st
         };
       }
 
+      originalBytes += compressed.originalBytes;
+      compressedBytes += compressed.compressedBytes;
+
       const { data: pub } = supabase.storage.from('property-images').getPublicUrl(path);
       urls.push(pub.publicUrl);
     }
-    return { data: urls, error: null };
+
+    const savedPercent =
+      originalBytes > 0
+        ? Math.max(0, Math.round(((originalBytes - compressedBytes) / originalBytes) * 100))
+        : 0;
+
+    return {
+      data: { urls, originalBytes, compressedBytes, savedPercent },
+      error: null,
+    };
   } catch (err) {
     return {
       data: null,
       error: formatSupabaseError(err, 'حدث خطأ أثناء معالجة ورفع الصور.'),
     };
   }
+}
+
+export async function uploadPropertyImages(files: File[]): Promise<RepoResult<string[]>> {
+  const res = await uploadPropertyImagesWithStats(files);
+  if (res.error || !res.data) {
+    return { data: null, error: res.error, errorCode: res.errorCode };
+  }
+  return { data: res.data.urls, error: null };
 }
 
 export async function uploadSubscriptionReceiptFile(
@@ -3023,4 +3070,616 @@ export async function fetchAdminAuditLogsPage(
     };
   }
 }
+
+// ---------- Broker Suite & View Analytics (Migration 011) ----------
+
+export async function recordChaletViewRpc(chaletId: string): Promise<void> {
+  if (!isSupabaseConfigured || !supabase || !chaletId || chaletId.startsWith('demo-')) {
+    return;
+  }
+  try {
+    await supabase.rpc('record_chalet_view', { p_chalet_id: chaletId });
+  } catch {
+    // Graceful no-op if migration 011 is not yet applied
+  }
+}
+
+export async function fetchOwnerViewAnalytics(): Promise<RepoResult<OwnerViewAnalytics>> {
+  const empty: OwnerViewAnalytics = {
+    totalViews: 0,
+    viewsLast7Days: 0,
+    perChaletViews: {},
+  };
+
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: empty, error: null };
+  }
+  const user = await getCurrentAuthUser();
+  if (!user) {
+    return { data: null, error: MESSAGES.not_authenticated, errorCode: 'not_authenticated' };
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('get_owner_chalet_analytics');
+    if (error) {
+      // Gracefully fallback if migration 011 isn't applied yet
+      return { data: empty, error: null };
+    }
+
+    const obj = (data as Record<string, unknown> | null) ?? {};
+    const perMap: Record<string, ChaletViewStat> = {};
+    const rows = Array.isArray(obj.per_chalet_views)
+      ? (obj.per_chalet_views as Record<string, unknown>[])
+      : [];
+    for (const r of rows) {
+      if (!r.chalet_id) continue;
+      const cid = String(r.chalet_id);
+      perMap[cid] = {
+        chaletId: cid,
+        totalViews: Number(r.total_views ?? 0),
+        viewsLast7Days: Number(r.views_last_7_days ?? 0),
+      };
+    }
+
+    return {
+      data: {
+        totalViews: Number(obj.total_views ?? 0),
+        viewsLast7Days: Number(obj.views_last_7_days ?? 0),
+        perChaletViews: perMap,
+      },
+      error: null,
+    };
+  } catch {
+    return { data: empty, error: null };
+  }
+}
+
+export async function fetchBrokerCatalogProfile(params: {
+  ownerId?: string;
+  slug?: string;
+}): Promise<BrokerCatalogProfile | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  try {
+    let query = supabase
+      .from('broker_profiles')
+      .select('owner_id, slug, display_name, bio, updated_at');
+
+    if (params.ownerId) {
+      query = query.eq('owner_id', params.ownerId);
+    } else if (params.slug) {
+      query = query.eq('slug', params.slug);
+    } else {
+      return null;
+    }
+
+    const { data, error } = await query.maybeSingle();
+    if (error || !data) return null;
+    const row = data as Record<string, unknown>;
+    return {
+      ownerId: String(row.owner_id ?? ''),
+      slug: String(row.slug ?? ''),
+      displayName: String(row.display_name ?? ''),
+      bio: String(row.bio ?? ''),
+      updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertMyBrokerProfileRpc(params: {
+  slug: string;
+  displayName: string;
+  bio: string;
+}): Promise<RepoResult<BrokerCatalogProfile>> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: null, error: 'الخدمة غير متصلة حالياً بقاعدة البيانات.' };
+  }
+  const user = await getCurrentAuthUser();
+  if (!user) {
+    return { data: null, error: MESSAGES.not_authenticated, errorCode: 'not_authenticated' };
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('upsert_my_broker_profile', {
+      p_slug: params.slug,
+      p_display_name: params.displayName,
+      p_bio: params.bio,
+    });
+    if (error) {
+      return {
+        data: null,
+        error: formatSupabaseError(error, 'تعذر حفظ نبذة الكتالوج.'),
+      };
+    }
+    const row = (data as Record<string, unknown> | null) ?? {};
+    return {
+      data: {
+        ownerId: String(row.owner_id ?? user.id),
+        slug: String(row.slug ?? params.slug),
+        displayName: String(row.display_name ?? params.displayName),
+        bio: String(row.bio ?? params.bio),
+        updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+      },
+      error: null,
+    };
+  } catch (err) {
+    return {
+      data: null,
+      error: formatSupabaseError(err, 'تعذر حفظ نبذة المكتب.'),
+    };
+  }
+}
+
+// ============================================================================
+// Migration 012: AI Lead Inquiries, iCal Sync, Co-Brokering & Webhook Alerts
+// ============================================================================
+
+function mapAiLeadInquiryRow(row: Record<string, unknown>): AiLeadInquiryRecord {
+  const rawSource = String(row.source ?? 'auto_responder');
+  const source: AiLeadInquiryRecord['source'] =
+    rawSource === 'whatsapp_summary' || rawSource === 'hold_24h' ? rawSource : 'auto_responder';
+  const rawStatus = String(row.status ?? 'new');
+  const status: AiLeadInquiryStatus =
+    rawStatus === 'contacted' || rawStatus === 'archived' ? rawStatus : 'new';
+
+  return {
+    id: String(row.id ?? ''),
+    chaletId: String(row.chalet_id ?? ''),
+    ownerId: row.owner_id ? String(row.owner_id) : undefined,
+    chaletTitle: String(row.chalet_title ?? ''),
+    visitorName: String(row.visitor_name ?? 'زائر مهتم'),
+    visitorPhone: String(row.visitor_phone ?? ''),
+    checkIn: row.check_in ? String(row.check_in) : undefined,
+    checkOut: row.check_out ? String(row.check_out) : undefined,
+    nights: Number(row.nights ?? 2),
+    guests: Number(row.guests ?? 2),
+    estimatedTotal: Number(row.estimated_total ?? 0),
+    summaryText: String(row.summary_text ?? ''),
+    source,
+    status,
+    createdAt: String(row.created_at ?? new Date().toISOString()),
+  };
+}
+
+export async function submitAiLeadInquiryRpc(params: {
+  chaletId: string;
+  visitorName?: string;
+  visitorPhone?: string;
+  checkIn?: string;
+  checkOut?: string;
+  nights?: number;
+  guests?: number;
+  estimatedTotal?: number;
+  summaryText?: string;
+  source?: 'auto_responder' | 'whatsapp_summary' | 'hold_24h';
+}): Promise<RepoResult<AiLeadInquiryRecord | null>> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: null, error: null };
+  }
+  try {
+    const { data, error } = await supabase.rpc('submit_ai_lead_inquiry', {
+      p_chalet_id: params.chaletId,
+      p_visitor_name: (params.visitorName ?? '').trim() || 'زائر مهتم',
+      p_visitor_phone: (params.visitorPhone ?? '').trim(),
+      p_check_in: params.checkIn || null,
+      p_check_out: params.checkOut || null,
+      p_nights: Math.max(1, Math.round(params.nights ?? 2)),
+      p_guests: Math.max(1, Math.round(params.guests ?? 2)),
+      p_estimated_total: Math.max(0, Math.round(params.estimatedTotal ?? 0)),
+      p_summary_text: (params.summaryText ?? '').trim(),
+      p_source: params.source ?? 'auto_responder',
+    });
+    if (error) {
+      return { data: null, error: formatSupabaseError(error, 'تعذر تسجيل الاستفسار.') };
+    }
+    const row = (data as Record<string, unknown> | null) ?? null;
+    return { data: row ? mapAiLeadInquiryRow(row) : null, error: null };
+  } catch {
+    return { data: null, error: null };
+  }
+}
+
+export async function fetchOwnerAiLeadInquiries(): Promise<RepoResult<AiLeadInquiryRecord[]>> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: [], error: null };
+  }
+  const user = await getCurrentAuthUser();
+  if (!user) {
+    return { data: [], error: null };
+  }
+  try {
+    const { data, error } = await supabase
+      .from('ai_lead_inquiries')
+      .select(
+        'id, chalet_id, owner_id, chalet_title, visitor_name, visitor_phone, check_in, check_out, nights, guests, estimated_total, summary_text, source, status, created_at'
+      )
+      .eq('owner_id', user.id)
+      .order('created_at', { ascending: false })
+      .limit(50);
+
+    if (error) {
+      return { data: [], error: null };
+    }
+    const rows = Array.isArray(data) ? (data as Record<string, unknown>[]) : [];
+    return { data: rows.map(mapAiLeadInquiryRow), error: null };
+  } catch {
+    return { data: [], error: null };
+  }
+}
+
+export async function updateAiLeadInquiryStatus(
+  inquiryId: string,
+  status: AiLeadInquiryStatus
+): Promise<RepoResult<boolean>> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: null, error: 'الخدمة غير متصلة حالياً.' };
+  }
+  try {
+    const { error } = await supabase
+      .from('ai_lead_inquiries')
+      .update({ status })
+      .eq('id', inquiryId);
+    if (error) {
+      return { data: null, error: formatSupabaseError(error, 'تعذر تحديث حالة الاستفسار.') };
+    }
+    return { data: true, error: null };
+  } catch (err) {
+    return { data: null, error: formatSupabaseError(err, 'تعذر تحديث حالة الاستفسار.') };
+  }
+}
+
+export async function fetchMyChaletIcalSettings(): Promise<
+  RepoResult<Record<string, ChaletIcalSettings>>
+> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: {}, error: null };
+  }
+  const user = await getCurrentAuthUser();
+  if (!user) {
+    return { data: {}, error: null };
+  }
+  try {
+    const { data, error } = await supabase
+      .from('chalet_ical_links')
+      .select('chalet_id, import_url, auto_sync_enabled, last_synced_at, last_sync_count')
+      .eq('owner_id', user.id);
+
+    if (error) {
+      return { data: {}, error: null };
+    }
+    const map: Record<string, ChaletIcalSettings> = {};
+    for (const row of (data as Record<string, unknown>[]) ?? []) {
+      const id = String(row.chalet_id ?? '');
+      if (!id) continue;
+      map[id] = {
+        chaletId: id,
+        importUrl: String(row.import_url ?? ''),
+        autoSyncEnabled: Boolean(row.auto_sync_enabled ?? true),
+        lastSyncedAt: row.last_synced_at ? String(row.last_synced_at) : null,
+        lastSyncCount: Number(row.last_sync_count ?? 0),
+      };
+    }
+    return { data: map, error: null };
+  } catch {
+    return { data: {}, error: null };
+  }
+}
+
+export async function upsertChaletIcalSettingsRpc(params: {
+  chaletId: string;
+  importUrl: string;
+  autoSyncEnabled?: boolean;
+}): Promise<RepoResult<ChaletIcalSettings>> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: null, error: 'الخدمة غير متصلة حالياً.' };
+  }
+  try {
+    const { data, error } = await supabase.rpc('upsert_chalet_ical_settings', {
+      p_chalet_id: params.chaletId,
+      p_import_url: params.importUrl.trim(),
+      p_auto_sync: params.autoSyncEnabled ?? true,
+    });
+    if (error) {
+      return { data: null, error: formatSupabaseError(error, 'تعذر حفظ إعدادات مزامنة iCal.') };
+    }
+    const row = (data as Record<string, unknown> | null) ?? {};
+    return {
+      data: {
+        chaletId: String(row.chalet_id ?? params.chaletId),
+        importUrl: String(row.import_url ?? params.importUrl),
+        autoSyncEnabled: Boolean(row.auto_sync_enabled ?? true),
+        lastSyncedAt: row.last_synced_at ? String(row.last_synced_at) : null,
+        lastSyncCount: Number(row.last_sync_count ?? 0),
+      },
+      error: null,
+    };
+  } catch (err) {
+    return { data: null, error: formatSupabaseError(err, 'تعذر حفظ إعدادات iCal.') };
+  }
+}
+
+export async function syncChaletIcalBlockedDatesRpc(params: {
+  chaletId: string;
+  dates: string[];
+  importUrl?: string;
+}): Promise<RepoResult<{ importedCount: number; blockedDates: string[] }>> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: null, error: 'الخدمة غير متصلة حالياً.' };
+  }
+  try {
+    const { data, error } = await supabase.rpc('sync_chalet_ical_blocked_dates', {
+      p_chalet_id: params.chaletId,
+      p_dates: params.dates,
+      p_import_url: params.importUrl?.trim() || null,
+    });
+    if (error) {
+      return {
+        data: null,
+        error: formatSupabaseError(error, 'تعذر حفظ التواريخ المستوردة من ملف التقويم.'),
+      };
+    }
+    const obj = (data as Record<string, unknown> | null) ?? {};
+    const blockedDates = Array.isArray(obj.blocked_dates)
+      ? obj.blocked_dates.map((d) => String(d))
+      : params.dates;
+    return {
+      data: {
+        importedCount: Number(obj.imported_count ?? params.dates.length),
+        blockedDates,
+      },
+      error: null,
+    };
+  } catch (err) {
+    return {
+      data: null,
+      error: formatSupabaseError(err, 'تعذر مزامنة التواريخ في قاعدة البيانات.'),
+    };
+  }
+}
+
+export async function fetchMyCoBrokeringSettings(): Promise<
+  RepoResult<Record<string, CoBrokeringSetting>>
+> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: {}, error: null };
+  }
+  const user = await getCurrentAuthUser();
+  if (!user) {
+    return { data: {}, error: null };
+  }
+  try {
+    const { data, error } = await supabase
+      .from('chalet_cobrokering')
+      .select('chalet_id, is_enabled, commission_percent, broker_note, contact_phone')
+      .eq('owner_id', user.id);
+
+    if (error) {
+      return { data: {}, error: null };
+    }
+    const map: Record<string, CoBrokeringSetting> = {};
+    for (const row of (data as Record<string, unknown>[]) ?? []) {
+      const id = String(row.chalet_id ?? '');
+      if (!id) continue;
+      map[id] = {
+        chaletId: id,
+        isEnabled: Boolean(row.is_enabled),
+        commissionPercent: Number(row.commission_percent ?? 5),
+        brokerNote: String(row.broker_note ?? ''),
+        contactPhone: row.contact_phone ? String(row.contact_phone) : undefined,
+      };
+    }
+    return { data: map, error: null };
+  } catch {
+    return { data: {}, error: null };
+  }
+}
+
+export async function upsertChaletCoBrokeringRpc(params: {
+  chaletId: string;
+  isEnabled: boolean;
+  commissionPercent: number;
+  brokerNote: string;
+}): Promise<RepoResult<CoBrokeringSetting>> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: null, error: 'الخدمة غير متصلة حالياً.' };
+  }
+  try {
+    const { data, error } = await supabase.rpc('upsert_chalet_cobrokering', {
+      p_chalet_id: params.chaletId,
+      p_is_enabled: params.isEnabled,
+      p_commission_percent: Math.max(0, Math.min(50, params.commissionPercent)),
+      p_broker_note: params.brokerNote.trim(),
+    });
+    if (error) {
+      return {
+        data: null,
+        error: formatSupabaseError(error, 'تعذر تحديث إعدادات الترشيح المتبادل.'),
+      };
+    }
+    const row = (data as Record<string, unknown> | null) ?? {};
+    return {
+      data: {
+        chaletId: String(row.chalet_id ?? params.chaletId),
+        isEnabled: Boolean(row.is_enabled),
+        commissionPercent: Number(row.commission_percent ?? params.commissionPercent),
+        brokerNote: String(row.broker_note ?? params.brokerNote),
+        contactPhone: row.contact_phone ? String(row.contact_phone) : undefined,
+      },
+      error: null,
+    };
+  } catch (err) {
+    return {
+      data: null,
+      error: formatSupabaseError(err, 'تعذر تحديث إعدادات الترشيح المتبادل.'),
+    };
+  }
+}
+
+export async function fetchCoBrokeringMarketplace(
+  activeChalets: Chalet[]
+): Promise<RepoResult<CoBrokeringMarketplaceItem[]>> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: [], error: null };
+  }
+  const user = await getCurrentAuthUser();
+  if (!user) {
+    return { data: [], error: null };
+  }
+  try {
+    const { data, error } = await supabase
+      .from('chalet_cobrokering')
+      .select('chalet_id, owner_id, is_enabled, commission_percent, broker_note, contact_phone')
+      .eq('is_enabled', true)
+      .neq('owner_id', user.id)
+      .order('updated_at', { ascending: false })
+      .limit(60);
+
+    if (error) {
+      return { data: [], error: null };
+    }
+    const chaletById = new Map(activeChalets.map((c) => [c.id, c]));
+    const items: CoBrokeringMarketplaceItem[] = [];
+    for (const row of (data as Record<string, unknown>[]) ?? []) {
+      const chaletId = String(row.chalet_id ?? '');
+      const unit = chaletById.get(chaletId);
+      if (!unit) continue;
+      items.push({
+        chalet: unit,
+        setting: {
+          chaletId,
+          isEnabled: Boolean(row.is_enabled),
+          commissionPercent: Number(row.commission_percent ?? 5),
+          brokerNote: String(row.broker_note ?? ''),
+          contactPhone: row.contact_phone ? String(row.contact_phone) : undefined,
+        },
+      });
+    }
+    return { data: items, error: null };
+  } catch {
+    return { data: [], error: null };
+  }
+}
+
+export async function fetchMyWebhookConfig(): Promise<RepoResult<NotificationWebhookConfig | null>> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: null, error: null };
+  }
+  const user = await getCurrentAuthUser();
+  if (!user) {
+    return { data: null, error: null };
+  }
+  try {
+    const { data, error } = await supabase
+      .from('notification_webhooks')
+      .select('webhook_url, is_enabled, events')
+      .eq('user_id', user.id)
+      .maybeSingle();
+
+    if (error || !data) {
+      return { data: null, error: null };
+    }
+    const row = data as Record<string, unknown>;
+    return {
+      data: {
+        webhookUrl: String(row.webhook_url ?? ''),
+        isEnabled: Boolean(row.is_enabled),
+        events: Array.isArray(row.events) ? row.events.map((e) => String(e)) : ['inquiry', 'subscription'],
+      },
+      error: null,
+    };
+  } catch {
+    return { data: null, error: null };
+  }
+}
+
+export async function saveMyWebhookConfig(
+  config: NotificationWebhookConfig
+): Promise<RepoResult<NotificationWebhookConfig>> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: null, error: 'الخدمة غير متصلة حالياً.' };
+  }
+  const user = await getCurrentAuthUser();
+  if (!user) {
+    return { data: null, error: MESSAGES.not_authenticated, errorCode: 'not_authenticated' };
+  }
+  const cleanUrl = config.webhookUrl.trim();
+  if (cleanUrl && !cleanUrl.startsWith('https://')) {
+    return {
+      data: null,
+      error: 'يجب أن يبدأ رابط Webhook ببروتوكول https:// الآمن.',
+    };
+  }
+  try {
+    const { data, error } = await supabase
+      .from('notification_webhooks')
+      .upsert(
+        {
+          user_id: user.id,
+          webhook_url: cleanUrl,
+          is_enabled: config.isEnabled && Boolean(cleanUrl),
+          events: config.events,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id' }
+      )
+      .select('webhook_url, is_enabled, events')
+      .single();
+
+    if (error) {
+      return { data: null, error: formatSupabaseError(error, 'تعذر حفظ إعدادات Webhook.') };
+    }
+    const row = (data as Record<string, unknown> | null) ?? {};
+    return {
+      data: {
+        webhookUrl: String(row.webhook_url ?? cleanUrl),
+        isEnabled: Boolean(row.is_enabled),
+        events: Array.isArray(row.events) ? row.events.map((e) => String(e)) : config.events,
+      },
+      error: null,
+    };
+  } catch (err) {
+    return { data: null, error: formatSupabaseError(err, 'تعذر حفظ إعدادات Webhook.') };
+  }
+}
+
+export async function dispatchWebhookAlert(params: {
+  eventType: string;
+  title: string;
+  message: string;
+  webhookUrl?: string;
+}): Promise<{ sent: boolean; error: string | null }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { sent: false, error: 'الخدمة غير متصلة حالياً.' };
+  }
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const token = sessionData?.session?.access_token;
+    if (!token) {
+      return { sent: false, error: 'يرجى تسجيل الدخول لإرسال تنبيه Webhook.' };
+    }
+    const response = await fetch('/api/notify-webhook', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        eventType: params.eventType,
+        title: params.title,
+        message: params.message,
+        webhookUrl: params.webhookUrl?.trim() || undefined,
+      }),
+    });
+    const json = (await response.json()) as { sent?: boolean; error?: string };
+    if (!response.ok) {
+      return { sent: false, error: json.error ?? 'تعذر إرسال التنبيه.' };
+    }
+    return { sent: Boolean(json.sent), error: null };
+  } catch {
+    return { sent: false, error: 'تعذر الاتصال بخدمة التنبيهات حالياً.' };
+  }
+}
+
+
 

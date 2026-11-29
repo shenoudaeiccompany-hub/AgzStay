@@ -99,6 +99,15 @@ describe('V2 AgzStay bookingPricing, locations, and quota utilities', () => {
     expect(quote.seasonalNightsCount).toBe(1); // Sat (seasonal overrides regular/weekend)
     expect(quote.subtotal).toBe(2000 + 3000 * 2 + 4500);
     expect(quote.depositAmount).toBe(1250);
+    expect(quote.nightlyRates).toHaveLength(4);
+    expect(quote.nightlyRates.map((n) => n.rateType)).toEqual([
+      'regular',
+      'weekend',
+      'weekend',
+      'seasonal',
+    ]);
+    expect(quote.nightlyRates[1].weekdayName).toBe('الخميس');
+    expect(quote.nightlyRates[3].price).toBe(4500);
   });
 
   it('builds formatted WhatsApp marketing copy for owners', () => {

@@ -23,9 +23,27 @@ export type AmenityId =
   | 'family'
   | 'sea-view'
   | 'garden'
-  | 'parking';
+  | 'parking'
+  | 'beachfront'
+  | 'free-beach-access'
+  | 'pets-allowed'
+  | 'youth-allowed'
+  | 'mixed-guests'
+  | 'generator-solar'
+  | 'fiber-work'
+  | 'near-services';
 
-export type ListingAvailabilityStatus = 'active' | 'hidden' | 'rented';
+export type GuestPolicyFilter = 'all' | 'family' | 'youth' | 'mixed';
+
+export type ProximityFilter = 'all' | 'beachfront' | 'sea-view' | 'compound-pool';
+
+export interface AdvertiserProfileTarget {
+  ownerId?: string;
+  ownerName: string;
+  slug?: string;
+}
+
+export type ListingAvailabilityStatus = 'active' | 'hidden' | 'rented' | 'pending_review';
 
 export type SortOption = 'featured' | 'price-asc' | 'price-desc' | 'rating-desc';
 
@@ -58,6 +76,7 @@ export interface Chalet {
   ownerPhone?: string;
   isFeatured: boolean;
   ownerVerified?: boolean;
+  isVerified?: boolean;
   depositType: DepositType;
   depositValue: number;
   pricePerNight: number;
@@ -67,6 +86,8 @@ export interface Chalet {
   seasonalStart?: string;
   seasonalEnd?: string;
   monthlyPrice?: number;
+  cleaningFee?: number;
+  securityDeposit?: number;
   ratingAvg?: number;
   ratingCount?: number;
   bedrooms: number;
@@ -159,6 +180,8 @@ export interface FilterState {
   areaOrVillage: string;
   propertyType: PropertyType | 'الكل';
   advertiserRole: AdvertiserRoleLabel | 'الكل';
+  guestPolicy: GuestPolicyFilter;
+  proximity: ProximityFilter;
   maxPrice: number | null;
   minBedrooms: number | null;
   minGuests: number | null;
@@ -209,11 +232,51 @@ export interface ChaletRevealStat {
   lastRevealedAt?: string;
 }
 
+export interface ChaletViewStat {
+  chaletId: string;
+  totalViews: number;
+  viewsLast7Days: number;
+}
+
+export interface OwnerViewAnalytics {
+  totalViews: number;
+  viewsLast7Days: number;
+  perChaletViews: Record<string, ChaletViewStat>;
+}
+
 export interface OwnerRevealStats {
   totalReveals: number;
   revealsLast7Days: number;
   revealsLast30Days: number;
   perChalet: Record<string, ChaletRevealStat>;
+}
+
+export interface BrokerCatalogProfile {
+  ownerId: string;
+  slug: string;
+  displayName: string;
+  bio: string;
+  updatedAt?: string;
+}
+
+export interface AiConciergeFilterResult {
+  governorate: string;
+  city: string;
+  areaOrVillage: string;
+  propertyType: PropertyType | 'الكل';
+  maxPrice: number | null;
+  guestType: GuestPolicyFilter;
+  viewType: ProximityFilter;
+  hasAc: boolean;
+  hasWifi: boolean;
+  freeBeachAccess: boolean;
+  petsAllowed: boolean;
+  minBedrooms: number | null;
+  minGuests: number | null;
+  checkInDate: string;
+  checkOutDate: string;
+  searchQuery: string;
+  understoodBadges: string[];
 }
 
 export type ListingReportStatus = 'open' | 'resolved' | 'dismissed';
@@ -249,7 +312,13 @@ export interface ChaletReviewRecord {
   createdAt: string;
 }
 
-export type NotificationType = 'verification' | 'subscription' | 'report' | 'system';
+export type NotificationType =
+  | 'verification'
+  | 'subscription'
+  | 'report'
+  | 'inquiry'
+  | 'booking'
+  | 'system';
 
 export interface UserNotificationRecord {
   id: string;
@@ -369,5 +438,77 @@ export interface AuditLogRecord {
   oldData?: Record<string, unknown> | null;
   newData?: Record<string, unknown> | null;
   createdAt: string;
+}
+
+export type AiLeadInquiryStatus = 'new' | 'contacted' | 'archived';
+
+export interface AiLeadInquiryRecord {
+  id: string;
+  chaletId: string;
+  ownerId?: string;
+  chaletTitle: string;
+  visitorName: string;
+  visitorPhone: string;
+  checkIn?: string;
+  checkOut?: string;
+  nights: number;
+  guests: number;
+  estimatedTotal: number;
+  summaryText: string;
+  source: 'auto_responder' | 'whatsapp_summary' | 'hold_24h';
+  status: AiLeadInquiryStatus;
+  createdAt: string;
+}
+
+export interface ChaletIcalSettings {
+  chaletId: string;
+  importUrl: string;
+  autoSyncEnabled: boolean;
+  lastSyncedAt?: string;
+  lastSyncCount: number;
+  updatedAt?: string;
+}
+
+export interface CoBrokeringSetting {
+  chaletId: string;
+  ownerId: string;
+  isEnabled: boolean;
+  commissionPercent: number;
+  brokerNote: string;
+  contactPhone: string;
+  updatedAt?: string;
+}
+
+export interface CoBrokeringMarketplaceItem {
+  setting: CoBrokeringSetting;
+  chalet: Chalet;
+}
+
+export interface NotificationWebhookConfig {
+  userId?: string;
+  webhookUrl: string;
+  isEnabled: boolean;
+  events: string[];
+  updatedAt?: string;
+}
+
+export interface SmartPricingInsight {
+  chaletId: string;
+  sampleSize: number;
+  marketAverage: number;
+  marketMedian: number;
+  recommendedMin: number;
+  recommendedMax: number;
+  deltaPercent: number;
+  status: 'competitive' | 'above_market' | 'below_market' | 'insufficient_data';
+  scopeLabel: string;
+  headlineAr: string;
+  adviceAr: string;
+}
+
+export interface NearbyAlternativeRecommendation {
+  chalet: Chalet;
+  reasonTag: string;
+  score: number;
 }
 

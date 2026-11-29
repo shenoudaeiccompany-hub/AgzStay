@@ -16,6 +16,10 @@ import { Navbar } from '@/components/Navbar';
 import { PropertyCard } from '@/components/PropertyCard';
 import { PwaInstallBanner } from '@/components/PwaInstallBanner';
 import { SwUpdateBanner } from '@/components/SwUpdateBanner';
+import {
+  CompareChaletsModal,
+  CompareFloatingBar,
+} from '@/components/CompareChaletsModal';
 import { INITIAL_CHALETS } from '@/data/chalets';
 import { useUrlRouting } from '@/hooks/useUrlRouting';
 import { getSupabaseConfigStatus, isSupabaseConfigured } from '@/lib/supabase';
@@ -27,11 +31,15 @@ import {
   saveLocalJson,
 } from '@/services/agzstayRepository';
 import type {
+  AdvertiserProfileTarget,
   AdvertiserRoleLabel,
+  AiConciergeFilterResult,
   AmenityId,
   Chalet,
   FilterState,
+  GuestPolicyFilter,
   PropertyType,
+  ProximityFilter,
   RentalSegment,
   SortOption,
   ViewMode,
@@ -39,11 +47,18 @@ import type {
 import {
   calculateNightsBetween,
   formatArabicDate,
-  isChaletAvailableForRange,
 } from '@/utils/bookingPricing';
+import { buildBrokerSlug, resolveBrokerTargetFromSlug } from '@/utils/brokerCatalog';
+import { DEFAULT_FILTERS, filterAndSortChalets } from '@/utils/chaletFilters';
+import { applyLocalDemoRatingsToChalets } from '@/utils/chaletRatings';
 
 const PropertyDetailPage = lazy(() =>
   import('@/components/PropertyDetailPage').then((m) => ({ default: m.PropertyDetailPage }))
+);
+const AdvertiserProfilePage = lazy(() =>
+  import('@/components/AdvertiserProfilePage').then((m) => ({
+    default: m.AdvertiserProfilePage,
+  }))
 );
 const PricingPage = lazy(() =>
   import('@/components/PricingPage').then((m) => ({ default: m.PricingPage }))
@@ -70,25 +85,6 @@ const SupportContactModal = lazy(() =>
 const CHALETS_PAGE_SIZE = 9;
 const CHALETS_CACHE_TTL_MS = 45_000;
 
-const DEFAULT_FILTERS: FilterState = {
-  rentalSegment: 'all',
-  searchQuery: '',
-  governorate: 'الكل',
-  city: 'الكل',
-  areaOrVillage: 'الكل',
-  propertyType: 'الكل',
-  advertiserRole: 'الكل',
-  maxPrice: null,
-  minBedrooms: null,
-  minGuests: null,
-  amenities: [],
-  verifiedOnly: false,
-  checkInDate: '',
-  checkOutDate: '',
-  sortBy: 'featured',
-  favoritesOnly: false,
-};
-
 function LazySectionLoader() {
   return (
     <div
@@ -108,9 +104,12 @@ export function App() {
   const {
     activeSection,
     selectedChaletId,
+    selectedHostKey,
     navigateToSection,
     openChaletDetail,
     closeChaletDetail,
+    openHostProfile,
+    closeHostProfile,
   } = useUrlRouting();
 
   const [dbChalets, setDbChalets] = useState<Chalet[]>([]);
@@ -121,6 +120,9 @@ export function App() {
   const [isSupportOpen, setIsSupportOpen] = useState(false);
   const [supportInitialBookingId, setSupportInitialBookingId] = useState<string>('');
   const [visibleCount, setVisibleCount] = useState(CHALETS_PAGE_SIZE);
+  const [chaletRatingOverrides, setChaletRatingOverrides] = useState<
+    Record<string, { ratingAvg: number; ratingCount: number }>
+  >({});
   const lastFetchAtRef = useRef<number>(0);
   const inFlightFetchRef = useRef<Promise<void> | null>(null);
   const dbChaletsRef = useRef<Chalet[]>([]);
@@ -139,6 +141,9 @@ export function App() {
   const [favorites, setFavorites] = useState<string[]>(() =>
     loadLocalJson<string[]>(agzstayStorageKeys.favorites, [])
   );
+  const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [isCompareModalOpen, setIsCompareModalOpen] = useState(false);
+  const [compareNotice, setCompareNotice] = useState('');
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
 
@@ -222,9 +227,33 @@ export function App() {
   const isUsingFallbackDemos =
     !isInitialLoading && dbChalets.length === 0 && !hideFallbackDemos && allowDemoFallback;
 
-  const allDisplayChalets = useMemo(
-    () => (dbChalets.length > 0 ? dbChalets : isUsingFallbackDemos ? INITIAL_CHALETS : []),
-    [dbChalets, isUsingFallbackDemos]
+  const allDisplayChalets = useMemo(() => {
+    const base =
+      dbChalets.length > 0
+        ? dbChalets
+        : isUsingFallbackDemos
+        ? applyLocalDemoRatingsToChalets(INITIAL_CHALETS)
+        : [];
+    if (Object.keys(chaletRatingOverrides).length === 0) return base;
+    return base.map((chalet) => {
+      const override = chaletRatingOverrides[chalet.id];
+      return override
+        ? { ...chalet, ratingAvg: override.ratingAvg, ratingCount: override.ratingCount }
+        : chalet;
+    });
+  }, [chaletRatingOverrides, dbChalets, isUsingFallbackDemos]);
+
+  const handleRatingUpdated = useCallback(
+    (chaletId: string, ratingAvg: number, ratingCount: number) => {
+      setChaletRatingOverrides((prev) => ({
+        ...prev,
+        [chaletId]: { ratingAvg, ratingCount },
+      }));
+      setDbChalets((prev) =>
+        prev.map((c) => (c.id === chaletId ? { ...c, ratingAvg, ratingCount } : c))
+      );
+    },
+    []
   );
 
   const selectedChalet = useMemo(
@@ -232,91 +261,75 @@ export function App() {
     [allDisplayChalets, selectedChaletId]
   );
 
-  const filteredChalets = useMemo(() => {
-    const query = filters.searchQuery.trim().toLowerCase();
-    const hasValidDateRange =
-      Boolean(filters.checkInDate && filters.checkOutDate) &&
-      calculateNightsBetween(filters.checkInDate, filters.checkOutDate) > 0;
+  const selectedHostTarget = useMemo<AdvertiserProfileTarget | null>(() => {
+    if (!selectedHostKey) return null;
+    return resolveBrokerTargetFromSlug(allDisplayChalets, selectedHostKey);
+  }, [allDisplayChalets, selectedHostKey]);
 
-    const list = allDisplayChalets.filter((chalet) => {
-      if (chalet.availabilityStatus !== 'active') return false;
-      if (filters.rentalSegment === 'vacation' && chalet.propertyType === 'شقة فاضية') {
-        return false;
-      }
-      if (filters.rentalSegment === 'monthly' && chalet.propertyType !== 'شقة فاضية') {
-        return false;
-      }
-      if (
-        hasValidDateRange &&
-        chalet.propertyType !== 'شقة فاضية' &&
-        !isChaletAvailableForRange(chalet, filters.checkInDate, filters.checkOutDate)
-      ) {
-        return false;
-      }
-      if (filters.favoritesOnly && !favorites.includes(chalet.id)) return false;
-      if (filters.governorate !== 'الكل' && chalet.governorate !== filters.governorate) {
-        return false;
-      }
-      if (filters.city !== 'الكل' && chalet.city !== filters.city) {
-        return false;
-      }
-      if (filters.areaOrVillage !== 'الكل' && chalet.areaOrVillage !== filters.areaOrVillage) {
-        return false;
-      }
-      if (filters.propertyType !== 'الكل' && chalet.propertyType !== filters.propertyType) {
-        return false;
-      }
-      if (
-        filters.advertiserRole !== 'الكل' &&
-        chalet.advertiserRole !== filters.advertiserRole
-      ) {
-        return false;
-      }
-      if (filters.maxPrice !== null && chalet.pricePerNight > filters.maxPrice) {
-        return false;
-      }
-      if (filters.minBedrooms !== null && chalet.bedrooms < filters.minBedrooms) {
-        return false;
-      }
-      if (filters.minGuests !== null && chalet.maxGuests < filters.minGuests) {
-        return false;
-      }
-      if (filters.verifiedOnly && !chalet.ownerVerified) {
-        return false;
-      }
-      if (
-        filters.amenities.length > 0 &&
-        !filters.amenities.every((a) => chalet.amenities.includes(a))
-      ) {
-        return false;
-      }
-      if (query) {
-        const haystack =
-          `${chalet.title} ${chalet.governorate} ${chalet.city} ${chalet.areaOrVillage} ${chalet.propertyType} ${chalet.description} ${chalet.ownerName}`.toLowerCase();
-        if (!haystack.includes(query)) return false;
-      }
-      return true;
-    });
+  const handleOpenHostProfileFromChalet = useCallback(
+    (chalet: Chalet) => {
+      openHostProfile(buildBrokerSlug(chalet.ownerName, chalet.ownerId));
+    },
+    [openHostProfile]
+  );
 
-    return [...list].sort((a, b) => {
-      switch (filters.sortBy) {
-        case 'rating-desc': {
-          const avgDiff = (b.ratingAvg ?? 0) - (a.ratingAvg ?? 0);
-          if (avgDiff !== 0) return avgDiff;
-          const cntDiff = (b.ratingCount ?? 0) - (a.ratingCount ?? 0);
-          if (cntDiff !== 0) return cntDiff;
-          return Number(Boolean(b.isFeatured)) - Number(Boolean(a.isFeatured));
-        }
-        case 'price-asc':
-          return a.pricePerNight - b.pricePerNight;
-        case 'price-desc':
-          return b.pricePerNight - a.pricePerNight;
-        case 'featured':
-        default:
-          return Number(Boolean(b.isFeatured)) - Number(Boolean(a.isFeatured));
+  const comparedChalets = useMemo(
+    () =>
+      compareIds
+        .map((id) => allDisplayChalets.find((c) => c.id === id))
+        .filter((item): item is Chalet => Boolean(item)),
+    [allDisplayChalets, compareIds]
+  );
+
+  const handleToggleCompare = useCallback((id: string) => {
+    setCompareIds((prev) => {
+      if (prev.includes(id)) {
+        setCompareNotice('');
+        return prev.filter((item) => item !== id);
       }
+      if (prev.length >= 3) {
+        setCompareNotice('يمكنك إضافة ٣ وحدات كحد أقصى في جدول المقارنة.');
+        window.setTimeout(() => setCompareNotice(''), 3000);
+        return prev;
+      }
+      setCompareNotice('');
+      return [...prev, id];
     });
-  }, [allDisplayChalets, favorites, filters]);
+  }, []);
+
+  const handleApplyAiFilters = useCallback((parsed: AiConciergeFilterResult) => {
+    const amenities: AmenityId[] = [];
+    if (parsed.hasAc) amenities.push('ac');
+    if (parsed.hasWifi) amenities.push('wifi');
+    if (parsed.freeBeachAccess) amenities.push('free-beach-access');
+    if (parsed.petsAllowed) amenities.push('pets-allowed');
+
+    const rentalSegment: RentalSegment =
+      parsed.propertyType === 'شقة فاضية' ? 'monthly' : 'all';
+
+    setFilters({
+      ...DEFAULT_FILTERS,
+      rentalSegment,
+      governorate: parsed.governorate || 'الكل',
+      city: parsed.city || 'الكل',
+      areaOrVillage: parsed.areaOrVillage || 'الكل',
+      propertyType: parsed.propertyType || 'الكل',
+      maxPrice: parsed.maxPrice,
+      guestPolicy: parsed.guestType,
+      proximity: parsed.viewType,
+      amenities,
+      minBedrooms: parsed.minBedrooms,
+      minGuests: parsed.minGuests,
+      checkInDate: parsed.checkInDate,
+      checkOutDate: parsed.checkOutDate,
+      searchQuery: parsed.searchQuery,
+    });
+  }, []);
+
+  const filteredChalets = useMemo(
+    () => filterAndSortChalets(allDisplayChalets, filters, favorites),
+    [allDisplayChalets, favorites, filters]
+  );
 
   const visibleChalets = useMemo(
     () => filteredChalets.slice(0, visibleCount),
@@ -462,6 +475,8 @@ export function App() {
             onToggleFavorite={handleToggleFavorite}
             onNavigate={navigateToSection}
             onOpenSupport={openSupportModal}
+            onOpenHostProfile={handleOpenHostProfileFromChalet}
+            onRatingUpdated={handleRatingUpdated}
             onSelectChalet={(item) => {
               openChaletDetail(item.id);
               try {
@@ -470,6 +485,20 @@ export function App() {
                 // ignore
               }
             }}
+          />
+        </Suspense>
+      ) : selectedHostTarget ? (
+        <Suspense fallback={<LazySectionLoader />}>
+          <AdvertiserProfilePage
+            target={selectedHostTarget}
+            allChalets={allDisplayChalets}
+            favorites={favorites}
+            compareIds={compareIds}
+            onBack={closeHostProfile}
+            onToggleFavorite={handleToggleFavorite}
+            onToggleCompare={handleToggleCompare}
+            onRatingUpdated={handleRatingUpdated}
+            onSelectChalet={(item) => openChaletDetail(item.id)}
           />
         </Suspense>
       ) : activeSection === 'bookings' ? (
@@ -553,6 +582,12 @@ export function App() {
             onAdvertiserRoleChange={(advertiserRole: AdvertiserRoleLabel | 'الكل') =>
               setFilters((prev) => ({ ...prev, advertiserRole }))
             }
+            onGuestPolicyChange={(guestPolicy: GuestPolicyFilter) =>
+              setFilters((prev) => ({ ...prev, guestPolicy }))
+            }
+            onProximityChange={(proximity: ProximityFilter) =>
+              setFilters((prev) => ({ ...prev, proximity }))
+            }
             onMaxPriceChange={(maxPrice) => setFilters((prev) => ({ ...prev, maxPrice }))}
             onMinBedroomsChange={(minBedrooms) => setFilters((prev) => ({ ...prev, minBedrooms }))}
             onMinGuestsChange={(minGuests) => setFilters((prev) => ({ ...prev, minGuests }))}
@@ -570,6 +605,7 @@ export function App() {
             }
             onSortChange={(sortBy: SortOption) => setFilters((prev) => ({ ...prev, sortBy }))}
             onViewModeChange={setViewMode}
+            onApplyAiFilters={handleApplyAiFilters}
             onReset={resetFilters}
           />
 
@@ -873,7 +909,11 @@ export function App() {
                       key={property.id}
                       property={property}
                       isFavorite={favorites.includes(property.id)}
+                      isCompared={compareIds.includes(property.id)}
                       onToggleFavorite={handleToggleFavorite}
+                      onToggleCompare={handleToggleCompare}
+                      onOpenHostProfile={handleOpenHostProfileFromChalet}
+                      onRatingUpdated={handleRatingUpdated}
                       onSelect={(item) => openChaletDetail(item.id)}
                     />
                   ))}
@@ -999,6 +1039,39 @@ export function App() {
             onNavigate={navigateToSection}
           />
         </Suspense>
+      )}
+
+      {compareNotice && (
+        <div
+          role="status"
+          className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-950 shadow-lg"
+        >
+          {compareNotice}
+        </div>
+      )}
+
+      {!selectedChalet && (activeSection === 'home' || Boolean(selectedHostTarget)) && (
+        <CompareFloatingBar
+          chalets={comparedChalets}
+          onRemove={(id) => setCompareIds((prev) => prev.filter((item) => item !== id))}
+          onClear={() => setCompareIds([])}
+          onOpenModal={() => setIsCompareModalOpen(true)}
+        />
+      )}
+
+      {isCompareModalOpen && (
+        <CompareChaletsModal
+          chalets={comparedChalets}
+          onClose={() => setIsCompareModalOpen(false)}
+          onRemove={(id) => {
+            setCompareIds((prev) => {
+              const next = prev.filter((item) => item !== id);
+              if (next.length === 0) setIsCompareModalOpen(false);
+              return next;
+            });
+          }}
+          onSelectChalet={(item) => openChaletDetail(item.id)}
+        />
       )}
     </div>
   );

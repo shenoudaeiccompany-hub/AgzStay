@@ -27,14 +27,25 @@ function readChaletIdFromLocation(): string | null {
   }
 }
 
+function readHostKeyFromLocation(): string | null {
+  try {
+    const pathMatch = window.location.pathname.match(/\/(?:b|host)\/([^/]+)/);
+    return pathMatch?.[1] ? decodeURIComponent(pathMatch[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function useUrlRouting() {
   const [activeSection, setActiveSection] = useState<RouteSection>(readSectionFromLocation);
   const [selectedChaletId, setSelectedChaletId] = useState<string | null>(readChaletIdFromLocation);
+  const [selectedHostKey, setSelectedHostKey] = useState<string | null>(readHostKeyFromLocation);
 
   useEffect(() => {
     const handlePopState = () => {
       setActiveSection(readSectionFromLocation());
       setSelectedChaletId(readChaletIdFromLocation());
+      setSelectedHostKey(readHostKeyFromLocation());
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -49,6 +60,8 @@ export function useUrlRouting() {
       let targetPath = '/';
       if (selectedChaletId) {
         targetPath = `/chalet/${encodeURIComponent(selectedChaletId)}`;
+      } else if (selectedHostKey) {
+        targetPath = `/b/${encodeURIComponent(selectedHostKey)}`;
       } else if (activeSection === 'bookings') {
         targetPath = '/bookings';
       } else if (activeSection === 'support') {
@@ -63,7 +76,7 @@ export function useUrlRouting() {
 
       if (targetPath !== url.pathname || window.location.search !== url.search) {
         const nextUrl = `${targetPath}${url.search}`;
-        if (selectedChaletId || activeSection !== 'home') {
+        if (selectedChaletId || selectedHostKey || activeSection !== 'home') {
           window.history.pushState(null, '', nextUrl);
         } else {
           window.history.replaceState(null, '', nextUrl);
@@ -72,15 +85,17 @@ export function useUrlRouting() {
     } catch {
       // Ignore history API restrictions in embedded contexts
     }
-  }, [activeSection, selectedChaletId]);
+  }, [activeSection, selectedChaletId, selectedHostKey]);
 
   const navigateToSection = (section: RouteSection) => {
     setSelectedChaletId(null);
+    setSelectedHostKey(null);
     setActiveSection(section);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const openChaletDetail = (chaletId: string) => {
+    setSelectedHostKey(null);
     setSelectedChaletId(chaletId);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -89,11 +104,24 @@ export function useUrlRouting() {
     setSelectedChaletId(null);
   };
 
+  const openHostProfile = (hostKey: string) => {
+    setSelectedChaletId(null);
+    setSelectedHostKey(hostKey);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const closeHostProfile = () => {
+    setSelectedHostKey(null);
+  };
+
   return {
     activeSection,
     selectedChaletId,
+    selectedHostKey,
     navigateToSection,
     openChaletDetail,
     closeChaletDetail,
+    openHostProfile,
+    closeHostProfile,
   };
 }

@@ -11,6 +11,7 @@ import {
   Lock,
   LogOut,
   Mail,
+  MessageCircle,
   RefreshCw,
   ShieldCheck,
   Users,
@@ -27,6 +28,7 @@ import {
   isValidEgyptianMobile,
   modifyBookingViaRpc,
   onAuthStateChange,
+  revealListingContact,
   sendPasswordResetEmail,
   signInWithEmailPassword,
   signOutAuth,
@@ -39,7 +41,20 @@ import type {
   BookingStatus,
   RouteSection,
 } from '@/types/chalet';
-import { calculateNightsBetween, formatArabicDate, formatIsoDate } from '@/utils/bookingPricing';
+import {
+  buildBookingWhatsAppConfirmationMessage,
+  getBookingCountdownState,
+  isPendingWhatsAppConfirmationStatus,
+  markBookingWhatsAppConfirmed,
+  syncPendingBookingsExpiration,
+  type BookingExpirationEntry,
+} from '@/utils/bookingExpiration';
+import {
+  buildWhatsAppPhoneUrl,
+  calculateNightsBetween,
+  formatArabicDate,
+  formatIsoDate,
+} from '@/utils/bookingPricing';
 
 interface MyBookingsPageProps {
   onNavigate: (section: RouteSection) => void;
@@ -186,6 +201,11 @@ export function MyBookingsPage({
   const [cancelError, setCancelError] = useState('');
   const [submittingCancel, setSubmittingCancel] = useState(false);
 
+  // LocalStorage Booking Expiration countdown & WhatsApp confirmation state
+  const [expirationMap, setExpirationMap] = useState<Record<string, BookingExpirationEntry>>({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [confirmingWhatsAppId, setConfirmingWhatsAppId] = useState<string | null>(null);
+
   const todayIso = useMemo(() => formatIsoDate(new Date()), []);
 
   const loadBookings = useCallback(async (targetPage: number, append: boolean) => {
@@ -240,6 +260,82 @@ export function MyBookingsPage({
       unsubscribe();
     };
   }, [loadBookings]);
+
+  useEffect(() => {
+    setExpirationMap(syncPendingBookingsExpiration(bookings));
+  }, [bookings]);
+
+  const hasTickingTimers = useMemo(
+    () =>
+      bookings.some((b) => {
+        if (!isPendingWhatsAppConfirmationStatus(b.status)) return false;
+        const entry = expirationMap[b.id];
+        if (!entry || entry.whatsappConfirmedAt) return false;
+        return entry.expiresAt > nowMs;
+      }),
+    [bookings, expirationMap, nowMs]
+  );
+
+  useEffect(() => {
+    if (!hasTickingTimers) return;
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [hasTickingTimers]);
+
+  const pendingExpirationSummary = useMemo(() => {
+    let unconfirmedCount = 0;
+    let expiredCount = 0;
+    let shortestRemainingMs: number | null = null;
+    let shortestFormatted = '';
+
+    for (const b of bookings) {
+      if (!isPendingWhatsAppConfirmationStatus(b.status)) continue;
+      const entry = expirationMap[b.id];
+      if (!entry) continue;
+      const state = getBookingCountdownState(entry, nowMs);
+      if (state.isConfirmedViaWhatsApp) continue;
+      unconfirmedCount += 1;
+      if (state.isExpired) {
+        expiredCount += 1;
+      } else if (shortestRemainingMs === null || state.remainingMs < shortestRemainingMs) {
+        shortestRemainingMs = state.remainingMs;
+        shortestFormatted = state.formattedRemaining;
+      }
+    }
+
+    return {
+      unconfirmedCount,
+      expiredCount,
+      shortestRemainingMs,
+      shortestFormatted,
+    };
+  }, [bookings, expirationMap, nowMs]);
+
+  const handleConfirmPendingViaWhatsApp = async (booking: BookingRecord) => {
+    setConfirmingWhatsAppId(booking.id);
+    try {
+      const res = await revealListingContact(booking.chaletId);
+      if (res.error || !res.data) {
+        setActionBanner({
+          type: 'error',
+          text: res.error ?? 'تعذر الحصول على رقم المعلن لتأكيد الحجز عبر واتساب الآن.',
+        });
+        return;
+      }
+      const nextMap = markBookingWhatsAppConfirmed(booking.id);
+      setExpirationMap(nextMap);
+      const msg = buildBookingWhatsAppConfirmationMessage(booking);
+      window.open(buildWhatsAppPhoneUrl(res.data, msg), '_blank', 'noopener,noreferrer');
+      setActionBanner({
+        type: 'success',
+        text: `تم فتح واتساب وتوثيق إرسال تأكيد الحجز رقم #${booking.id.slice(0, 8).toUpperCase()} بنجاح.`,
+      });
+    } finally {
+      setConfirmingWhatsAppId(null);
+    }
+  };
 
   const filteredBookings = useMemo(() => {
     if (filterGroup === 'all') return bookings;
@@ -685,6 +781,48 @@ export function MyBookingsPage({
         </div>
       )}
 
+      {pendingExpirationSummary.unconfirmedCount > 0 && (
+        <div
+          data-testid="booking-expiration-alert"
+          role="alert"
+          className={`mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 text-xs shadow-2xs ${
+            pendingExpirationSummary.expiredCount > 0
+              ? 'border-red-300 bg-red-50 text-red-900'
+              : 'border-amber-300 bg-amber-50 text-amber-950'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle
+              className={`mt-0.5 h-5 w-5 shrink-0 ${
+                pendingExpirationSummary.expiredCount > 0 ? 'text-red-600' : 'text-amber-600'
+              }`}
+            />
+            <div>
+              <p className="font-extrabold">
+                {pendingExpirationSummary.expiredCount > 0
+                  ? `تنبيه انتهاء المهلة: لديك ${pendingExpirationSummary.expiredCount.toLocaleString('ar-EG')} طلب حجز تجاوز مهلة التأكيد عبر واتساب`
+                  : `تنبيه تأكيد الحجز: لديك ${pendingExpirationSummary.unconfirmedCount.toLocaleString('ar-EG')} طلب قيد المراجعة بانتظار التأكيد عبر واتساب`}
+              </p>
+              <p className="mt-0.5 text-[11px] leading-relaxed opacity-90">
+                {pendingExpirationSummary.expiredCount > 0
+                  ? 'أرسل رسالة التأكيد للمعلن عبر واتساب فوراً حتى لا تنتهي صلاحية طلبك أو تذهب التواريخ لحجز آخر.'
+                  : 'أرسل تأكيد الحجز عبر واتساب قبل انتهاء العداد التنازلي للحفاظ على أولوية التواريخ المختارة.'}
+              </p>
+            </div>
+          </div>
+
+          {pendingExpirationSummary.shortestFormatted && (
+            <div className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 font-bold text-[#1E3A5F] shadow-2xs">
+              <Clock className="h-3.5 w-3.5 text-amber-600" />
+              <span>المتبقي:</span>
+              <span dir="ltr" className="font-mono text-sm font-extrabold">
+                {pendingExpirationSummary.shortestFormatted}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Status Filters */}
       <div className="mt-6 flex flex-wrap gap-2">
         {(
@@ -854,6 +992,122 @@ export function MyBookingsPage({
                       </div>
                     </div>
                   </div>
+
+                  {/* LocalStorage Booking Expiration Countdown & WhatsApp Confirmation */}
+                  {isPendingWhatsAppConfirmationStatus(booking.status) &&
+                    expirationMap[booking.id] && (() => {
+                      const entry = expirationMap[booking.id];
+                      const countdown = getBookingCountdownState(entry, nowMs);
+                      const isConfirming = confirmingWhatsAppId === booking.id;
+
+                      if (countdown.isConfirmedViaWhatsApp) {
+                        return (
+                          <div
+                            data-testid="booking-whatsapp-confirmed"
+                            className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/75 px-3.5 py-2.5 text-xs"
+                          >
+                            <span className="inline-flex items-center gap-1.5 font-bold text-emerald-800">
+                              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                              <span>
+                                تم تأكيد الطلب عبر واتساب{' '}
+                                {entry.whatsappConfirmedAt
+                                  ? `(${formatDateTimeAr(new Date(entry.whatsappConfirmedAt).toISOString())})`
+                                  : ''}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              disabled={isConfirming}
+                              onClick={() => void handleConfirmPendingViaWhatsApp(booking)}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:underline disabled:opacity-60"
+                            >
+                              <MessageCircle className="h-3.5 w-3.5" />
+                              <span>إعادة فتح محادثة واتساب</span>
+                            </button>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div
+                          data-testid="booking-expiration-card"
+                          className={`mt-3 rounded-xl border p-3.5 text-xs ${
+                            countdown.isExpired
+                              ? 'border-red-300 bg-red-50 text-red-900'
+                              : countdown.isUrgent
+                              ? 'border-amber-400 bg-amber-50 text-amber-950'
+                              : 'border-[#C5A880]/70 bg-[#FAF6F0] text-[#1E3A5F]'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-start gap-2">
+                              <Clock
+                                className={`mt-0.5 h-4 w-4 shrink-0 ${
+                                  countdown.isExpired
+                                    ? 'text-red-600'
+                                    : countdown.isUrgent
+                                    ? 'text-amber-600'
+                                    : 'text-[#C5A880]'
+                                }`}
+                              />
+                              <div>
+                                <div className="font-extrabold">
+                                  {countdown.isExpired
+                                    ? 'انتهت مهلة تأكيد الحجز عبر واتساب'
+                                    : 'الوقت المتبقي لتأكيد الحجز عبر واتساب'}
+                                </div>
+                                <p className="mt-0.5 text-[11px] opacity-90">
+                                  {countdown.isExpired
+                                    ? 'لم يتم تأكيد هذا الطلب عبر واتساب في الوقت المحدد — تواصل الآن مع المعلن عبر واتساب للحفاظ على حجزك.'
+                                    : 'يرجى تأكيد الطلب مع المعلن عبر واتساب قبل انتهاء المؤقت لتفادي انتهاء صلاحية الطلب.'}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                dir="ltr"
+                                className={`inline-flex min-w-[74px] items-center justify-center rounded-xl px-3 py-1.5 font-mono text-sm font-extrabold shadow-2xs ${
+                                  countdown.isExpired
+                                    ? 'bg-red-600 text-white'
+                                    : countdown.isUrgent
+                                    ? 'bg-amber-600 text-white'
+                                    : 'bg-[#1E3A5F] text-white'
+                                }`}
+                              >
+                                {countdown.formattedRemaining}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={isConfirming}
+                                onClick={() => void handleConfirmPendingViaWhatsApp(booking)}
+                                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-60"
+                              >
+                                <MessageCircle className="h-4 w-4" />
+                                <span>
+                                  {isConfirming
+                                    ? 'جاري الفتح...'
+                                    : countdown.isExpired
+                                    ? 'تأكيد فوري عبر واتساب'
+                                    : 'تأكيد عبر واتساب'}
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {!countdown.isExpired && (
+                            <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-white/80">
+                              <div
+                                style={{ width: `${countdown.progressPercent}%` }}
+                                className={`h-full rounded-full transition-all duration-700 ${
+                                  countdown.isUrgent ? 'bg-amber-600' : 'bg-[#1E3A5F]'
+                                }`}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                   {(booking.modificationNote || booking.cancellationReason || booking.rejectionReason) && (
                     <div className="mt-3 space-y-1.5 rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-3 text-xs">
