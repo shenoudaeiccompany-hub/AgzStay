@@ -10,7 +10,11 @@ interface VercelResponse extends ServerResponse {
   json(data: unknown): void;
 }
 
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'] as const;
+const GEMINI_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+] as const;
 
 function sanitizeApiKey(raw: string | undefined): string {
   return (raw || '')
@@ -24,10 +28,42 @@ function buildCandidateUrls(model: string, apiKey: string): string[] {
   if (apiKey.startsWith('AQ.')) {
     return [
       `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent`,
+      `https://aiplatform.googleapis.com/v1beta1/publishers/google/models/${model}:generateContent`,
       `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
     ];
   }
   return [`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`];
+}
+
+async function discoverAvailableGeminiModel(apiKey: string): Promise<string | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+      method: 'GET',
+      headers: { 'x-goog-api-key': apiKey },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+    };
+    const candidates = (json.models ?? [])
+      .filter(
+        (m) =>
+          typeof m.name === 'string' &&
+          Array.isArray(m.supportedGenerationMethods) &&
+          m.supportedGenerationMethods.includes('generateContent') &&
+          m.name.includes('gemini')
+      )
+      .map((m) => m.name!.replace(/^models\//, ''));
+    const flash = candidates.find((n) => n.includes('flash'));
+    return flash ?? candidates[0] ?? null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 function normalizeAutoResponderContents(
@@ -138,7 +174,9 @@ function mapGeminiErrorToArabic(status: number, rawBodyText: string): {
   if (status === 404 || lower.includes('not found') || lower.includes('is not supported')) {
     return {
       errorCode: 'gemini_model_unavailable',
-      message: 'نموذج المساعد الذكي غير متاح لهذا المفتاح حالياً (404).',
+      message: safeDetail
+        ? `نموذج المساعد الذكي غير متاح لهذا المفتاح حالياً (404): ${safeDetail}`
+        : 'نموذج المساعد الذكي غير متاح لهذا المفتاح حالياً (404).',
       retryableWithNextModel: true,
     };
   }
@@ -338,17 +376,39 @@ ${JSON.stringify(groundTruth).slice(0, 20000)}
     };
   }
 
-  let lastMappedError: {
+  interface MappedError {
     errorCode: string;
     message: string;
     retryableWithNextModel: boolean;
-  } | null = null;
+    priority: number;
+  }
+
+  let bestError: MappedError | null = null;
+  const recordError = (mapped: {
+    errorCode: string;
+    message: string;
+    retryableWithNextModel: boolean;
+  }, httpStatus: number) => {
+    const priority =
+      httpStatus === 401 || httpStatus === 403
+        ? 4
+        : httpStatus === 400
+        ? 3
+        : httpStatus === 429
+        ? 2
+        : httpStatus === 404
+        ? 1
+        : 0;
+    if (!bestError || priority > bestError.priority) {
+      bestError = { ...mapped, priority };
+    }
+  };
 
   for (const model of GEMINI_MODELS) {
     const candidateUrls = buildCandidateUrls(model, apiKey);
     for (const endpointUrl of candidateUrls) {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 14000);
+      const timeout = setTimeout(() => controller.abort(), 7000);
 
       try {
         const response = await fetch(endpointUrl, {
@@ -370,7 +430,7 @@ ${JSON.stringify(groundTruth).slice(0, 20000)}
             status: response.status,
             errorCode: mapped.errorCode,
           });
-          lastMappedError = mapped;
+          recordError(mapped, response.status);
           const hasAnotherEndpoint = endpointUrl !== candidateUrls[candidateUrls.length - 1];
           if (mapped.retryableWithNextModel || hasAnotherEndpoint) {
             continue;
@@ -390,11 +450,14 @@ ${JSON.stringify(groundTruth).slice(0, 20000)}
         };
         const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
         if (!text.trim()) {
-          lastMappedError = {
-            errorCode: 'gemini_empty_response',
-            message: 'لم يعد المساعد الذكي بمحتوى صالح.',
-            retryableWithNextModel: true,
-          };
+          recordError(
+            {
+              errorCode: 'gemini_empty_response',
+              message: 'لم يعد المساعد الذكي بمحتوى صالح.',
+              retryableWithNextModel: true,
+            },
+            502
+          );
           continue;
         }
 
@@ -408,24 +471,65 @@ ${JSON.stringify(groundTruth).slice(0, 20000)}
           model,
           isAbort,
         });
-        lastMappedError = {
-          errorCode: isAbort ? 'gemini_timeout' : 'gemini_network_error',
-          message: isAbort
-            ? 'انتهت مهلة الاتصال بالمساعد الذكي، يرجى المحاولة مرة أخرى.'
-            : 'تعذر الوصول إلى خادم Gemini حالياً. يرجى المحاولة بعد قليل.',
-          retryableWithNextModel: true,
-        };
+        recordError(
+          {
+            errorCode: isAbort ? 'gemini_timeout' : 'gemini_network_error',
+            message: isAbort
+              ? 'انتهت مهلة الاتصال بالمساعد الذكي، يرجى المحاولة مرة أخرى.'
+              : 'تعذر الوصول إلى خادم Gemini حالياً. يرجى المحاولة بعد قليل.',
+            retryableWithNextModel: true,
+          },
+          isAbort ? 504 : 502
+        );
       } finally {
         clearTimeout(timeout);
       }
     }
   }
 
+  // Last-resort dynamic model discovery via generativelanguage.googleapis.com/v1beta/models
+  const discoveredModel = await discoverAvailableGeminiModel(apiKey);
+  if (discoveredModel) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 14000);
+    try {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${discoveredModel}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify(geminiPayload),
+          signal: controller.signal,
+        }
+      );
+      if (response.ok) {
+        const data = (await response.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+        if (text.trim()) {
+          res.status(200);
+          res.setHeader('Cache-Control', 'no-store');
+          res.json({ text });
+          return;
+        }
+      }
+    } catch {
+      // fall through to bestError
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  const finalError = bestError as MappedError | null;
   res.status(502);
   res.json({
-    errorCode: lastMappedError?.errorCode ?? 'gemini_unavailable',
+    errorCode: finalError?.errorCode ?? 'gemini_unavailable',
     error:
-      lastMappedError?.message ??
+      finalError?.message ??
       'تعذر التواصل مع خدمة المساعد الذكي على الخادم حالياً. يرجى المحاولة بعد قليل.',
   });
 }
