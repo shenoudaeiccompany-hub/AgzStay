@@ -20,11 +20,14 @@ function sanitizeApiKey(raw: string | undefined): string {
     .trim();
 }
 
-function buildGeminiUrl(model: string, apiKey: string): string {
+function buildCandidateUrls(model: string, apiKey: string): string[] {
   if (apiKey.startsWith('AQ.')) {
-    return `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    return [
+      `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+    ];
   }
-  return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  return [`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`];
 }
 
 function normalizeAutoResponderContents(
@@ -85,6 +88,11 @@ function mapGeminiErrorToArabic(status: number, rawBodyText: string): {
   }
 
   const lower = `${apiStatus} ${detail}`.toLowerCase();
+  const safeDetail = detail
+    .replace(/AIza[0-9A-Za-z_-]+/g, '[KEY]')
+    .replace(/AQ\.[0-9A-Za-z_-]+/g, '[KEY]')
+    .trim()
+    .slice(0, 180);
 
   if (
     status === 400 &&
@@ -111,8 +119,9 @@ function mapGeminiErrorToArabic(status: number, rawBodyText: string): {
     }
     return {
       errorCode: 'gemini_permission_denied',
-      message:
-        'مفتاح GEMINI_API_KEY مرفوض من جوجل (403): تأكد من صلاحية المفتاح وتفعيل Generative Language API في مشروع Google Cloud.',
+      message: safeDetail
+        ? `مفتاح GEMINI_API_KEY مرفوض من جوجل (403): ${safeDetail}`
+        : 'مفتاح GEMINI_API_KEY مرفوض من جوجل (403): تأكد من صلاحية المفتاح وتفعيل API المطلوب في مشروع Google Cloud.',
       retryableWithNextModel: false,
     };
   }
@@ -336,71 +345,79 @@ ${JSON.stringify(groundTruth).slice(0, 20000)}
   } | null = null;
 
   for (const model of GEMINI_MODELS) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 14000);
+    const candidateUrls = buildCandidateUrls(model, apiKey);
+    for (const endpointUrl of candidateUrls) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 14000);
 
-    try {
-      const response = await fetch(buildGeminiUrl(model, apiKey), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(geminiPayload),
-        signal: controller.signal,
-      });
-
-      if (!response.ok) {
-        const errBody = await response.text().catch(() => '');
-        const mapped = mapGeminiErrorToArabic(response.status, errBody);
-        console.error('[ai-assistant] Gemini upstream error', {
-          model,
-          status: response.status,
-          errorCode: mapped.errorCode,
+      try {
+        const response = await fetch(endpointUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify(geminiPayload),
+          signal: controller.signal,
         });
-        lastMappedError = mapped;
-        if (mapped.retryableWithNextModel) {
+
+        if (!response.ok) {
+          const errBody = await response.text().catch(() => '');
+          const mapped = mapGeminiErrorToArabic(response.status, errBody);
+          console.error('[ai-assistant] Gemini upstream error', {
+            model,
+            endpointHost: new URL(endpointUrl).host,
+            status: response.status,
+            errorCode: mapped.errorCode,
+          });
+          lastMappedError = mapped;
+          const hasAnotherEndpoint = endpointUrl !== candidateUrls[candidateUrls.length - 1];
+          if (mapped.retryableWithNextModel || hasAnotherEndpoint) {
+            continue;
+          }
+          res.status(502);
+          res.json({
+            errorCode: mapped.errorCode,
+            error: mapped.message,
+          });
+          return;
+        }
+
+        const data = (await response.json()) as {
+          candidates?: Array<{
+            content?: { parts?: Array<{ text?: string }> };
+          }>;
+        };
+        const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+        if (!text.trim()) {
+          lastMappedError = {
+            errorCode: 'gemini_empty_response',
+            message: 'لم يعد المساعد الذكي بمحتوى صالح.',
+            retryableWithNextModel: true,
+          };
           continue;
         }
-        res.status(502);
-        res.json({
-          errorCode: mapped.errorCode,
-          error: mapped.message,
-        });
-        return;
-      }
 
-      const data = (await response.json()) as {
-        candidates?: Array<{
-          content?: { parts?: Array<{ text?: string }> };
-        }>;
-      };
-      const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-      if (!text.trim()) {
+        res.status(200);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ text });
+        return;
+      } catch (err) {
+        const isAbort = err instanceof Error && err.name === 'AbortError';
+        console.error('[ai-assistant] Fetch exception', {
+          model,
+          isAbort,
+        });
         lastMappedError = {
-          errorCode: 'gemini_empty_response',
-          message: 'لم يعد المساعد الذكي بمحتوى صالح.',
+          errorCode: isAbort ? 'gemini_timeout' : 'gemini_network_error',
+          message: isAbort
+            ? 'انتهت مهلة الاتصال بالمساعد الذكي، يرجى المحاولة مرة أخرى.'
+            : 'تعذر الوصول إلى خادم Gemini حالياً. يرجى المحاولة بعد قليل.',
           retryableWithNextModel: true,
         };
-        continue;
+      } finally {
+        clearTimeout(timeout);
       }
-
-      res.status(200);
-      res.setHeader('Cache-Control', 'no-store');
-      res.json({ text });
-      return;
-    } catch (err) {
-      const isAbort = err instanceof Error && err.name === 'AbortError';
-      console.error('[ai-assistant] Fetch exception', {
-        model,
-        isAbort,
-      });
-      lastMappedError = {
-        errorCode: isAbort ? 'gemini_timeout' : 'gemini_network_error',
-        message: isAbort
-          ? 'انتهت مهلة الاتصال بالمساعد الذكي، يرجى المحاولة مرة أخرى.'
-          : 'تعذر الوصول إلى خادم Gemini حالياً. يرجى المحاولة بعد قليل.',
-        retryableWithNextModel: true,
-      };
-    } finally {
-      clearTimeout(timeout);
     }
   }
 
