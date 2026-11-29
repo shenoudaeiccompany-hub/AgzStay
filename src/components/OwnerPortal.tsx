@@ -1214,7 +1214,7 @@ export function OwnerPortal({
       const res = await dispatchWebhookAlert({
         eventType: 'inquiry',
         title: 'اختبار تنبيه البروكر الفوري — AgzStay',
-        message: 'إشعار تجريبي: سيصلك تنبيه فوري فور تسجيل أي عميل جاد من المساعد الآلي.',
+        message: 'إشعار تجريبي: سيصلك تنبيه فوري فور تسجيل أي عميل جاد أو طلب حجز مبدئي.',
         webhookUrl: ownerWebhookUrl || undefined,
       });
       if (!res.sent) {
@@ -2904,7 +2904,7 @@ export function OwnerPortal({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-bold text-[#1E3A5F]">
-                  تنبيهات واستفسارات العملاء الجادين (AI Lead Inquiries)
+                  تنبيهات واستفسارات العملاء الجادين
                 </h2>
                 {aiLeadInquiries.filter((i) => i.status === 'new').length > 0 && (
                   <span className="rounded-full bg-[#C5A880] px-2.5 py-0.5 text-[11px] font-bold text-[#1F2937]">
@@ -2916,7 +2916,7 @@ export function OwnerPortal({
                 )}
               </div>
               <p className="text-[11px] text-[#6B7280]">
-                يُحفظ هنا كل عميل أرسل ملخصه عبر المساعد الآلي أو طلب حجزاً مبدئياً ٢٤ ساعة.
+                يُحفظ هنا كل عميل أرسل طلب حجز مبدئي محمي ٢٤ ساعة أو استفساراً مباشراً.
               </p>
             </div>
           </div>
@@ -2977,7 +2977,7 @@ export function OwnerPortal({
 
         {aiLeadInquiries.length === 0 ? (
           <div className="mt-4 rounded-xl border border-dashed border-stone-200 bg-[#FAF9F6] px-4 py-5 text-center text-xs text-[#6B7280]">
-            لا توجد استفسارات عملاء مسجلة من المساعد الآلي بعد — ستظهر هنا فور إرسال أي عميل لبياناته.
+            لا توجد استفسارات عملاء مسجلة بعد — ستظهر هنا فور إرسال أي عميل لبياناته أو حجزه المبدئي.
           </div>
         ) : (
           <div className="mt-4 space-y-2.5">
@@ -3001,9 +3001,7 @@ export function OwnerPortal({
                     <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#1E3A5F]">
                       {inq.source === 'hold_24h'
                         ? 'حجز مبدئي ٢٤ ساعة'
-                        : inq.source === 'auto_responder'
-                        ? 'المساعد الآلي'
-                        : 'ملخص واتساب'}
+                        : 'استفسار مباشر'}
                     </span>
                     <span
                       className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${

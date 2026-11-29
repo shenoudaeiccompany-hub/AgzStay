@@ -1,9 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import {
-  findAvailableSameBrokerAlternatives,
-  parseGeminiConciergeJson,
-  serializeUnitGroundTruthForAI,
-} from '@/services/geminiConcierge';
 import type { Chalet } from '@/types/chalet';
 import {
   buildBrokerSlug,
@@ -45,76 +40,7 @@ function makeBrokerChalet(overrides: Partial<Chalet> = {}): Chalet {
   };
 }
 
-describe('AI Concierge JSON parsing, Auto-Responder ground truth, and Broker Suite utilities', () => {
-  it('parses colloquial Egyptian Arabic Gemini JSON response into exact AgzStay database filters', () => {
-    const rawResponse = `\`\`\`json
-    {
-      "governorate": "الساحل الشمالي",
-      "city": "الساحل",
-      "area_or_village": "مراسي",
-      "property_type": "شاليه",
-      "max_price": 4000,
-      "guest_type": "family",
-      "view_type": "beachfront",
-      "has_ac": true,
-      "has_wifi": true,
-      "free_beach_access": false,
-      "pets_allowed": false,
-      "min_bedrooms": 3,
-      "min_guests": 6,
-      "check_in_date": "2026-07-15",
-      "check_out_date": "2026-07-18",
-      "search_keywords": ""
-    }
-    \`\`\``;
-
-    const parsed = parseGeminiConciergeJson(rawResponse);
-    expect(parsed.governorate).toBe('مطروح');
-    expect(parsed.city).toBe('الساحل الشمالي - العلمين وسيدي عبد الرحمن');
-    expect(parsed.areaOrVillage).toBe('مراسي');
-    expect(parsed.propertyType).toBe('شاليه');
-    expect(parsed.maxPrice).toBe(4000);
-    expect(parsed.guestType).toBe('family');
-    expect(parsed.viewType).toBe('beachfront');
-    expect(parsed.hasAc).toBe(true);
-    expect(parsed.hasWifi).toBe(true);
-    expect(parsed.minBedrooms).toBe(3);
-    expect(parsed.minGuests).toBe(6);
-    expect(parsed.understoodBadges).toContain('عائلات فقط');
-    expect(parsed.understoodBadges).toContain('صف أول على البحر');
-    expect(parsed.understoodBadges).toContain('تكييف بكل الغرف');
-  });
-
-  it('serializes strict unit ground truth and finds available same-broker alternatives on booked dates', () => {
-    const primary = makeBrokerChalet({
-      id: 'u-primary',
-      blockedDates: ['2026-07-10', '2026-07-11'],
-    });
-    const altAvailable = makeBrokerChalet({
-      id: 'u-alt-ok',
-      title: 'شاليه بديل متاح في هاسيندا',
-      blockedDates: ['2026-07-20'],
-    });
-    const altAlsoBlocked = makeBrokerChalet({
-      id: 'u-alt-busy',
-      title: 'شاليه محجوز في نفس التاريخ',
-      blockedDates: ['2026-07-10'],
-    });
-
-    const groundTruth = serializeUnitGroundTruthForAI(primary, [altAvailable, altAlsoBlocked]);
-    expect(groundTruth.price_per_night_egp).toBe(3800);
-    expect(groundTruth.cleaning_fee_egp).toBe(400);
-    expect(groundTruth.security_deposit_egp).toBe(2000);
-    expect(groundTruth.booked_dates).toEqual(['2026-07-10', '2026-07-11']);
-
-    const suggested = findAvailableSameBrokerAlternatives(
-      [altAvailable, altAlsoBlocked],
-      '2026-07-10',
-      2
-    );
-    expect(suggested.map((u) => u.id)).toEqual(['u-alt-ok']);
-  });
-
+describe('Broker Suite (/b/:slug) and social copy utilities', () => {
   it('builds and resolves deterministic /b/:slug broker catalog targets and default bios', () => {
     const u1 = makeBrokerChalet();
     const slug = buildBrokerSlug(u1.ownerName, u1.ownerId);
@@ -138,43 +64,5 @@ describe('AI Concierge JSON parsing, Auto-Responder ground truth, and Broker Sui
     expect(ad).toContain('التأمين المسترد');
     expect(ad).toContain('https://agzstay.com/chalet/chalet-broker-1');
     expect(ad).toContain('#AgzStay');
-  });
-
-  it('handles server AI error diagnostics and non-JSON 404 responses safely in geminiConcierge', async () => {
-    const { askPropertyAutoResponderWithGemini, parseEgyptianSearchQueryWithGemini } =
-      await import('@/services/geminiConcierge');
-    const prevFetch = globalThis.fetch;
-
-    try {
-      globalThis.fetch = (async () =>
-        new Response(
-          JSON.stringify({
-            errorCode: 'gemini_referrer_restricted',
-            error: 'مفتاح GEMINI_API_KEY مقيّد بنطاق موقع (HTTP Referrer)',
-          }),
-          { status: 502 }
-        )) as typeof fetch;
-
-      const conciergeRes = await parseEgyptianSearchQueryWithGemini('شاليه في الساحل 3 غرف');
-      expect(conciergeRes.data).toBeNull();
-      expect(conciergeRes.error).toContain('HTTP Referrer');
-
-      globalThis.fetch = (async () => new Response('<html>404 Not Found</html>', { status: 404 })) as typeof fetch;
-
-      const unit = makeBrokerChalet();
-      const responderRes = await askPropertyAutoResponderWithGemini({
-        chalet: unit,
-        sameOwnerUnits: [],
-        history: [{ role: 'assistant', text: 'أهلاً بك' }],
-        userMessage: 'هل متاح غداً؟',
-        currentCheckIn: '2026-07-15',
-        currentCheckOut: '2026-07-18',
-        currentGuests: 4,
-      });
-      expect(responderRes.data).toBeNull();
-      expect(responderRes.error).toContain('غير متاحة');
-    } finally {
-      globalThis.fetch = prevFetch;
-    }
   });
 });

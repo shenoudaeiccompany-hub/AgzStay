@@ -35,7 +35,6 @@ import {
 import { ChaletGallery } from '@/components/ChaletGallery';
 import { ChaletShareActions } from '@/components/ChaletShareActions';
 import { ImageLightboxModal } from '@/components/ImageLightboxModal';
-import { PropertyAutoResponder } from '@/components/PropertyAutoResponder';
 import { PropertyCard } from '@/components/PropertyCard';
 import { ShareChaletButton } from '@/components/ShareChaletButton';
 import { StarRatingDisplay, StarRatingPicker } from '@/components/StarRating';
@@ -88,7 +87,6 @@ import {
   INFRASTRUCTURE_AMENITIES,
   extractChaletFeesFromRules,
   getGuestPolicyLabel,
-  isAdvertiserMatch,
   resolveChaletGuestPolicy,
 } from '@/utils/chaletFilters';
 import {
@@ -388,17 +386,6 @@ export function PropertyDetailPage({
     ]
   );
 
-  const sameOwnerUnits = useMemo(
-    () =>
-      allChalets.filter(
-        (item) =>
-          item.id !== chalet.id &&
-          item.availabilityStatus === 'active' &&
-          isAdvertiserMatch(item, { ownerId: chalet.ownerId, ownerName: chalet.ownerName })
-      ),
-    [allChalets, chalet]
-  );
-
   const locationDisplay = [chalet.governorate, chalet.city, chalet.areaOrVillage]
     .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
     .join(' • ');
@@ -579,56 +566,6 @@ export function PropertyDetailPage({
     const phone = await ensureContactPhone();
     if (!phone) return;
     const url = buildWhatsAppPhoneUrl(phone, whatsappMessage);
-    window.open(url, '_blank', 'noopener,noreferrer');
-  };
-
-  const handleOpenWhatsAppWithSummary = async (summaryOverride: {
-    checkIn: string;
-    checkOut: string;
-    nights: number;
-    guests: number;
-    estimatedTotal: number;
-    visitorName?: string;
-    visitorPhone?: string;
-    summaryText?: string;
-  }) => {
-    if (!chalet.isDemo) {
-      void submitAiLeadInquiryRpc({
-        chaletId: chalet.id,
-        visitorName: summaryOverride.visitorName,
-        visitorPhone: summaryOverride.visitorPhone,
-        checkIn: summaryOverride.checkIn,
-        checkOut: summaryOverride.checkOut,
-        nights: summaryOverride.nights,
-        guests: summaryOverride.guests,
-        estimatedTotal: summaryOverride.estimatedTotal,
-        summaryText: summaryOverride.summaryText,
-        source: summaryOverride.visitorName || summaryOverride.visitorPhone ? 'auto_responder' : 'whatsapp_summary',
-      });
-      void dispatchWebhookAlert({
-        eventType: 'inquiry',
-        title: `استفسار عميل جاد: ${chalet.title}`,
-        message: `${summaryOverride.visitorName || 'زائر مهتم'} (${summaryOverride.visitorPhone || 'واتساب مباشر'}) • ${summaryOverride.checkIn} ← ${summaryOverride.checkOut}`,
-      });
-    }
-
-    const phone = await ensureContactPhone();
-    if (!phone) return;
-    const customQuote = calculateInformationalQuote(
-      effectiveChaletForQuote,
-      summaryOverride.nights,
-      summaryOverride.checkIn
-    );
-    const customMsg = buildSmartWhatsAppInquiryMessage(chalet, {
-      checkIn: summaryOverride.checkIn,
-      checkOut: summaryOverride.checkOut,
-      guests: summaryOverride.guests,
-      quote: customQuote,
-    });
-    const fullMsg = summaryOverride.visitorName || summaryOverride.visitorPhone
-      ? `${customMsg}\nالاسم: ${summaryOverride.visitorName || 'غير محدد'} | الهاتف: ${summaryOverride.visitorPhone || 'غير محدد'}`
-      : customMsg;
-    const url = buildWhatsAppPhoneUrl(phone, fullMsg);
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
@@ -1056,22 +993,6 @@ export function PropertyDetailPage({
           </section>
 
           <ChaletShareActions chalet={chalet} />
-
-          {/* Feature 2: AI Auto-Responder ("بديل السمسار") */}
-          <PropertyAutoResponder
-            chalet={effectiveChaletForQuote}
-            sameOwnerUnits={sameOwnerUnits}
-            checkIn={checkIn}
-            checkOut={checkOut}
-            guests={guests}
-            onUpdateInquiryParams={(nextIn, nextOut, nextGuests) => {
-              handleDateRangeSelect(nextIn, nextOut);
-              setGuests(nextGuests);
-            }}
-            onSelectAlternativeChalet={onSelectChalet}
-            onSendSummaryViaWhatsApp={(summary) => void handleOpenWhatsAppWithSummary(summary)}
-            sendingWhatsApp={revealingContact}
-          />
 
           {/* Guest Reviews & Ratings Section */}
           <section

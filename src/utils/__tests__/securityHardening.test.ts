@@ -10,7 +10,6 @@ import migration011Sql from '../../../supabase/migrations/011_broker_suite_and_v
 import migration012Sql from '../../../supabase/migrations/012_marketplace_pro_suite.sql?raw';
 import pgTapSql from '../../../supabase/tests/006_secure_v2.test.sql?raw';
 import repoSource from '@/services/agzstayRepository.ts?raw';
-import geminiConciergeSource from '@/services/geminiConcierge.ts?raw';
 
 import adminDashboardSource from '@/components/AdminDashboard.tsx?raw';
 import heroSearchSource from '@/components/HeroSearch.tsx?raw';
@@ -20,7 +19,6 @@ import ownerPortalSource from '@/components/OwnerPortal.tsx?raw';
 import pricingPageSource from '@/components/PricingPage.tsx?raw';
 import propertyDetailSource from '@/components/PropertyDetailPage.tsx?raw';
 import supportModalSource from '@/components/SupportContactModal.tsx?raw';
-import aiAssistantSource from '../../../api/ai-assistant.ts?raw';
 import chaletMetaSource from '../../../api/chalet-meta.ts?raw';
 import mainActivitySource from '../../../app/src/main/java/com/masayef/app/MainActivity.kt?raw';
 
@@ -347,8 +345,6 @@ describe('006_secure_v2.sql security & concurrency invariants', () => {
     expect(repoSource).not.toMatch(/\.select\(\s*'\*'\s*\)/);
 
     // Feature wiring assertions
-    expect(heroSearchSource).toContain('parseEgyptianSearchQueryWithGemini');
-    expect(propertyDetailSource).toContain('PropertyAutoResponder');
     expect(propertyDetailSource).toContain('recordChaletViewRpc');
     expect(ownerPortalSource).toContain('buildSocialMediaListingCopy');
     expect(ownerPortalSource).toContain('portfolioFilter');
@@ -382,10 +378,9 @@ describe('006_secure_v2.sql security & concurrency invariants', () => {
       }
     }
 
-    // Zero client-exposed Gemini API keys
-    expect(geminiConciergeSource).not.toContain('VITE_GEMINI_API_KEY');
-    expect(geminiConciergeSource).toContain('/api/ai-assistant');
-    expect(aiAssistantSource).toContain('process.env.GEMINI_API_KEY');
+    // Zero Gemini API key exposure in frontend
+    expect(heroSearchSource).not.toContain('VITE_GEMINI_API_KEY');
+    expect(propertyDetailSource).not.toContain('VITE_GEMINI_API_KEY');
 
     // UI wiring assertions for Pro Marketplace Suite
     expect(heroSearchSource).toContain('instant-availability-toggle');

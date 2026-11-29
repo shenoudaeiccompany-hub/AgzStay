@@ -29,6 +29,7 @@ import {
   computeSwipeTargetIndex,
   getVisibleDotIndices,
   normalizeSlideIndex,
+  shouldMountCarouselSlide,
 } from '@/utils/carouselSwipe';
 import {
   computeCombinedRatingSummary,
@@ -64,6 +65,8 @@ export function PropertyCard({
 
   const [activeIndex, setActiveIndex] = useState(0);
   const [failedSlides, setFailedSlides] = useState<Record<number, boolean>>({});
+  const [loadedSlides, setLoadedSlides] = useState<Record<number, boolean>>({});
+  const [visitedSlides, setVisitedSlides] = useState<Record<number, boolean>>({ 0: true });
   const [dragOffsetX, setDragOffsetX] = useState(0);
   const [isSwiping, setIsSwiping] = useState(false);
   const [isLightboxOpen, setIsLightboxOpen] = useState(false);
@@ -85,11 +88,22 @@ export function PropertyCard({
     setRatingOverride(null);
   }, [property.id, property.ratingAvg, property.ratingCount]);
 
+  useEffect(() => {
+    setActiveIndex(0);
+    setFailedSlides({});
+    setLoadedSlides({});
+    setVisitedSlides({ 0: true });
+  }, [property.id]);
+
   const touchStartRef = useRef<{ x: number; y: number; horizontalLocked: boolean } | null>(null);
   const suppressCardClickRef = useRef(false);
 
   const safeActiveIndex = normalizeSlideIndex(activeIndex, totalImages);
   const visibleDots = getVisibleDotIndices(totalImages, safeActiveIndex, 5);
+
+  useEffect(() => {
+    setVisitedSlides((prev) => (prev[safeActiveIndex] ? prev : { ...prev, [safeActiveIndex]: true }));
+  }, [safeActiveIndex]);
 
   const goToSlide = (nextIdx: number) => {
     if (totalImages <= 1) return;
@@ -289,6 +303,13 @@ export function PropertyCard({
         >
           {images.map((src, idx) => {
             const hasFailed = Boolean(failedSlides[idx]) || !src;
+            const shouldMount = shouldMountCarouselSlide(
+              idx,
+              safeActiveIndex,
+              totalImages,
+              visitedSlides
+            );
+            const isLoaded = Boolean(loadedSlides[idx]);
             const responsiveImage = buildResponsiveImageAttributes(
               src,
               '(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 400px'
@@ -297,21 +318,37 @@ export function PropertyCard({
             return (
               <div key={`${property.id}-slide-${idx}`} className="h-full w-full shrink-0">
                 {!hasFailed && responsiveImage.src ? (
-                  <img
-                    src={responsiveImage.src}
-                    srcSet={responsiveImage.srcSet}
-                    sizes={responsiveImage.sizes}
-                    alt={`${property.title} - صورة ${idx + 1}`}
-                    width={640}
-                    height={480}
-                    loading="lazy"
-                    decoding="async"
-                    draggable={false}
-                    onError={() =>
-                      setFailedSlides((prev) => ({ ...prev, [idx]: true }))
-                    }
-                    className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.03]"
-                  />
+                  shouldMount ? (
+                    <div
+                      className={`h-full w-full ${
+                        isLoaded ? 'bg-stone-100' : 'animate-pulse bg-stone-200/70'
+                      }`}
+                    >
+                      <img
+                        src={responsiveImage.src}
+                        srcSet={responsiveImage.srcSet}
+                        sizes={responsiveImage.sizes}
+                        alt={`${property.title} - صورة ${idx + 1}`}
+                        width={640}
+                        height={480}
+                        loading="lazy"
+                        decoding="async"
+                        draggable={false}
+                        onLoad={() =>
+                          setLoadedSlides((prev) => (prev[idx] ? prev : { ...prev, [idx]: true }))
+                        }
+                        onError={() =>
+                          setFailedSlides((prev) => ({ ...prev, [idx]: true }))
+                        }
+                        className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.03]"
+                      />
+                    </div>
+                  ) : (
+                    <div
+                      aria-hidden="true"
+                      className="h-full w-full bg-stone-200/60"
+                    />
+                  )
                 ) : (
                   <div className="flex h-full w-full flex-col items-center justify-center bg-[#1E3A5F] p-4 text-white">
                     <Home className="h-10 w-10 text-[#C5A880]" />

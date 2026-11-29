@@ -4,6 +4,7 @@ import {
   computeSwipeTargetIndex,
   getVisibleDotIndices,
   normalizeSlideIndex,
+  shouldMountCarouselSlide,
 } from '@/utils/carouselSwipe';
 import propertyCardSource from '@/components/PropertyCard.tsx?raw';
 import lightboxSource from '@/components/ImageLightboxModal.tsx?raw';
@@ -50,10 +51,21 @@ describe('carouselSwipe utilities and card gallery integration', () => {
     expect(getVisibleDotIndices(9, 8, 5)).toEqual([4, 5, 6, 7, 8]);
   });
 
-  it('wires touch-swipe carousel, zoom button, and portal lightbox into PropertyCard & ChaletGallery', () => {
+  it('mounts only active, immediate neighbor, and visited carousel slides to minimize data usage', () => {
+    expect(shouldMountCarouselSlide(0, 0, 6)).toBe(true);
+    expect(shouldMountCarouselSlide(1, 0, 6)).toBe(true);
+    expect(shouldMountCarouselSlide(5, 0, 6)).toBe(true);
+    expect(shouldMountCarouselSlide(2, 0, 6)).toBe(false);
+    expect(shouldMountCarouselSlide(3, 0, 6)).toBe(false);
+    expect(shouldMountCarouselSlide(3, 0, 6, { 3: true })).toBe(true);
+  });
+
+  it('wires touch-swipe carousel, lazy loading, zoom button, and portal lightbox into PropertyCard & ChaletGallery', () => {
     expect(propertyCardSource).toContain('onTouchStart');
     expect(propertyCardSource).toContain('onTouchMove');
     expect(propertyCardSource).toContain('onTouchEnd');
+    expect(propertyCardSource).toContain('loading="lazy"');
+    expect(propertyCardSource).toContain('shouldMountCarouselSlide');
     expect(propertyCardSource).toContain('ImageLightboxModal');
     expect(propertyCardSource).toContain('ZoomIn');
     expect(propertyCardSource).toContain('verified-unit-badge');

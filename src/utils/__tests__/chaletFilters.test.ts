@@ -6,8 +6,10 @@ import {
 } from '@/utils/bookingPricing';
 import {
   DEFAULT_FILTERS,
+  computeHeroFilterFacetCounts,
   extractChaletFeesFromRules,
   filterAndSortChalets,
+  formatArabicUnitCount,
   formatExtraFeeRuleLines,
   isAdvertiserMatch,
   matchesGuestPolicy,
@@ -168,5 +170,128 @@ describe('Egyptian market filters, extra fees, verified host matching, and smart
     expect(msg).toContain('03/07/2026');
     expect(msg).toContain('نظافة');
     expect(msg).toContain('التأمين المسترد عند الاستلام');
+  });
+
+  it('formats Arabic unit counts cleanly with Arabic numerals and proper pluralization', () => {
+    expect(formatArabicUnitCount(0)).toBe('٠ وحدة');
+    expect(formatArabicUnitCount(1)).toBe('١ وحدة');
+    expect(formatArabicUnitCount(3)).toBe('٣ وحدات');
+    expect(formatArabicUnitCount(10)).toBe('١٠ وحدات');
+    expect(formatArabicUnitCount(45)).toBe('٤٥ وحدة');
+  });
+
+  it('computes live contextual HeroSearch facet counts across locations, quick destinations, and toggles', () => {
+    const units = [
+      makeUnit({
+        id: 'sahel-1',
+        governorate: 'مطروح',
+        city: 'الساحل الشمالي - العلمين وسيدي عبد الرحمن',
+        areaOrVillage: 'مراسي',
+        propertyType: 'شاليه',
+        advertiserRole: 'مالك مباشر',
+        ownerVerified: true,
+        blockedDates: [],
+        bedrooms: 3,
+        maxGuests: 6,
+        amenities: ['ac', 'wifi', 'family', 'beachfront'],
+      }),
+      makeUnit({
+        id: 'sokhna-1',
+        governorate: 'السويس',
+        city: 'العين السخنة',
+        areaOrVillage: 'بورتو السخنة',
+        propertyType: 'فيلا',
+        advertiserRole: 'مكتب / وسيط',
+        ownerVerified: false,
+        bedrooms: 4,
+        maxGuests: 8,
+        amenities: ['ac', 'pool', 'youth-allowed', 'sea-view'],
+      }),
+      makeUnit({
+        id: 'cairo-monthly',
+        governorate: 'القاهرة',
+        city: 'القاهرة الجديدة',
+        areaOrVillage: 'التجمع الخامس',
+        propertyType: 'شقة فاضية',
+        advertiserRole: 'مكتب / وسيط',
+        ownerVerified: true,
+        bedrooms: 2,
+        maxGuests: 4,
+        amenities: ['ac', 'elevator'],
+      }),
+      makeUnit({
+        id: 'hidden-unit',
+        governorate: 'مطروح',
+        city: 'الساحل الشمالي - العلمين وسيدي عبد الرحمن',
+        areaOrVillage: 'هاسيندا',
+        availabilityStatus: 'hidden',
+      }),
+    ];
+
+    const counts = computeHeroFilterFacetCounts(
+      units,
+      {
+        ...DEFAULT_FILTERS,
+        governorate: 'مطروح',
+        city: 'الساحل الشمالي - العلمين وسيدي عبد الرحمن',
+      },
+      [],
+      {
+        governorates: ['مطروح', 'السويس', 'القاهرة', 'الإسكندرية'],
+        cities: ['الساحل الشمالي - العلمين وسيدي عبد الرحمن', 'مرسى مطروح'],
+        areas: ['مراسي', 'هاسيندا'],
+        quickDestinations: [
+          {
+            id: 'sahel',
+            governorate: 'مطروح',
+            city: 'الساحل الشمالي - العلمين وسيدي عبد الرحمن',
+          },
+          { id: 'sokhna', governorate: 'السويس', city: 'العين السخنة' },
+        ],
+        propertyTypes: ['الكل', 'شاليه', 'فيلا', 'شقة فاضية'],
+        advertiserRoles: ['الكل', 'مالك مباشر', 'مكتب / وسيط'],
+        amenityIds: ['ac', 'wifi', 'pool', 'beachfront'],
+      }
+    );
+
+    // Rental segments ignore rentalSegment & keep current location (Sahel has 1 active vacation unit)
+    expect(counts.rentalSegments).toEqual({ all: 1, vacation: 1, monthly: 0 });
+    // Governorates ignore governorate/city/area so user sees all active governorate totals
+    expect(counts.allGovernorates).toBe(3);
+    expect(counts.governorates['مطروح']).toBe(1);
+    expect(counts.governorates['السويس']).toBe(1);
+    expect(counts.governorates['القاهرة']).toBe(1);
+    expect(counts.governorates['الإسكندرية']).toBe(0);
+    // Cities within selected governorate (مطروح)
+    expect(counts.allCities).toBe(1);
+    expect(counts.cities['الساحل الشمالي - العلمين وسيدي عبد الرحمن']).toBe(1);
+    expect(counts.cities['مرسى مطروح']).toBe(0);
+    // Areas within selected city (paused-unit in هاسيندا is excluded)
+    expect(counts.allAreas).toBe(1);
+    expect(counts.areas['مراسي']).toBe(1);
+    expect(counts.areas['هاسيندا']).toBe(0);
+    // Quick destinations count vacation units globally while preserving non-location filters
+    expect(counts.quickDestinations.sahel).toBe(1);
+    expect(counts.quickDestinations.sokhna).toBe(1);
+    // Property types, guest policies, verified, instant, and amenities reflect current Sahel filter
+    expect(counts.propertyTypes['الكل']).toBe(1);
+    expect(counts.propertyTypes['شاليه']).toBe(1);
+    expect(counts.propertyTypes['فيلا']).toBe(0);
+    expect(counts.guestPolicies).toEqual({ all: 1, family: 1, youth: 0, mixed: 0 });
+    expect(counts.proximities).toEqual({
+      all: 1,
+      beachfront: 1,
+      'sea-view': 1,
+      'compound-pool': 0,
+    });
+    expect(counts.verifiedOnly).toBe(1);
+    expect(counts.instantAvailability).toBe(1);
+    expect(counts.amenities.ac).toBe(1);
+    expect(counts.amenities.wifi).toBe(1);
+    expect(counts.amenities.pool).toBe(0);
+    expect(counts.minBedrooms['3']).toBe(1);
+    expect(counts.minBedrooms['4']).toBe(0);
+    expect(counts.minGuests['6']).toBe(1);
+    expect(counts.minGuests['8']).toBe(0);
   });
 });

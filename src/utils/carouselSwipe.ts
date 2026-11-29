@@ -75,3 +75,23 @@ export function getVisibleDotIndices(
   }
   return Array.from({ length: maxDots }, (_, idx) => start + idx);
 }
+
+/**
+ * Limits mounted carousel <img> elements to the active slide, its immediate
+ * wrap-around neighbors, and previously visited slides so off-screen slides do not
+ * consume extra mobile data before the user swipes toward them.
+ */
+export function shouldMountCarouselSlide(
+  index: number,
+  activeIndex: number,
+  total: number,
+  visitedIndices?: Readonly<Record<number, boolean>>
+): boolean {
+  if (total <= 1) return true;
+  if (visitedIndices?.[index]) return true;
+  const safeActive = normalizeSlideIndex(activeIndex, total);
+  const prevIdx = normalizeSlideIndex(safeActive - 1, total);
+  const nextIdx = normalizeSlideIndex(safeActive + 1, total);
+  return index === safeActive || index === prevIdx || index === nextIdx;
+}
+

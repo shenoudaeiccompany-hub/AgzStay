@@ -241,87 +241,398 @@ export function isAdvertiserMatch(
   return chalet.ownerName.trim() === target.ownerName.trim();
 }
 
-export function filterAndSortChalets(
-  allChalets: Chalet[],
-  filters: FilterState,
-  favorites: string[]
-): Chalet[] {
-  const query = filters.searchQuery.trim().toLowerCase();
-  const hasValidDateRange =
-    Boolean(filters.checkInDate && filters.checkOutDate) &&
-    calculateNightsBetween(filters.checkInDate, filters.checkOutDate) > 0;
+export function formatArabicUnitCount(count: number): string {
+  const safe = Math.max(0, Math.round(count));
+  const formatted = safe.toLocaleString('ar-EG');
+  const unitWord = safe >= 3 && safe <= 10 ? 'وحدات' : 'وحدة';
+  return `${formatted} ${unitWord}`;
+}
 
-  const list = allChalets.filter((chalet) => {
-    if (chalet.availabilityStatus !== 'active') return false;
+type FilterIgnoreFlag =
+  | 'rentalSegment'
+  | 'governorate'
+  | 'city'
+  | 'areaOrVillage'
+  | 'propertyType'
+  | 'advertiserRole'
+  | 'guestPolicy'
+  | 'proximity'
+  | 'verifiedOnly'
+  | 'instantAvailability'
+  | 'minBedrooms'
+  | 'minGuests';
+
+function matchesAmenityRequirement(chalet: Chalet, amenity: AmenityId): boolean {
+  if (amenity === 'free-beach-access' && chalet.includesPasses) return true;
+  return chalet.amenities.includes(amenity);
+}
+
+function matchesChaletFilters(
+  chalet: Chalet,
+  filters: FilterState,
+  favorites: string[],
+  options?: {
+    ignore?: Partial<Record<FilterIgnoreFlag, boolean>>;
+    hasValidDateRange?: boolean;
+    normalizedQuery?: string;
+  }
+): boolean {
+  if (chalet.availabilityStatus !== 'active') return false;
+  const ignore = options?.ignore;
+  const query = options?.normalizedQuery ?? filters.searchQuery.trim().toLowerCase();
+  const hasValidDateRange =
+    options?.hasValidDateRange ??
+    (Boolean(filters.checkInDate && filters.checkOutDate) &&
+      calculateNightsBetween(filters.checkInDate, filters.checkOutDate) > 0);
+
+  if (!ignore?.rentalSegment) {
     if (filters.rentalSegment === 'vacation' && chalet.propertyType === 'شقة فاضية') {
       return false;
     }
     if (filters.rentalSegment === 'monthly' && chalet.propertyType !== 'شقة فاضية') {
       return false;
     }
-    if (filters.instantAvailability && !hasInstantAvailability(chalet)) {
-      return false;
+  }
+  if (!ignore?.instantAvailability && filters.instantAvailability && !hasInstantAvailability(chalet)) {
+    return false;
+  }
+  if (
+    hasValidDateRange &&
+    chalet.propertyType !== 'شقة فاضية' &&
+    !isChaletAvailableForRange(chalet, filters.checkInDate, filters.checkOutDate)
+  ) {
+    return false;
+  }
+  if (filters.favoritesOnly && !favorites.includes(chalet.id)) return false;
+  if (!ignore?.governorate && filters.governorate !== 'الكل' && chalet.governorate !== filters.governorate) {
+    return false;
+  }
+  if (!ignore?.city && filters.city !== 'الكل' && chalet.city !== filters.city) {
+    return false;
+  }
+  if (
+    !ignore?.areaOrVillage &&
+    filters.areaOrVillage !== 'الكل' &&
+    chalet.areaOrVillage !== filters.areaOrVillage
+  ) {
+    return false;
+  }
+  if (
+    !ignore?.propertyType &&
+    filters.propertyType !== 'الكل' &&
+    chalet.propertyType !== filters.propertyType
+  ) {
+    return false;
+  }
+  if (
+    !ignore?.advertiserRole &&
+    filters.advertiserRole !== 'الكل' &&
+    chalet.advertiserRole !== filters.advertiserRole
+  ) {
+    return false;
+  }
+  if (!ignore?.guestPolicy && !matchesGuestPolicy(chalet, filters.guestPolicy)) {
+    return false;
+  }
+  if (!ignore?.proximity && !matchesProximity(chalet, filters.proximity)) {
+    return false;
+  }
+  if (filters.maxPrice !== null && chalet.pricePerNight > filters.maxPrice) {
+    return false;
+  }
+  if (!ignore?.minBedrooms && filters.minBedrooms !== null && chalet.bedrooms < filters.minBedrooms) {
+    return false;
+  }
+  if (!ignore?.minGuests && filters.minGuests !== null && chalet.maxGuests < filters.minGuests) {
+    return false;
+  }
+  if (!ignore?.verifiedOnly && filters.verifiedOnly && !chalet.ownerVerified) {
+    return false;
+  }
+  if (
+    filters.amenities.length > 0 &&
+    !filters.amenities.every((a) => matchesAmenityRequirement(chalet, a))
+  ) {
+    return false;
+  }
+  if (query) {
+    const haystack =
+      `${chalet.title} ${chalet.governorate} ${chalet.city} ${chalet.areaOrVillage} ${chalet.propertyType} ${chalet.description} ${chalet.ownerName}`.toLowerCase();
+    if (!haystack.includes(query)) return false;
+  }
+  return true;
+}
+
+export interface HeroFilterFacetCounts {
+  rentalSegments: Record<'all' | 'vacation' | 'monthly', number>;
+  allGovernorates: number;
+  governorates: Record<string, number>;
+  allCities: number;
+  cities: Record<string, number>;
+  allAreas: number;
+  areas: Record<string, number>;
+  quickDestinations: Record<string, number>;
+  propertyTypes: Record<string, number>;
+  advertiserRoles: Record<string, number>;
+  guestPolicies: Record<GuestPolicyFilter, number>;
+  proximities: Record<ProximityFilter, number>;
+  verifiedOnly: number;
+  instantAvailability: number;
+  amenities: Record<AmenityId, number>;
+  minBedrooms: Record<'any' | '1' | '2' | '3' | '4', number>;
+  minGuests: Record<'any' | '2' | '4' | '6' | '8', number>;
+}
+
+export function computeHeroFilterFacetCounts(
+  allChalets: Chalet[],
+  filters: FilterState,
+  favorites: string[],
+  options: {
+    governorates: readonly string[];
+    cities: readonly string[];
+    areas: readonly string[];
+    quickDestinations: readonly { id: string; governorate: string; city: string }[];
+    propertyTypes: readonly string[];
+    advertiserRoles: readonly string[];
+    amenityIds: readonly AmenityId[];
+  }
+): HeroFilterFacetCounts {
+  const activePool = allChalets.filter((c) => c.availabilityStatus === 'active');
+  const normalizedQuery = filters.searchQuery.trim().toLowerCase();
+  const hasValidDateRange =
+    Boolean(filters.checkInDate && filters.checkOutDate) &&
+    calculateNightsBetween(filters.checkInDate, filters.checkOutDate) > 0;
+  const shared = { normalizedQuery, hasValidDateRange };
+
+  const rentalSegments: Record<'all' | 'vacation' | 'monthly', number> = {
+    all: 0,
+    vacation: 0,
+    monthly: 0,
+  };
+  const governorates: Record<string, number> = Object.fromEntries(
+    options.governorates.map((g) => [g, 0])
+  );
+  let allGovernorates = 0;
+
+  const cities: Record<string, number> = Object.fromEntries(options.cities.map((c) => [c, 0]));
+  let allCities = 0;
+
+  const areas: Record<string, number> = Object.fromEntries(options.areas.map((a) => [a, 0]));
+  let allAreas = 0;
+
+  const quickDestinations: Record<string, number> = Object.fromEntries(
+    options.quickDestinations.map((d) => [d.id, 0])
+  );
+  const propertyTypes: Record<string, number> = Object.fromEntries(
+    options.propertyTypes.map((p) => [p, 0])
+  );
+  const advertiserRoles: Record<string, number> = Object.fromEntries(
+    options.advertiserRoles.map((r) => [r, 0])
+  );
+  const guestPolicies: Record<GuestPolicyFilter, number> = {
+    all: 0,
+    family: 0,
+    youth: 0,
+    mixed: 0,
+  };
+  const proximities: Record<ProximityFilter, number> = {
+    all: 0,
+    beachfront: 0,
+    'sea-view': 0,
+    'compound-pool': 0,
+  };
+  let verifiedOnly = 0;
+  let instantAvailability = 0;
+  const amenities = Object.fromEntries(
+    options.amenityIds.map((id) => [id, 0])
+  ) as Record<AmenityId, number>;
+
+  const minBedrooms: Record<'any' | '1' | '2' | '3' | '4', number> = {
+    any: 0,
+    '1': 0,
+    '2': 0,
+    '3': 0,
+    '4': 0,
+  };
+  const minGuests: Record<'any' | '2' | '4' | '6' | '8', number> = {
+    any: 0,
+    '2': 0,
+    '4': 0,
+    '6': 0,
+    '8': 0,
+  };
+
+  for (const chalet of activePool) {
+    if (matchesChaletFilters(chalet, filters, favorites, { ...shared, ignore: { rentalSegment: true } })) {
+      rentalSegments.all += 1;
+      if (chalet.propertyType === 'شقة فاضية') {
+        rentalSegments.monthly += 1;
+      } else {
+        rentalSegments.vacation += 1;
+      }
     }
+
     if (
-      hasValidDateRange &&
-      chalet.propertyType !== 'شقة فاضية' &&
-      !isChaletAvailableForRange(chalet, filters.checkInDate, filters.checkOutDate)
-    ) {
-      return false;
-    }
-    if (filters.favoritesOnly && !favorites.includes(chalet.id)) return false;
-    if (filters.governorate !== 'الكل' && chalet.governorate !== filters.governorate) {
-      return false;
-    }
-    if (filters.city !== 'الكل' && chalet.city !== filters.city) {
-      return false;
-    }
-    if (filters.areaOrVillage !== 'الكل' && chalet.areaOrVillage !== filters.areaOrVillage) {
-      return false;
-    }
-    if (filters.propertyType !== 'الكل' && chalet.propertyType !== filters.propertyType) {
-      return false;
-    }
-    if (
-      filters.advertiserRole !== 'الكل' &&
-      chalet.advertiserRole !== filters.advertiserRole
-    ) {
-      return false;
-    }
-    if (!matchesGuestPolicy(chalet, filters.guestPolicy)) {
-      return false;
-    }
-    if (!matchesProximity(chalet, filters.proximity)) {
-      return false;
-    }
-    if (filters.maxPrice !== null && chalet.pricePerNight > filters.maxPrice) {
-      return false;
-    }
-    if (filters.minBedrooms !== null && chalet.bedrooms < filters.minBedrooms) {
-      return false;
-    }
-    if (filters.minGuests !== null && chalet.maxGuests < filters.minGuests) {
-      return false;
-    }
-    if (filters.verifiedOnly && !chalet.ownerVerified) {
-      return false;
-    }
-    if (
-      filters.amenities.length > 0 &&
-      !filters.amenities.every((a) => {
-        if (a === 'free-beach-access' && chalet.includesPasses) return true;
-        return chalet.amenities.includes(a);
+      matchesChaletFilters(chalet, filters, favorites, {
+        ...shared,
+        ignore: { governorate: true, city: true, areaOrVillage: true },
       })
     ) {
-      return false;
+      allGovernorates += 1;
+      if (chalet.governorate in governorates) {
+        governorates[chalet.governorate] += 1;
+      }
     }
-    if (query) {
-      const haystack =
-        `${chalet.title} ${chalet.governorate} ${chalet.city} ${chalet.areaOrVillage} ${chalet.propertyType} ${chalet.description} ${chalet.ownerName}`.toLowerCase();
-      if (!haystack.includes(query)) return false;
+
+    if (
+      matchesChaletFilters(chalet, filters, favorites, {
+        ...shared,
+        ignore: { city: true, areaOrVillage: true },
+      })
+    ) {
+      allCities += 1;
+      if (chalet.city in cities) {
+        cities[chalet.city] += 1;
+      }
     }
-    return true;
-  });
+
+    if (
+      matchesChaletFilters(chalet, filters, favorites, {
+        ...shared,
+        ignore: { areaOrVillage: true },
+      })
+    ) {
+      allAreas += 1;
+      if (chalet.areaOrVillage in areas) {
+        areas[chalet.areaOrVillage] += 1;
+      }
+    }
+
+    if (
+      chalet.propertyType !== 'شقة فاضية' &&
+      matchesChaletFilters(chalet, filters, favorites, {
+        ...shared,
+        ignore: { rentalSegment: true, governorate: true, city: true, areaOrVillage: true },
+      })
+    ) {
+      for (const dest of options.quickDestinations) {
+        if (
+          chalet.governorate === dest.governorate &&
+          (dest.city === 'الكل' || chalet.city === dest.city)
+        ) {
+          quickDestinations[dest.id] += 1;
+        }
+      }
+    }
+
+    if (matchesChaletFilters(chalet, filters, favorites, { ...shared, ignore: { propertyType: true } })) {
+      if ('الكل' in propertyTypes) {
+        propertyTypes['الكل'] += 1;
+      }
+      if (chalet.propertyType in propertyTypes) {
+        propertyTypes[chalet.propertyType] += 1;
+      }
+    }
+
+    if (matchesChaletFilters(chalet, filters, favorites, { ...shared, ignore: { advertiserRole: true } })) {
+      if ('الكل' in advertiserRoles) {
+        advertiserRoles['الكل'] += 1;
+      }
+      if (chalet.advertiserRole in advertiserRoles) {
+        advertiserRoles[chalet.advertiserRole] += 1;
+      }
+    }
+
+    if (matchesChaletFilters(chalet, filters, favorites, { ...shared, ignore: { guestPolicy: true } })) {
+      guestPolicies.all += 1;
+      if (matchesGuestPolicy(chalet, 'family')) guestPolicies.family += 1;
+      if (matchesGuestPolicy(chalet, 'youth')) guestPolicies.youth += 1;
+      if (matchesGuestPolicy(chalet, 'mixed')) guestPolicies.mixed += 1;
+    }
+
+    if (matchesChaletFilters(chalet, filters, favorites, { ...shared, ignore: { proximity: true } })) {
+      proximities.all += 1;
+      if (matchesProximity(chalet, 'beachfront')) proximities.beachfront += 1;
+      if (matchesProximity(chalet, 'sea-view')) proximities['sea-view'] += 1;
+      if (matchesProximity(chalet, 'compound-pool')) proximities['compound-pool'] += 1;
+    }
+
+    if (
+      chalet.ownerVerified &&
+      matchesChaletFilters(chalet, filters, favorites, { ...shared, ignore: { verifiedOnly: true } })
+    ) {
+      verifiedOnly += 1;
+    }
+
+    if (
+      hasInstantAvailability(chalet) &&
+      matchesChaletFilters(chalet, filters, favorites, {
+        ...shared,
+        ignore: { instantAvailability: true },
+      })
+    ) {
+      instantAvailability += 1;
+    }
+
+    if (matchesChaletFilters(chalet, filters, favorites, shared)) {
+      for (const amenityId of options.amenityIds) {
+        if (matchesAmenityRequirement(chalet, amenityId)) {
+          amenities[amenityId] += 1;
+        }
+      }
+    }
+
+    if (matchesChaletFilters(chalet, filters, favorites, { ...shared, ignore: { minBedrooms: true } })) {
+      minBedrooms.any += 1;
+      if (chalet.bedrooms >= 1) minBedrooms['1'] += 1;
+      if (chalet.bedrooms >= 2) minBedrooms['2'] += 1;
+      if (chalet.bedrooms >= 3) minBedrooms['3'] += 1;
+      if (chalet.bedrooms >= 4) minBedrooms['4'] += 1;
+    }
+
+    if (matchesChaletFilters(chalet, filters, favorites, { ...shared, ignore: { minGuests: true } })) {
+      minGuests.any += 1;
+      if (chalet.maxGuests >= 2) minGuests['2'] += 1;
+      if (chalet.maxGuests >= 4) minGuests['4'] += 1;
+      if (chalet.maxGuests >= 6) minGuests['6'] += 1;
+      if (chalet.maxGuests >= 8) minGuests['8'] += 1;
+    }
+  }
+
+  return {
+    rentalSegments,
+    allGovernorates,
+    governorates,
+    allCities,
+    cities,
+    allAreas,
+    areas,
+    quickDestinations,
+    propertyTypes,
+    advertiserRoles,
+    guestPolicies,
+    proximities,
+    verifiedOnly,
+    instantAvailability,
+    amenities,
+    minBedrooms,
+    minGuests,
+  };
+}
+
+export function filterAndSortChalets(
+  allChalets: Chalet[],
+  filters: FilterState,
+  favorites: string[]
+): Chalet[] {
+  const normalizedQuery = filters.searchQuery.trim().toLowerCase();
+  const hasValidDateRange =
+    Boolean(filters.checkInDate && filters.checkOutDate) &&
+    calculateNightsBetween(filters.checkInDate, filters.checkOutDate) > 0;
+
+  const list = allChalets.filter((chalet) =>
+    matchesChaletFilters(chalet, filters, favorites, { normalizedQuery, hasValidDateRange })
+  );
 
   return [...list].sort((a, b) => {
     switch (filters.sortBy) {

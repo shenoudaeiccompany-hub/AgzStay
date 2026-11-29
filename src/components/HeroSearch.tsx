@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ArrowUpDown,
   BadgeCheck,
@@ -10,7 +10,6 @@ import {
   Map as MapIcon,
   MapPin,
   Navigation,
-  RefreshCw,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -18,14 +17,11 @@ import {
   Sparkles,
   Umbrella,
   Users,
-  Wand2,
   Waves,
-  X,
   Zap,
 } from 'lucide-react';
 import { ArabicDateRangeField } from '@/components/ArabicCalendarPicker';
 import { ADVERTISER_ROLES, AMENITIES, PROPERTY_TYPES, formatEGP } from '@/data/chalets';
-import { parseEgyptianSearchQueryWithGemini } from '@/services/geminiConcierge';
 import {
   ALL_GOVERNORATE_NAMES,
   getAreasForCity,
@@ -36,10 +32,13 @@ import {
   GUEST_POLICY_OPTIONS,
   INFRASTRUCTURE_AMENITIES,
   PROXIMITY_OPTIONS,
+  computeHeroFilterFacetCounts,
+  formatArabicUnitCount,
 } from '@/utils/chaletFilters';
 import type {
   AdvertiserRoleLabel,
   AmenityId,
+  Chalet,
   FilterState,
   GuestPolicyFilter,
   PropertyType,
@@ -50,6 +49,8 @@ import type {
 } from '@/types/chalet';
 
 interface HeroSearchProps {
+  allChalets?: Chalet[];
+  favorites?: string[];
   filters: FilterState;
   viewMode: ViewMode;
   totalResults: number;
@@ -73,7 +74,6 @@ interface HeroSearchProps {
   onDateRangeChange: (checkIn: string, checkOut: string) => void;
   onSortChange: (sort: SortOption) => void;
   onViewModeChange: (mode: ViewMode) => void;
-  onApplyAiFilters: (parsed: import('@/types/chalet').AiConciergeFilterResult) => void;
   onReset: () => void;
 }
 
@@ -124,6 +124,8 @@ const QUICK_DESTINATIONS: {
 ];
 
 export function HeroSearch({
+  allChalets = [],
+  favorites = [],
   filters,
   viewMode,
   totalResults,
@@ -147,36 +149,9 @@ export function HeroSearch({
   onDateRangeChange,
   onSortChange,
   onViewModeChange,
-  onApplyAiFilters,
   onReset,
 }: HeroSearchProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [aiQuery, setAiQuery] = useState('');
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiError, setAiError] = useState('');
-  const [aiBadges, setAiBadges] = useState<string[]>([]);
-
-  const handleRunAiConcierge = async (queryOverride?: string) => {
-    const q = (queryOverride ?? aiQuery).trim();
-    if (!q) {
-      setAiError('اكتب ما تبحث عنه أولاً بالعامية المصرية أو الفصحى.');
-      return;
-    }
-    if (queryOverride) setAiQuery(queryOverride);
-    setAiLoading(true);
-    setAiError('');
-    try {
-      const res = await parseEgyptianSearchQueryWithGemini(q);
-      if (res.error || !res.data) {
-        setAiError(res.error ?? 'تعذر تحليل الطلب حالياً.');
-        return;
-      }
-      setAiBadges(res.data.understoodBadges);
-      onApplyAiFilters(res.data);
-    } finally {
-      setAiLoading(false);
-    }
-  };
   const cities = getCitiesForGovernorate(filters.governorate);
   const areas = getAreasForCity(filters.governorate, filters.city);
 
@@ -186,6 +161,20 @@ export function HeroSearch({
       : filters.rentalSegment === 'monthly'
       ? (['الكل', 'شقة فاضية'] as const)
       : PROPERTY_TYPES;
+
+  const facetCounts = useMemo(
+    () =>
+      computeHeroFilterFacetCounts(allChalets, filters, favorites, {
+        governorates: ALL_GOVERNORATE_NAMES,
+        cities: cities.map((c) => c.name),
+        areas,
+        quickDestinations: QUICK_DESTINATIONS,
+        propertyTypes: PROPERTY_TYPES,
+        advertiserRoles: ADVERTISER_ROLES,
+        amenityIds: AMENITIES.map((a) => a.id),
+      }),
+    [allChalets, areas, cities, favorites, filters]
+  );
 
   const advancedFiltersCount =
     (filters.minBedrooms !== null ? 1 : 0) +
@@ -273,11 +262,15 @@ export function HeroSearch({
                 >
                   <div className="flex w-full items-center justify-between gap-1.5">
                     <span className="text-xs font-extrabold sm:text-sm">{dest.label}</span>
-                    <MapPin
-                      className={`h-3.5 w-3.5 shrink-0 ${
-                        isSelected ? 'text-[#C5A880]' : 'text-[#C5A880]'
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        isSelected
+                          ? 'bg-white/15 text-[#FAF9F6]'
+                          : 'bg-[#FAF6F0] text-[#1E3A5F]'
                       }`}
-                    />
+                    >
+                      {formatArabicUnitCount(facetCounts.quickDestinations[dest.id] ?? 0)}
+                    </span>
                   </div>
                   <span
                     className={`mt-1 line-clamp-1 text-[10px] font-medium ${
@@ -294,121 +287,6 @@ export function HeroSearch({
 
         {/* Unified White Search & Filter Card */}
         <div className="mx-auto mt-6 max-w-6xl rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs sm:p-6">
-          {/* Feature 1: Egyptian Arabic AI Property Concierge */}
-          <div className="mb-5 rounded-2xl border border-[#C5A880]/70 bg-[#FAF6F0] p-4 sm:p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#1E3A5F] text-[#C5A880]">
-                  <Wand2 className="h-4 w-4" />
-                </div>
-                <div>
-                  <h2 className="text-xs font-extrabold text-[#1E3A5F] sm:text-sm">
-                    اسأل المساعد الذكي عن وحدتك
-                  </h2>
-                  <p className="text-[11px] text-[#6B7280]">
-                    اكتب طلبك بالعامية المصرية وسيقوم المساعد بتطبيق الفلاتر المناسبة فوراً
-                  </p>
-                </div>
-              </div>
-              {aiBadges.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAiBadges([]);
-                    setAiQuery('');
-                    setAiError('');
-                    onReset();
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#6B7280] hover:text-[#1E3A5F]"
-                >
-                  <X className="h-3 w-3" />
-                  <span>مسح بحث المساعد</span>
-                </button>
-              )}
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleRunAiConcierge();
-              }}
-              className="mt-3 flex flex-col gap-2.5 sm:flex-row"
-            >
-              <input
-                type="text"
-                value={aiQuery}
-                onChange={(e) => {
-                  setAiQuery(e.target.value);
-                  if (aiError) setAiError('');
-                }}
-                placeholder='مثال: "شاليه في الساحل لعيلة 6 أفراد صف أول وتكييفات في حدود 4000 جنيه"'
-                aria-label="اسأل المساعد الذكي عن وحدتك"
-                className="h-11 flex-1 rounded-xl border border-stone-200 bg-white px-3.5 text-xs font-medium text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none sm:text-sm"
-              />
-              <button
-                type="submit"
-                disabled={aiLoading}
-                className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-[#1E3A5F] px-5 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#172E4D] disabled:opacity-60"
-              >
-                {aiLoading ? (
-                  <RefreshCw className="h-4 w-4 animate-spin text-[#C5A880]" />
-                ) : (
-                  <Sparkles className="h-4 w-4 text-[#C5A880]" />
-                )}
-                <span>{aiLoading ? 'جاري الفهم والتصفية...' : 'ابحث بالذكاء الاصطناعي'}</span>
-              </button>
-            </form>
-
-            {/* Quick Egyptian Colloquial Examples */}
-            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-              <span className="text-[10px] font-bold text-[#6B7280]">أمثلة سريعة:</span>
-              {[
-                'شاليه في الساحل لعيلة 6 أفراد صف أول وتكييفات في حدود 4000 جنيه',
-                'فيلا في العين السخنة في كمبوند بحمام سباحة وواي فاي',
-                'شقة إيجار شهري في القاهرة',
-              ].map((sample) => (
-                <button
-                  key={sample}
-                  type="button"
-                  disabled={aiLoading}
-                  onClick={() => void handleRunAiConcierge(sample)}
-                  className="rounded-full border border-stone-200/80 bg-white px-2.5 py-1 text-[10px] font-semibold text-[#1E3A5F] transition hover:border-[#C5A880] hover:bg-[#FAF9F6]"
-                >
-                  {sample}
-                </button>
-              ))}
-            </div>
-
-            {aiError && (
-              <p
-                role="alert"
-                className="mt-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900"
-              >
-                {aiError}
-              </p>
-            )}
-
-            {aiBadges.length > 0 && (
-              <div
-                className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[#C5A880]/30 pt-2.5"
-                role="status"
-              >
-                <span className="text-[11px] font-bold text-[#1E3A5F]">
-                  الفلاتر التي فهمها المساعد:
-                </span>
-                {aiBadges.map((badge) => (
-                  <span
-                    key={badge}
-                    className="inline-flex items-center gap-1 rounded-full bg-[#1E3A5F] px-2.5 py-0.5 text-[11px] font-semibold text-white"
-                  >
-                    <Sparkles className="h-3 w-3 text-[#C5A880]" />
-                    <span>{badge}</span>
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-
           {/* Segmented Mode Tabs: All / Vacation Daily / Monthly Residential */}
           <div
             role="tablist"
@@ -428,6 +306,15 @@ export function HeroSearch({
             >
               <LayoutGrid className="h-4 w-4 text-[#C5A880]" />
               <span>كل الوحدات</span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                  filters.rentalSegment === 'all'
+                    ? 'bg-white/15 text-white'
+                    : 'bg-white text-[#1E3A5F]'
+                }`}
+              >
+                {facetCounts.rentalSegments.all.toLocaleString('ar-EG')}
+              </span>
             </button>
 
             <button
@@ -443,6 +330,15 @@ export function HeroSearch({
             >
               <Umbrella className="h-4 w-4 text-[#C5A880]" />
               <span>مصايف وإيجار يومي</span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                  filters.rentalSegment === 'vacation'
+                    ? 'bg-white/15 text-white'
+                    : 'bg-white text-[#1E3A5F]'
+                }`}
+              >
+                {facetCounts.rentalSegments.vacation.toLocaleString('ar-EG')}
+              </span>
             </button>
 
             <button
@@ -458,6 +354,15 @@ export function HeroSearch({
             >
               <Building2 className="h-4 w-4 text-[#C5A880]" />
               <span>إيجار شهري وسكني</span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                  filters.rentalSegment === 'monthly'
+                    ? 'bg-white/15 text-white'
+                    : 'bg-white text-[#1E3A5F]'
+                }`}
+              >
+                {facetCounts.rentalSegments.monthly.toLocaleString('ar-EG')}
+              </span>
             </button>
           </div>
 
@@ -479,10 +384,12 @@ export function HeroSearch({
                   onChange={(e) => onGovernorateChange(e.target.value)}
                   className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] pl-3 pr-9 text-xs font-semibold text-[#1F2937] transition focus:border-[#1E3A5F] focus:bg-white focus:outline-none sm:text-sm"
                 >
-                  <option value="الكل">كل المحافظات</option>
+                  <option value="الكل">
+                    كل المحافظات - {formatArabicUnitCount(facetCounts.allGovernorates)}
+                  </option>
                   {ALL_GOVERNORATE_NAMES.map((gov) => (
                     <option key={gov} value={gov}>
-                      {gov}
+                      {gov} - {formatArabicUnitCount(facetCounts.governorates[gov] ?? 0)}
                     </option>
                   ))}
                 </select>
@@ -506,10 +413,12 @@ export function HeroSearch({
                   onChange={(e) => onCityChange(e.target.value)}
                   className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] pl-3 pr-9 text-xs font-semibold text-[#1F2937] transition focus:border-[#1E3A5F] focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
                 >
-                  <option value="الكل">كل المدن</option>
+                  <option value="الكل">
+                    كل المدن - {formatArabicUnitCount(facetCounts.allCities)}
+                  </option>
                   {cities.map((c) => (
                     <option key={c.name} value={c.name}>
-                      {c.name}
+                      {c.name} - {formatArabicUnitCount(facetCounts.cities[c.name] ?? 0)}
                     </option>
                   ))}
                 </select>
@@ -533,10 +442,12 @@ export function HeroSearch({
                   onChange={(e) => onAreaChange(e.target.value)}
                   className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] pl-3 pr-9 text-xs font-semibold text-[#1F2937] transition focus:border-[#1E3A5F] focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
                 >
-                  <option value="الكل">كل القرى والمناطق</option>
+                  <option value="الكل">
+                    كل القرى والمناطق - {formatArabicUnitCount(facetCounts.allAreas)}
+                  </option>
                   {areas.map((a) => (
                     <option key={a} value={a}>
-                      {a}
+                      {a} - {formatArabicUnitCount(facetCounts.areas[a] ?? 0)}
                     </option>
                   ))}
                 </select>
@@ -585,7 +496,8 @@ export function HeroSearch({
                 >
                   {segmentPropertyTypes.map((type) => (
                     <option key={type} value={type}>
-                      {type === 'الكل' ? 'كل أنواع الوحدات' : type}
+                      {type === 'الكل' ? 'كل أنواع الوحدات' : type} -{' '}
+                      {formatArabicUnitCount(facetCounts.propertyTypes[type] ?? 0)}
                     </option>
                   ))}
                 </select>
@@ -612,7 +524,8 @@ export function HeroSearch({
                 >
                   {ADVERTISER_ROLES.map((role) => (
                     <option key={role} value={role}>
-                      {role === 'الكل' ? 'كل المعلنين' : role}
+                      {role === 'الكل' ? 'كل المعلنين' : role} -{' '}
+                      {formatArabicUnitCount(facetCounts.advertiserRoles[role] ?? 0)}
                     </option>
                   ))}
                 </select>
@@ -678,22 +591,30 @@ export function HeroSearch({
                   <Users className="h-3.5 w-3.5 text-[#C5A880]" />
                   <span>نوع النزلاء</span>
                 </span>
-                <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="نوع النزلاء">
+                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4" role="group" aria-label="نوع النزلاء">
                   {GUEST_POLICY_OPTIONS.map((opt) => {
                     const active = filters.guestPolicy === opt.id;
+                    const count = facetCounts.guestPolicies[opt.id] ?? 0;
                     return (
                       <button
                         key={opt.id}
                         type="button"
                         onClick={() => onGuestPolicyChange(opt.id)}
                         aria-pressed={active}
-                        className={`min-h-[40px] rounded-xl border px-2 py-1.5 text-[11px] font-bold transition sm:text-xs ${
+                        className={`inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl border px-2 py-1.5 text-[11px] font-bold transition sm:text-xs ${
                           active
                             ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white shadow-xs'
                             : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#C5A880]'
                         }`}
                       >
-                        {opt.label}
+                        <span>{opt.label}</span>
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                            active ? 'bg-white/15 text-white' : 'bg-white text-[#1E3A5F]'
+                          }`}
+                        >
+                          {count.toLocaleString('ar-EG')}
+                        </span>
                       </button>
                     );
                   })}
@@ -717,7 +638,7 @@ export function HeroSearch({
                 >
                   {PROXIMITY_OPTIONS.map((opt) => (
                     <option key={opt.id} value={opt.id}>
-                      {opt.label}
+                      {opt.label} - {formatArabicUnitCount(facetCounts.proximities[opt.id] ?? 0)}
                     </option>
                   ))}
                 </select>
@@ -737,6 +658,13 @@ export function HeroSearch({
                 >
                   <BadgeCheck className="h-4 w-4 shrink-0" />
                   <span>موثقة فقط</span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                      filters.verifiedOnly ? 'bg-white/20 text-white' : 'bg-white text-emerald-700'
+                    }`}
+                  >
+                    {facetCounts.verifiedOnly.toLocaleString('ar-EG')}
+                  </span>
                 </button>
 
                 <button
@@ -757,6 +685,15 @@ export function HeroSearch({
                     }`}
                   />
                   <span>حجز فوري</span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                      filters.instantAvailability
+                        ? 'bg-white/15 text-white'
+                        : 'bg-white text-[#1E3A5F]'
+                    }`}
+                  >
+                    {facetCounts.instantAvailability.toLocaleString('ar-EG')}
+                  </span>
                 </button>
               </div>
             </div>
@@ -769,19 +706,27 @@ export function HeroSearch({
               </span>
               {ESSENTIAL_FILTER_AMENITIES.map((item) => {
                 const active = filters.amenities.includes(item.id);
+                const count = facetCounts.amenities[item.id] ?? 0;
                 return (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => onToggleAmenity(item.id)}
                     aria-pressed={active}
-                    className={`min-h-[34px] rounded-xl border px-3 py-1 text-[11px] font-semibold transition sm:text-xs ${
+                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-3 py-1 text-[11px] font-semibold transition sm:text-xs ${
                       active
                         ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white shadow-xs'
                         : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#C5A880]'
                     }`}
                   >
-                    {item.label}
+                    <span>{item.label}</span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                        active ? 'bg-white/15 text-white' : 'bg-white text-[#1E3A5F]'
+                      }`}
+                    >
+                      {count.toLocaleString('ar-EG')}
+                    </span>
                   </button>
                 );
               })}
@@ -795,6 +740,7 @@ export function HeroSearch({
               </span>
               {INFRASTRUCTURE_AMENITIES.map((item) => {
                 const active = filters.amenities.includes(item.id);
+                const count = facetCounts.amenities[item.id] ?? 0;
                 return (
                   <button
                     key={item.id}
@@ -802,13 +748,20 @@ export function HeroSearch({
                     title={item.description}
                     onClick={() => onToggleAmenity(item.id)}
                     aria-pressed={active}
-                    className={`min-h-[34px] rounded-xl border px-3 py-1 text-[11px] font-semibold transition sm:text-xs ${
+                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-3 py-1 text-[11px] font-semibold transition sm:text-xs ${
                       active
                         ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs'
                         : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-emerald-500'
                     }`}
                   >
-                    {item.label}
+                    <span>{item.label}</span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                        active ? 'bg-white/20 text-white' : 'bg-white text-emerald-700'
+                      }`}
+                    >
+                      {count.toLocaleString('ar-EG')}
+                    </span>
                   </button>
                 );
               })}
@@ -820,18 +773,26 @@ export function HeroSearch({
             <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0">
               {segmentPropertyTypes.map((type) => {
                 const active = filters.propertyType === type;
+                const count = facetCounts.propertyTypes[type] ?? 0;
                 return (
                   <button
                     key={type}
                     type="button"
                     onClick={() => onPropertyTypeChange(type)}
-                    className={`shrink-0 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
                       active
                         ? 'bg-[#1E3A5F] text-white shadow-xs'
                         : 'border border-stone-200/70 bg-[#FAF9F6] text-[#1F2937] hover:border-[#C5A880]'
                     }`}
                   >
-                    {type}
+                    <span>{type}</span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                        active ? 'bg-white/15 text-white' : 'bg-white text-[#1E3A5F]'
+                      }`}
+                    >
+                      {count.toLocaleString('ar-EG')}
+                    </span>
                   </button>
                 );
               })}
@@ -945,11 +906,21 @@ export function HeroSearch({
                       }
                       className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] pl-3 pr-9 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none sm:text-sm"
                     >
-                      <option value="">أي عدد غرف</option>
-                      <option value="1">١ غرفة فأكثر</option>
-                      <option value="2">٢ غرف فأكثر</option>
-                      <option value="3">٣ غرف فأكثر</option>
-                      <option value="4">٤ غرف فأكثر</option>
+                      <option value="">
+                        أي عدد غرف - {formatArabicUnitCount(facetCounts.minBedrooms.any)}
+                      </option>
+                      <option value="1">
+                        ١ غرفة فأكثر - {formatArabicUnitCount(facetCounts.minBedrooms['1'])}
+                      </option>
+                      <option value="2">
+                        ٢ غرف فأكثر - {formatArabicUnitCount(facetCounts.minBedrooms['2'])}
+                      </option>
+                      <option value="3">
+                        ٣ غرف فأكثر - {formatArabicUnitCount(facetCounts.minBedrooms['3'])}
+                      </option>
+                      <option value="4">
+                        ٤ غرف فأكثر - {formatArabicUnitCount(facetCounts.minBedrooms['4'])}
+                      </option>
                     </select>
                   </div>
                 </div>
@@ -971,11 +942,21 @@ export function HeroSearch({
                       }
                       className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] pl-3 pr-9 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none sm:text-sm"
                     >
-                      <option value="">أي عدد أفراد</option>
-                      <option value="2">٢ أفراد فأكثر</option>
-                      <option value="4">٤ أفراد فأكثر</option>
-                      <option value="6">٦ أفراد فأكثر</option>
-                      <option value="8">٨ أفراد فأكثر</option>
+                      <option value="">
+                        أي عدد أفراد - {formatArabicUnitCount(facetCounts.minGuests.any)}
+                      </option>
+                      <option value="2">
+                        ٢ أفراد فأكثر - {formatArabicUnitCount(facetCounts.minGuests['2'])}
+                      </option>
+                      <option value="4">
+                        ٤ أفراد فأكثر - {formatArabicUnitCount(facetCounts.minGuests['4'])}
+                      </option>
+                      <option value="6">
+                        ٦ أفراد فأكثر - {formatArabicUnitCount(facetCounts.minGuests['6'])}
+                      </option>
+                      <option value="8">
+                        ٨ أفراد فأكثر - {formatArabicUnitCount(facetCounts.minGuests['8'])}
+                      </option>
                     </select>
                   </div>
                 </div>
@@ -993,6 +974,13 @@ export function HeroSearch({
                   >
                     <BadgeCheck className="h-4 w-4" />
                     <span>الملاك الموثقون فقط</span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                        filters.verifiedOnly ? 'bg-white/20 text-white' : 'bg-white text-emerald-700'
+                      }`}
+                    >
+                      {facetCounts.verifiedOnly.toLocaleString('ar-EG')}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -1004,19 +992,27 @@ export function HeroSearch({
                 <div className="flex flex-wrap gap-2">
                   {AMENITIES.map((amenity) => {
                     const active = filters.amenities.includes(amenity.id);
+                    const count = facetCounts.amenities[amenity.id] ?? 0;
                     return (
                       <button
                         key={amenity.id}
                         type="button"
                         onClick={() => onToggleAmenity(amenity.id)}
                         aria-pressed={active}
-                        className={`min-h-[36px] rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                        className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
                           active
                             ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white shadow-xs'
                             : 'border-stone-200/70 bg-[#FAF9F6] text-[#1F2937] hover:border-[#C5A880]'
                         }`}
                       >
-                        {amenity.label}
+                        <span>{amenity.label}</span>
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                            active ? 'bg-white/15 text-white' : 'bg-white text-[#1E3A5F]'
+                          }`}
+                        >
+                          {count.toLocaleString('ar-EG')}
+                        </span>
                       </button>
                     );
                   })}

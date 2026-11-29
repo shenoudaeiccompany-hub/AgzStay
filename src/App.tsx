@@ -33,7 +33,6 @@ import {
 import type {
   AdvertiserProfileTarget,
   AdvertiserRoleLabel,
-  AiConciergeFilterResult,
   AmenityId,
   Chalet,
   FilterState,
@@ -332,36 +331,6 @@ export function App() {
     });
   }, []);
 
-  const handleApplyAiFilters = useCallback((parsed: AiConciergeFilterResult) => {
-    const amenities: AmenityId[] = [];
-    if (parsed.hasAc) amenities.push('ac');
-    if (parsed.hasWifi) amenities.push('wifi');
-    if (parsed.freeBeachAccess) amenities.push('free-beach-access');
-    if (parsed.petsAllowed) amenities.push('pets-allowed');
-
-    const rentalSegment: RentalSegment =
-      parsed.propertyType === 'شقة فاضية' ? 'monthly' : 'all';
-
-    setFilters({
-      ...DEFAULT_FILTERS,
-      rentalSegment,
-      governorate: parsed.governorate || 'الكل',
-      city: parsed.city || 'الكل',
-      areaOrVillage: parsed.areaOrVillage || 'الكل',
-      propertyType: parsed.propertyType || 'الكل',
-      maxPrice: parsed.maxPrice,
-      guestPolicy: parsed.guestType,
-      proximity: parsed.viewType,
-      amenities,
-      minBedrooms: parsed.minBedrooms,
-      minGuests: parsed.minGuests,
-      instantAvailability: Boolean(parsed.instantAvailability),
-      checkInDate: parsed.checkInDate,
-      checkOutDate: parsed.checkOutDate,
-      searchQuery: parsed.searchQuery,
-    });
-  }, []);
-
   const filteredChalets = useMemo(
     () => filterAndSortChalets(allDisplayChalets, filters, favorites),
     [allDisplayChalets, favorites, filters]
@@ -592,6 +561,8 @@ export function App() {
             viewMode={viewMode}
             totalResults={filteredChalets.length}
             totalAvailable={allDisplayChalets.length}
+            allChalets={allDisplayChalets}
+            favorites={favorites}
             onSearchChange={(searchQuery) => setFilters((prev) => ({ ...prev, searchQuery }))}
             onRentalSegmentChange={(rentalSegment: RentalSegment) =>
               setFilters((prev) => {
@@ -668,7 +639,6 @@ export function App() {
             }
             onSortChange={(sortBy: SortOption) => setFilters((prev) => ({ ...prev, sortBy }))}
             onViewModeChange={setViewMode}
-            onApplyAiFilters={handleApplyAiFilters}
             onReset={resetFilters}
           />
 

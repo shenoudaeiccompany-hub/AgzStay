@@ -267,27 +267,6 @@ export interface BrokerCatalogProfile {
   updatedAt?: string;
 }
 
-export interface AiConciergeFilterResult {
-  governorate: string;
-  city: string;
-  areaOrVillage: string;
-  propertyType: PropertyType | 'الكل';
-  maxPrice: number | null;
-  guestType: GuestPolicyFilter;
-  viewType: ProximityFilter;
-  hasAc: boolean;
-  hasWifi: boolean;
-  freeBeachAccess: boolean;
-  petsAllowed: boolean;
-  instantAvailability?: boolean;
-  minBedrooms: number | null;
-  minGuests: number | null;
-  checkInDate: string;
-  checkOutDate: string;
-  searchQuery: string;
-  understoodBadges: string[];
-}
-
 export type ListingReportStatus = 'open' | 'resolved' | 'dismissed';
 
 export interface ListingReportRecord {
