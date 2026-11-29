@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, CheckCheck, Heart, Home, Menu, X } from 'lucide-react';
+import { Bell, CalendarCheck2, CheckCheck, Heart, Home, Menu, MessageSquareDot, ShieldCheck, X } from 'lucide-react';
 import {
   fetchMyNotifications,
   getCurrentAuthUser,
@@ -7,7 +7,7 @@ import {
   markNotificationRead,
   onAuthStateChange,
 } from '@/services/agzstayRepository';
-import type { AuthUserSummary, RouteSection, UserNotificationRecord } from '@/types/chalet';
+import type { AuthUserSummary, NotificationType, RouteSection, UserNotificationRecord } from '@/types/chalet';
 
 interface NavbarProps {
   activeSection: RouteSection;
@@ -26,6 +26,23 @@ const NAV_LINKS: { id: RouteSection; label: string; href: string }[] = [
   { id: 'owner', label: 'بوابة المعلن', href: '/owner' },
   { id: 'admin', label: 'الإدارة', href: '/admin' },
 ];
+
+function getNotificationBadgeLabel(type: NotificationType): string {
+  switch (type) {
+    case 'inquiry':
+      return 'استفسار عميل';
+    case 'booking':
+      return 'حجز';
+    case 'subscription':
+      return 'اشتراك';
+    case 'verification':
+      return 'توثيق';
+    case 'report':
+      return 'بلاغ';
+    default:
+      return 'تنبيه';
+  }
+}
 
 export function Navbar({
   activeSection,
@@ -234,12 +251,32 @@ export function Navbar({
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-bold text-[#1E3A5F]">
-                                {item.title}
+                              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1E3A5F]">
+                                {item.type === 'inquiry' ? (
+                                  <MessageSquareDot className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                                ) : item.type === 'booking' ? (
+                                  <CalendarCheck2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                                ) : (
+                                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#C5A880]" />
+                                )}
+                                <span>{item.title}</span>
                               </span>
-                              {!item.isRead && (
-                                <span className="h-2 w-2 shrink-0 rounded-full bg-[#C5A880]" />
-                              )}
+                              <div className="flex items-center gap-1.5">
+                                {(item.type === 'inquiry' || item.type === 'booking') && (
+                                  <span
+                                    className={`rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
+                                      item.type === 'inquiry'
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-emerald-100 text-emerald-800'
+                                    }`}
+                                  >
+                                    {getNotificationBadgeLabel(item.type)}
+                                  </span>
+                                )}
+                                {!item.isRead && (
+                                  <span className="h-2 w-2 shrink-0 rounded-full bg-[#C5A880]" />
+                                )}
+                              </div>
                             </div>
                             <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-[#6B7280]">
                               {item.body}

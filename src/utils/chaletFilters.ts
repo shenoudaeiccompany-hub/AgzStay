@@ -6,7 +6,7 @@ import type {
   NearbyAlternativeRecommendation,
   ProximityFilter,
 } from '@/types/chalet';
-import { calculateNightsBetween, isChaletAvailableForRange } from '@/utils/bookingPricing';
+import { addDaysIso, calculateNightsBetween, formatIsoDate, isChaletAvailableForRange } from '@/utils/bookingPricing';
 
 export const DEFAULT_FILTERS: FilterState = {
   rentalSegment: 'all',
@@ -23,6 +23,7 @@ export const DEFAULT_FILTERS: FilterState = {
   minGuests: null,
   amenities: [],
   verifiedOnly: false,
+  instantAvailability: false,
   checkInDate: '',
   checkOutDate: '',
   sortBy: 'featured',
@@ -135,8 +136,12 @@ export function formatExtraFeeRuleLines(
 }
 
 export function resolveChaletGuestPolicy(
-  chalet: Pick<Chalet, 'amenities' | 'rules' | 'description'>
+  chalet: Pick<Chalet, 'amenities' | 'rules' | 'description' | 'guestType'>
 ): Exclude<GuestPolicyFilter, 'all'> {
+  if (chalet.guestType === 'families_only' || chalet.guestType === 'family') return 'family';
+  if (chalet.guestType === 'youth_allowed' || chalet.guestType === 'youth') return 'youth';
+  if (chalet.guestType === 'mixed') return 'mixed';
+
   if (chalet.amenities.includes('youth-allowed')) return 'youth';
   if (chalet.amenities.includes('mixed-guests')) return 'mixed';
   if (chalet.amenities.includes('family')) return 'family';
@@ -159,7 +164,7 @@ export function getGuestPolicyLabel(policy: Exclude<GuestPolicyFilter, 'all'>): 
 }
 
 export function matchesGuestPolicy(
-  chalet: Pick<Chalet, 'amenities' | 'rules' | 'description'>,
+  chalet: Pick<Chalet, 'amenities' | 'rules' | 'description' | 'guestType'>,
   filter: GuestPolicyFilter
 ): boolean {
   if (filter === 'all') return true;
@@ -174,10 +179,13 @@ export function matchesGuestPolicy(
 }
 
 export function matchesProximity(
-  chalet: Pick<Chalet, 'amenities' | 'beachDistanceMeters' | 'title' | 'description'>,
+  chalet: Pick<Chalet, 'amenities' | 'beachDistanceMeters' | 'title' | 'description' | 'viewType'>,
   filter: ProximityFilter
 ): boolean {
   if (filter === 'all') return true;
+  if (chalet.viewType && chalet.viewType !== 'all' && chalet.viewType === filter) {
+    return true;
+  }
   const text = `${chalet.title} ${chalet.description}`;
   if (filter === 'beachfront') {
     return (
@@ -207,6 +215,22 @@ export function matchesProximity(
   return true;
 }
 
+/**
+ * Checks `chalets.blocked_dates` to determine whether a unit supports immediate / instant availability
+ * (no advance booking wait required: available starting today and tomorrow).
+ */
+export function hasInstantAvailability(
+  chalet: Pick<Chalet, 'propertyType' | 'blockedDates' | 'availabilityStatus'>,
+  referenceDateIso?: string
+): boolean {
+  if (chalet.availabilityStatus !== 'active') return false;
+  if (chalet.propertyType === 'شقة فاضية') return false;
+  const todayIso = referenceDateIso || formatIsoDate(new Date());
+  const tomorrowIso = addDaysIso(todayIso, 1);
+  const blocked = new Set(chalet.blockedDates ?? []);
+  return !blocked.has(todayIso) && !blocked.has(tomorrowIso);
+}
+
 export function isAdvertiserMatch(
   chalet: Pick<Chalet, 'ownerId' | 'ownerName'>,
   target: { ownerId?: string; ownerName: string }
@@ -233,6 +257,9 @@ export function filterAndSortChalets(
       return false;
     }
     if (filters.rentalSegment === 'monthly' && chalet.propertyType !== 'شقة فاضية') {
+      return false;
+    }
+    if (filters.instantAvailability && !hasInstantAvailability(chalet)) {
       return false;
     }
     if (
@@ -281,7 +308,10 @@ export function filterAndSortChalets(
     }
     if (
       filters.amenities.length > 0 &&
-      !filters.amenities.every((a) => chalet.amenities.includes(a))
+      !filters.amenities.every((a) => {
+        if (a === 'free-beach-access' && chalet.includesPasses) return true;
+        return chalet.amenities.includes(a);
+      })
     ) {
       return false;
     }

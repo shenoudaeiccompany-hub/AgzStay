@@ -7,12 +7,14 @@ import {
   BedDouble,
   Briefcase,
   Calendar,
+  Camera,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Copy,
   Flag,
+  Lock,
   MapPin,
   MessageCircle,
   Phone,
@@ -23,6 +25,7 @@ import {
   Star,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   ArabicDateRangeField,
@@ -46,6 +49,7 @@ import {
 } from '@/data/chalets';
 import {
   createBookingViaRpc,
+  dispatchWebhookAlert,
   fetchChaletReviews,
   fetchMyProfile,
   fetchServerBookingQuote,
@@ -53,6 +57,7 @@ import {
   isValidEgyptianMobile,
   recordChaletViewRpc,
   revealListingContact,
+  submitAiLeadInquiryRpc,
   submitChaletReviewRpc,
   submitListingReportRpc,
 } from '@/services/agzstayRepository';
@@ -80,11 +85,18 @@ import {
   getBlockedDatesSet,
 } from '@/utils/bookingPricing';
 import {
+  INFRASTRUCTURE_AMENITIES,
   extractChaletFeesFromRules,
   getGuestPolicyLabel,
   isAdvertiserMatch,
   resolveChaletGuestPolicy,
 } from '@/utils/chaletFilters';
+import {
+  PROTECTED_HOLD_WINDOW_MS,
+  buildWhatsAppGroupPollMessage,
+  calculateSplitCostPerPerson,
+  get24hHoldProtectionSteps,
+} from '@/utils/groupPollAndHold';
 import {
   computeCombinedRatingSummary,
   computeStarDistribution,
@@ -97,6 +109,7 @@ import {
 interface PropertyDetailPageProps {
   chalet: Chalet;
   allChalets?: Chalet[];
+  comparedChalets?: Chalet[];
   favorites?: string[];
   initialCheckIn?: string;
   initialCheckOut?: string;
@@ -115,6 +128,7 @@ const EXACT_RENTER_SECURITY_WARNING =
 export function PropertyDetailPage({
   chalet,
   allChalets = [],
+  comparedChalets = [],
   favorites = [],
   initialCheckIn = '',
   initialCheckOut = '',
@@ -164,6 +178,8 @@ export function PropertyDetailPage({
   const [bookingSubmitError, setBookingSubmitError] = useState('');
   const [confirmedBooking, setConfirmedBooking] = useState<BookingRecord | null>(null);
   const [isAuthenticatedUser, setIsAuthenticatedUser] = useState(false);
+  const [isHold24hMode, setIsHold24hMode] = useState(false);
+  const [groupPollCopied, setGroupPollCopied] = useState(false);
 
   useEffect(() => {
     setActiveImageIndex(0);
@@ -179,6 +195,8 @@ export function PropertyDetailPage({
     setBookingSubmitError('');
     setServerQuote(null);
     setConfirmedBooking(null);
+    setIsHold24hMode(false);
+    setGroupPollCopied(false);
 
     if (chalet.isDemo) {
       setReviews(getLocalReviewsForChalet(chalet.id));
@@ -291,6 +309,17 @@ export function PropertyDetailPage({
     [effectiveChaletForQuote, nights, checkIn]
   );
 
+  const splitCost = useMemo(
+    () =>
+      calculateSplitCostPerPerson({
+        totalWithFees: quote.estimatedTotalWithFees,
+        subtotal: quote.subtotal,
+        nights: quote.nights,
+        groupSize: isMonthlyOnly ? 1 : guests,
+      }),
+    [guests, isMonthlyOnly, quote.estimatedTotalWithFees, quote.nights, quote.subtotal]
+  );
+
   const guestPolicyLabel = useMemo(() => getGuestPolicyLabel(resolveChaletGuestPolicy(chalet)), [chalet]);
 
   const ratingSummary = useMemo(() => {
@@ -334,6 +363,30 @@ export function PropertyDetailPage({
       .slice(0, 3)
       .map((entry) => entry.item);
   }, [allChalets, chalet]);
+
+  const groupPollMessage = useMemo(
+    () =>
+      buildWhatsAppGroupPollMessage({
+        primaryChalet: effectiveChaletForQuote,
+        candidateChalets: comparedChalets.length > 0 ? comparedChalets : similarChalets,
+        checkIn,
+        checkOut,
+        nights: quote.nights,
+        groupSize: isMonthlyOnly ? 1 : guests,
+        splitCost,
+      }),
+    [
+      checkIn,
+      checkOut,
+      comparedChalets,
+      effectiveChaletForQuote,
+      guests,
+      isMonthlyOnly,
+      quote.nights,
+      similarChalets,
+      splitCost,
+    ]
+  );
 
   const sameOwnerUnits = useMemo(
     () =>
@@ -438,6 +491,9 @@ export function PropertyDetailPage({
         : nights >= 7 && nights % 7 === 0
         ? 'weekly'
         : 'daily';
+      const effectiveNotes = isHold24hMode
+        ? [bookingNotes.trim(), '[حجز مبدئي محمي ٢٤ ساعة]'].filter(Boolean).join(' — ')
+        : bookingNotes;
       const res = await createBookingViaRpc({
         chaletId: chalet.id,
         checkIn,
@@ -446,7 +502,7 @@ export function PropertyDetailPage({
         guests: isMonthlyOnly ? 1 : guests,
         guestName,
         guestPhone,
-        notes: bookingNotes,
+        notes: effectiveNotes,
         policyAccepted: true,
         channel: 'form',
       });
@@ -454,7 +510,29 @@ export function PropertyDetailPage({
         setBookingSubmitError(res.error ?? 'تعذر إرسال طلب الحجز الآن.');
         return;
       }
-      registerPendingBookingExpiration(res.data);
+      registerPendingBookingExpiration(
+        res.data,
+        isHold24hMode ? PROTECTED_HOLD_WINDOW_MS : undefined
+      );
+      if (isHold24hMode) {
+        void submitAiLeadInquiryRpc({
+          chaletId: chalet.id,
+          visitorName: guestName,
+          visitorPhone: guestPhone,
+          checkIn,
+          checkOut,
+          nights,
+          guests,
+          estimatedTotal: quote.estimatedTotalWithFees,
+          summaryText: effectiveNotes,
+          source: 'hold_24h',
+        });
+        void dispatchWebhookAlert({
+          eventType: 'inquiry',
+          title: 'طلب حجز مبدئي محمي ٢٤ ساعة',
+          message: `${guestName} طلب حجز مبدئي لوحدة ${chalet.title} من ${checkIn} إلى ${checkOut}`,
+        });
+      }
       setConfirmedBooking(res.data);
       setBookingStep(3);
     } finally {
@@ -510,7 +588,30 @@ export function PropertyDetailPage({
     nights: number;
     guests: number;
     estimatedTotal: number;
+    visitorName?: string;
+    visitorPhone?: string;
+    summaryText?: string;
   }) => {
+    if (!chalet.isDemo) {
+      void submitAiLeadInquiryRpc({
+        chaletId: chalet.id,
+        visitorName: summaryOverride.visitorName,
+        visitorPhone: summaryOverride.visitorPhone,
+        checkIn: summaryOverride.checkIn,
+        checkOut: summaryOverride.checkOut,
+        nights: summaryOverride.nights,
+        guests: summaryOverride.guests,
+        estimatedTotal: summaryOverride.estimatedTotal,
+        summaryText: summaryOverride.summaryText,
+        source: summaryOverride.visitorName || summaryOverride.visitorPhone ? 'auto_responder' : 'whatsapp_summary',
+      });
+      void dispatchWebhookAlert({
+        eventType: 'inquiry',
+        title: `استفسار عميل جاد: ${chalet.title}`,
+        message: `${summaryOverride.visitorName || 'زائر مهتم'} (${summaryOverride.visitorPhone || 'واتساب مباشر'}) • ${summaryOverride.checkIn} ← ${summaryOverride.checkOut}`,
+      });
+    }
+
     const phone = await ensureContactPhone();
     if (!phone) return;
     const customQuote = calculateInformationalQuote(
@@ -524,7 +625,10 @@ export function PropertyDetailPage({
       guests: summaryOverride.guests,
       quote: customQuote,
     });
-    const url = buildWhatsAppPhoneUrl(phone, customMsg);
+    const fullMsg = summaryOverride.visitorName || summaryOverride.visitorPhone
+      ? `${customMsg}\nالاسم: ${summaryOverride.visitorName || 'غير محدد'} | الهاتف: ${summaryOverride.visitorPhone || 'غير محدد'}`
+      : customMsg;
+    const url = buildWhatsAppPhoneUrl(phone, fullMsg);
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
@@ -701,6 +805,16 @@ export function PropertyDetailPage({
                 </span>
               )}
 
+              {chalet.verifiedLivePhotos && (
+                <span
+                  data-testid="verified-live-photos-badge"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-sky-50 px-3 py-1 text-xs font-bold text-sky-900"
+                >
+                  <Camera className="h-3.5 w-3.5 text-sky-600" />
+                  صور حقيقية موثقة
+                </span>
+              )}
+
               <span className="inline-flex items-center gap-1.5 rounded-full border border-stone-200/70 bg-[#FAF9F6] px-3 py-1 text-xs font-semibold text-[#1E3A5F]">
                 <Users className="h-3.5 w-3.5 text-[#C5A880]" />
                 {guestPolicyLabel}
@@ -759,6 +873,25 @@ export function PropertyDetailPage({
             {chalet.amenities.length > 0 && (
               <div className="mt-6 border-t border-stone-100 pt-6">
                 <h2 className="text-base font-bold text-[#1E3A5F]">المرافق والمميزات</h2>
+                {INFRASTRUCTURE_AMENITIES.some((item) => chalet.amenities.includes(item.id)) && (
+                  <div className="mt-3 flex flex-wrap gap-2 rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-3">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-900">
+                      <Zap className="h-3.5 w-3.5 text-emerald-600" />
+                      اعتمادية البنية التحتية:
+                    </span>
+                    {INFRASTRUCTURE_AMENITIES.filter((item) =>
+                      chalet.amenities.includes(item.id)
+                    ).map((item) => (
+                      <span
+                        key={item.id}
+                        className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 shadow-2xs"
+                      >
+                        <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                        {item.label}
+                      </span>
+                    ))}
+                  </div>
+                )}
                 <div className="mt-3 flex flex-wrap gap-2">
                   {chalet.amenities.map((amenity) => (
                     <span
@@ -1513,6 +1646,99 @@ export function PropertyDetailPage({
                   )}
                 </div>
 
+                {!isMonthlyOnly && (
+                  <div
+                    data-testid="group-split-cost-box"
+                    className="mt-3 rounded-2xl border border-[#C5A880]/70 bg-[#FAF6F0] p-3.5 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="block text-[11px] font-bold text-[#1E3A5F]">
+                          نصيب الفرد في الليلة ({splitCost.groupSize.toLocaleString('ar-EG')} أفراد)
+                        </span>
+                        <span className="text-[11px] text-[#6B7280]">
+                          إجمالي الفرد لكامل الإقامة:{' '}
+                          <strong className="text-[#1F2937]">
+                            {formatEGP(splitCost.perPersonTotal)}
+                          </strong>
+                        </span>
+                      </div>
+                      <strong className="rounded-xl bg-white px-3 py-1.5 text-sm font-extrabold text-[#1E3A5F] shadow-2xs">
+                        {formatEGP(splitCost.perPersonPerNight)} / فرد
+                      </strong>
+                    </div>
+
+                    <div className="mt-2.5 flex flex-wrap gap-2">
+                      <a
+                        href={`https://wa.me/?text=${encodeURIComponent(groupPollMessage)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-3 py-1.5 text-[11px] font-bold text-emerald-800 transition hover:bg-emerald-50"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
+                        <span>أرسل تصويت الجروب على واتساب</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await copyChaletLink(groupPollMessage);
+                          setGroupPollCopied(true);
+                          window.setTimeout(() => setGroupPollCopied(false), 2200);
+                        }}
+                        className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
+                      >
+                        {groupPollCopied ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5 text-[#C5A880]" />
+                        )}
+                        <span>{groupPollCopied ? 'تم النسخ' : 'نسخ التصويت'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {chalet.ownerVerified && !isMonthlyOnly && (
+                  <div className="mt-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2">
+                        <Lock className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+                        <div>
+                          <span className="block font-bold text-emerald-950">
+                            حجز مبدئي محمي ٢٤ ساعة (بدون تحويل مقدم)
+                          </span>
+                          <span className="text-[11px] text-emerald-800">
+                            متاح لهذه الوحدة لأنها تابعة لمعلن موثّق.
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="hold-24h-button"
+                        onClick={() => setIsHold24hMode((prev) => !prev)}
+                        className={`shrink-0 rounded-xl px-3 py-1.5 text-[11px] font-bold transition ${
+                          isHold24hMode
+                            ? 'bg-emerald-700 text-white'
+                            : 'border border-emerald-300 bg-white text-emerald-900 hover:bg-emerald-100'
+                        }`}
+                      >
+                        {isHold24hMode ? 'مفعّل ✓' : 'تفعيل ٢٤ ساعة'}
+                      </button>
+                    </div>
+
+                    {isHold24hMode && (
+                      <ul className="mt-2.5 space-y-1 border-t border-emerald-200/80 pt-2 text-[11px] text-emerald-900">
+                        {get24hHoldProtectionSteps().map((step, idx) => (
+                          <li key={idx} className="flex items-start gap-1.5">
+                            <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-emerald-700" />
+                            <span>{step}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
                 <button
                   type="button"
                   disabled={hasBlockedConflict || loadingServerQuote}
@@ -1523,6 +1749,8 @@ export function PropertyDetailPage({
                   <span>
                     {loadingServerQuote
                       ? 'جاري مراجعة السعر والتوافر...'
+                      : isHold24hMode
+                      ? 'متابعة طلب الحجز المبدئي (٢٤ ساعة)'
                       : 'الخطوة التالية: مراجعة السعر والشروط'}
                   </span>
                 </button>

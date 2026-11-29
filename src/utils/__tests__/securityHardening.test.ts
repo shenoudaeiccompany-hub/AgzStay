@@ -7,8 +7,10 @@ import migration008Sql from '../../../supabase/migrations/008_verification_repor
 import migration009Sql from '../../../supabase/migrations/009_marketplace_enhancements.sql?raw';
 import migration010Sql from '../../../supabase/migrations/010_ux_support_audit_and_booking_hardening.sql?raw';
 import migration011Sql from '../../../supabase/migrations/011_broker_suite_and_views.sql?raw';
+import migration012Sql from '../../../supabase/migrations/012_marketplace_pro_suite.sql?raw';
 import pgTapSql from '../../../supabase/tests/006_secure_v2.test.sql?raw';
 import repoSource from '@/services/agzstayRepository.ts?raw';
+import geminiConciergeSource from '@/services/geminiConcierge.ts?raw';
 
 import adminDashboardSource from '@/components/AdminDashboard.tsx?raw';
 import heroSearchSource from '@/components/HeroSearch.tsx?raw';
@@ -18,6 +20,7 @@ import ownerPortalSource from '@/components/OwnerPortal.tsx?raw';
 import pricingPageSource from '@/components/PricingPage.tsx?raw';
 import propertyDetailSource from '@/components/PropertyDetailPage.tsx?raw';
 import supportModalSource from '@/components/SupportContactModal.tsx?raw';
+import aiAssistantSource from '../../../api/ai-assistant.ts?raw';
 import chaletMetaSource from '../../../api/chalet-meta.ts?raw';
 import mainActivitySource from '../../../app/src/main/java/com/masayef/app/MainActivity.kt?raw';
 
@@ -350,6 +353,48 @@ describe('006_secure_v2.sql security & concurrency invariants', () => {
     expect(ownerPortalSource).toContain('buildSocialMediaListingCopy');
     expect(ownerPortalSource).toContain('portfolioFilter');
     expect(ownerPortalSource).toContain('fetchOwnerViewAnalytics');
+  });
+
+  it('enforces migration 012 invariants, zero client Gemini key exposure, and Pro Marketplace wiring', () => {
+    const secDefHeaders =
+      migration012Sql.match(/create\s+or\s+replace\s+function\s+[\s\S]*?as\s+\$\$/gi) ?? [];
+    expect(secDefHeaders.length).toBeGreaterThanOrEqual(7);
+    for (const header of secDefHeaders) {
+      if (/security\s+definer/i.test(header)) {
+        expect(header).toMatch(/set\s+search_path\s*=\s*''/i);
+      }
+    }
+
+    const codeOnly = migration012Sql.replace(/--.*$/gm, '').toLowerCase();
+    expect(codeOnly).not.toContain('x-forwarded-for');
+    expect(codeOnly).not.toContain('request.headers');
+    expect(migration012Sql).toContain('pg_catalog.inet_client_addr()');
+    expect(migration012Sql).toContain('pg_catalog.pg_advisory_xact_lock');
+    expect(migration012Sql).toContain('public.submit_ai_lead_inquiry(');
+    expect(migration012Sql).toContain('public.sync_chalet_ical_blocked_dates(');
+    expect(migration012Sql).toContain('public.upsert_chalet_cobrokering(');
+
+    const policyBlocks = migration012Sql.match(/create\s+policy\s+[\s\S]*?;/gi) ?? [];
+    expect(policyBlocks.length).toBeGreaterThanOrEqual(10);
+    for (const policy of policyBlocks) {
+      if (policy.toLowerCase().includes('auth.uid()')) {
+        expect(policy.toLowerCase()).toContain('(select auth.uid())');
+      }
+    }
+
+    // Zero client-exposed Gemini API keys
+    expect(geminiConciergeSource).not.toContain('VITE_GEMINI_API_KEY');
+    expect(geminiConciergeSource).toContain('/api/ai-assistant');
+    expect(aiAssistantSource).toContain('process.env.GEMINI_API_KEY');
+
+    // UI wiring assertions for Pro Marketplace Suite
+    expect(heroSearchSource).toContain('instant-availability-toggle');
+    expect(propertyDetailSource).toContain('verified-live-photos-badge');
+    expect(propertyDetailSource).toContain('hold-24h-button');
+    expect(propertyDetailSource).toContain('group-split-cost-box');
+    expect(adminDashboardSource).toContain('admin-instant-alerts-banner');
+    expect(ownerPortalSource).toContain('ical-sync-box');
+    expect(ownerPortalSource).toContain('smart-pricing-insight');
   });
 });
 

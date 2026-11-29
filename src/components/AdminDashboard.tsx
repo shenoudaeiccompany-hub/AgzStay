@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BadgeCheck,
+  BellRing,
   Building2,
   Check,
   CheckCircle2,
@@ -53,6 +54,7 @@ import {
   adminUpdateSupportTicketRpc,
   checkIsAdmin,
   deleteChaletRecord,
+  dispatchWebhookAlert,
   fetchAdminAccessDiagnostic,
   fetchAdminAuditLogsPage,
   fetchAdminChaletContactsMap,
@@ -61,12 +63,14 @@ import {
   fetchAllListingReportsAdmin,
   fetchAllOwnerVerificationsAdmin,
   fetchAllSubscriptionsAdmin,
+  fetchMyWebhookConfig,
   insertChaletWithContact,
   isValidEgyptianMobile,
   linkLegacyOwner,
   onAuthStateChange,
   resolveReceiptPreviewUrl,
   resolveVerificationDocumentUrl,
+  saveMyWebhookConfig,
   signInWithEmailPassword,
   signOutAuth,
   updateChaletWithContact,
@@ -188,6 +192,13 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
   const [editManualArea, setEditManualArea] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
 
+  // Admin Webhook Instant Alerts config
+  const [adminWebhookUrl, setAdminWebhookUrl] = useState('');
+  const [adminWebhookEnabled, setAdminWebhookEnabled] = useState(false);
+  const [savingAdminWebhook, setSavingAdminWebhook] = useState(false);
+  const [testingAdminWebhook, setTestingAdminWebhook] = useState(false);
+  const [showWebhookPanel, setShowWebhookPanel] = useState(false);
+
   // Receipt Preview Modal (Signed URL 3600s)
   const [receiptPreviewUrl, setReceiptPreviewUrl] = useState<string | null>(null);
   const [receiptPreviewTitle, setReceiptPreviewTitle] = useState('');
@@ -197,16 +208,25 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
     setV008MissingWarning(false);
     setV010MissingWarning(false);
     try {
-      const [unitsRes, subsRes, contactsMap, verRes, reportsRes, ticketsRes, auditRes] =
-        await Promise.all([
-          fetchAllChaletsFromDb(true),
-          fetchAllSubscriptionsAdmin(),
-          fetchAdminChaletContactsMap(),
-          fetchAllOwnerVerificationsAdmin(),
-          fetchAllListingReportsAdmin(),
-          fetchAdminSupportTicketsPage(0, 20),
-          fetchAdminAuditLogsPage(0, 25),
-        ]);
+      const [
+        unitsRes,
+        subsRes,
+        contactsMap,
+        verRes,
+        reportsRes,
+        ticketsRes,
+        auditRes,
+        webhookRes,
+      ] = await Promise.all([
+        fetchAllChaletsFromDb(true),
+        fetchAllSubscriptionsAdmin(),
+        fetchAdminChaletContactsMap(),
+        fetchAllOwnerVerificationsAdmin(),
+        fetchAllListingReportsAdmin(),
+        fetchAdminSupportTicketsPage(0, 20),
+        fetchAdminAuditLogsPage(0, 25),
+        fetchMyWebhookConfig(),
+      ]);
       if (unitsRes.error) {
         setFeedback({ type: 'error', text: unitsRes.error });
       } else {
@@ -242,10 +262,56 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
       if (ticketsRes.error || auditRes.error) {
         setV010MissingWarning(true);
       }
+      if (webhookRes.data) {
+        setAdminWebhookUrl(webhookRes.data.webhookUrl);
+        setAdminWebhookEnabled(webhookRes.data.isEnabled);
+      }
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const handleSaveAdminWebhook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingAdminWebhook(true);
+    try {
+      const res = await saveMyWebhookConfig({
+        webhookUrl: adminWebhookUrl,
+        isEnabled: adminWebhookEnabled,
+        events: ['subscription', 'inquiry', 'verification', 'report'],
+      });
+      if (res.error) {
+        setFeedback({ type: 'error', text: res.error });
+        return;
+      }
+      if (res.data) {
+        setAdminWebhookUrl(res.data.webhookUrl);
+        setAdminWebhookEnabled(res.data.isEnabled);
+      }
+      setFeedback({ type: 'success', text: 'تم حفظ إعدادات Webhook للتنبيهات الفورية بنجاح.' });
+    } finally {
+      setSavingAdminWebhook(false);
+    }
+  };
+
+  const handleTestAdminWebhook = async () => {
+    setTestingAdminWebhook(true);
+    try {
+      const res = await dispatchWebhookAlert({
+        eventType: 'subscription',
+        title: 'اختبار تنبيه الإدارة الفوري — AgzStay',
+        message: `إشعار تجريبي: لديك ${pendingSubsCount} اشتراكات معلقة و${pendingVerificationsCount} طلبات توثيق قيد المراجعة.`,
+        webhookUrl: adminWebhookUrl || undefined,
+      });
+      if (!res.sent) {
+        setFeedback({ type: 'error', text: res.error ?? 'تعذر إرسال التنبيه التجريبي.' });
+        return;
+      }
+      setFeedback({ type: 'success', text: 'تم إرسال التنبيه التجريبي عبر Webhook بنجاح.' });
+    } finally {
+      setTestingAdminWebhook(false);
+    }
+  };
 
   const verifyAdminSession = useCallback(
     async (options?: { silent?: boolean }) => {
@@ -1038,6 +1104,125 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
           <button type="button" onClick={() => setFeedback(null)} className="p-1">
             <X className="h-4 w-4" />
           </button>
+        </div>
+      )}
+
+      {/* Instant Operational Alerts & Webhook Trigger Bar */}
+      {(pendingSubsCount > 0 ||
+        pendingVerificationsCount > 0 ||
+        openReportsCount > 0 ||
+        openTicketsCount > 0) && (
+        <div
+          data-testid="admin-instant-alerts-banner"
+          className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#C5A880] bg-[#FAF6F0] px-4 py-3.5 text-xs shadow-xs"
+          role="status"
+        >
+          <div className="flex items-start gap-2.5">
+            <BellRing className="mt-0.5 h-4 w-4 shrink-0 text-[#1E3A5F]" />
+            <div>
+              <span className="font-bold text-[#1E3A5F]">
+                تنبيهات فورية تحتاج لمراجعة الإدارة:
+              </span>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {pendingSubsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('subscriptions')}
+                    className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-[#1E3A5F] shadow-2xs hover:bg-stone-50"
+                  >
+                    {pendingSubsCount.toLocaleString('ar-EG')} إيصال اشتراك جديد ←
+                  </button>
+                )}
+                {pendingVerificationsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('verifications')}
+                    className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-800 shadow-2xs hover:bg-stone-50"
+                  >
+                    {pendingVerificationsCount.toLocaleString('ar-EG')} طلب توثيق معلق ←
+                  </button>
+                )}
+                {openReportsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('reports')}
+                    className="rounded-lg bg-red-50 px-2.5 py-1 text-[11px] font-bold text-red-700 shadow-2xs hover:bg-red-100"
+                  >
+                    {openReportsCount.toLocaleString('ar-EG')} بلاغ مفتوح ←
+                  </button>
+                )}
+                {openTicketsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('tickets')}
+                    className="rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900 shadow-2xs hover:bg-amber-100"
+                  >
+                    {openTicketsCount.toLocaleString('ar-EG')} تذكرة دعم ←
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowWebhookPanel((prev) => !prev)}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
+          >
+            <Send className="h-3.5 w-3.5 text-[#C5A880]" />
+            <span>{showWebhookPanel ? 'إخفاء إعداد Webhook' : 'تنبيهات Webhook الفورية'}</span>
+          </button>
+        </div>
+      )}
+
+      {(showWebhookPanel ||
+        (pendingSubsCount === 0 &&
+          pendingVerificationsCount === 0 &&
+          openReportsCount === 0 &&
+          openTicketsCount === 0)) && (
+        <div className="mt-4 rounded-2xl border border-stone-200/70 bg-white p-4 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <BellRing className="h-4 w-4 text-[#C5A880]" />
+              <span className="text-xs font-bold text-[#1E3A5F]">
+                ربط تنبيهات الإدارة الفورية (Webhook: سلاك / ديسكورد / تليجرام عبر الخادم)
+              </span>
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#1F2937]">
+              <input
+                type="checkbox"
+                checked={adminWebhookEnabled}
+                onChange={(e) => setAdminWebhookEnabled(e.target.checked)}
+                className="h-4 w-4 accent-[#1E3A5F]"
+              />
+              <span>تفعيل</span>
+            </label>
+          </div>
+          <form onSubmit={handleSaveAdminWebhook} className="mt-3 flex flex-col gap-2 sm:flex-row">
+            <input
+              type="url"
+              dir="ltr"
+              value={adminWebhookUrl}
+              onChange={(e) => setAdminWebhookUrl(e.target.value)}
+              placeholder="https://hooks.slack.com/services/..."
+              className="h-10 flex-1 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-left text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={savingAdminWebhook}
+              className="h-10 shrink-0 rounded-xl bg-[#1E3A5F] px-4 text-xs font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+            >
+              {savingAdminWebhook ? 'جاري الحفظ...' : 'حفظ رابط التنبيه'}
+            </button>
+            <button
+              type="button"
+              disabled={testingAdminWebhook}
+              onClick={() => void handleTestAdminWebhook()}
+              className="h-10 shrink-0 rounded-xl border border-[#C5A880] bg-[#FAF6F0] px-4 text-xs font-bold text-[#1E3A5F] hover:bg-[#C5A880]/15 disabled:opacity-60"
+            >
+              {testingAdminWebhook ? 'جاري الإرسال...' : 'إرسال تنبيه تجريبي'}
+            </button>
+          </form>
         </div>
       )}
 

@@ -39,6 +39,9 @@ interface PropertyAutoResponderProps {
     nights: number;
     guests: number;
     estimatedTotal: number;
+    visitorName?: string;
+    visitorPhone?: string;
+    summaryText?: string;
   }) => void;
   sendingWhatsApp?: boolean;
 }
@@ -61,6 +64,8 @@ export function PropertyAutoResponder({
   );
 
   const [isExpanded, setIsExpanded] = useState(true);
+  const [visitorName, setVisitorName] = useState('');
+  const [visitorPhone, setVisitorPhone] = useState('');
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -374,6 +379,45 @@ export function PropertyAutoResponder({
             </button>
           </form>
 
+          {/* Optional Visitor Contact Strip for Lead Tracking */}
+          <div className="grid grid-cols-1 gap-2 rounded-2xl border border-stone-200/70 bg-[#FAF9F6] p-3 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="responder-visitor-name"
+                className="mb-1 block text-[11px] font-bold text-[#1E3A5F]"
+              >
+                اسمك (لتثبيت الاستفسار لدى المعلن)
+              </label>
+              <input
+                id="responder-visitor-name"
+                type="text"
+                maxLength={60}
+                value={visitorName}
+                onChange={(e) => setVisitorName(e.target.value)}
+                placeholder="مثال: أ. كريم محمد"
+                className="h-9 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="responder-visitor-phone"
+                className="mb-1 block text-[11px] font-bold text-[#1E3A5F]"
+              >
+                رقم الموبايل / واتساب (اختياري)
+              </label>
+              <input
+                id="responder-visitor-phone"
+                type="tel"
+                dir="ltr"
+                maxLength={20}
+                value={visitorPhone}
+                onChange={(e) => setVisitorPhone(e.target.value)}
+                placeholder="01012345678"
+                className="h-9 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-right text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+              />
+            </div>
+          </div>
+
           {/* Summary Preview + Direct Broker WhatsApp CTA */}
           <div className="flex flex-col justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5 sm:flex-row sm:items-center">
             <div className="space-y-0.5 text-xs">
@@ -392,15 +436,28 @@ export function PropertyAutoResponder({
             <button
               type="button"
               disabled={sendingWhatsApp}
-              onClick={() =>
+              onClick={() => {
+                const resolvedCheckOut =
+                  checkOut || addDaysIso(checkIn || todayIso, currentNights);
+                const lastUserQuestion =
+                  [...history].reverse().find((t) => t.role === 'user')?.text ?? '';
+                const summaryText = `استفسار جاد على "${chalet.title}": وصول ${
+                  checkIn ? formatArabicDate(checkIn) : 'مرن'
+                } لمدة ${currentNights} ليالٍ لـ ${guests} أفراد — التقدير ${formatEGP(
+                  quote.estimatedTotalWithFees
+                )}${lastUserQuestion ? ` | ملاحظة: ${lastUserQuestion.slice(0, 140)}` : ''}`;
+
                 onSendSummaryViaWhatsApp({
                   checkIn,
-                  checkOut: checkOut || addDaysIso(checkIn || todayIso, currentNights),
+                  checkOut: resolvedCheckOut,
                   nights: currentNights,
                   guests,
                   estimatedTotal: quote.estimatedTotalWithFees,
-                })
-              }
+                  visitorName: visitorName.trim() || undefined,
+                  visitorPhone: visitorPhone.trim() || undefined,
+                  summaryText,
+                });
+              }}
               className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-60"
             >
               <MessageCircle className="h-4 w-4" />

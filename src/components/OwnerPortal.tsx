@@ -3,27 +3,35 @@ import {
   AlertTriangle,
   BadgeCheck,
   BarChart3,
+  BellRing,
   Building2,
   Calendar,
   Check,
   CheckCircle2,
   Copy,
   Crown,
+  Download,
   Edit3,
   Eye,
   EyeOff,
   FileCheck2,
+  Handshake,
   ImagePlus,
+  Link2,
   Lock,
   LogOut,
   Mail,
   MapPin,
+  MessageCircle,
+  MessageSquareDot,
   Phone,
   Plus,
   RefreshCw,
+  Send,
   ShieldCheck,
   Sparkles,
   Trash2,
+  TrendingUp,
   Upload,
   User,
   X,
@@ -48,37 +56,53 @@ import { normalizeEgyptianPhone } from '@/data/subscriptions';
 import { isSupabaseConfigured } from '@/lib/supabase';
 import {
   deleteChaletRecord,
+  dispatchWebhookAlert,
   ensureOwnerRole,
+  fetchBrokerCatalogProfile,
+  fetchCoBrokeringMarketplace,
+  fetchMyChaletIcalSettings,
+  fetchMyCoBrokeringSettings,
   fetchMyOwnerVerification,
   fetchMyProfile,
   fetchMySubscriptionSummary,
+  fetchMyWebhookConfig,
+  fetchOwnerAiLeadInquiries,
   fetchOwnerChalets,
   fetchOwnerContactRevealStats,
   fetchOwnerViewAnalytics,
-  fetchBrokerCatalogProfile,
   getCurrentAuthUser,
   insertChaletWithContact,
   isValidEgyptianMobile,
   onAuthStateChange,
+  saveMyWebhookConfig,
   sendPasswordResetEmail,
   signInWithEmailPassword,
   signOutAuth,
   signUpOwnerAccount,
   submitOwnerVerificationRpc,
+  syncChaletIcalBlockedDatesRpc,
+  updateAiLeadInquiryStatus,
   updateChaletWithContact,
   updateMyPassword,
   updateMyProfile,
   uploadPropertyImagesWithStats,
   uploadVerificationDocumentFile,
+  upsertChaletCoBrokeringRpc,
+  upsertChaletIcalSettingsRpc,
   upsertChaletPricingRule,
   upsertMyBrokerProfileRpc,
 } from '@/services/agzstayRepository';
 import type {
   AdvertiserRoleLabel,
   AdvertiserTypeCode,
+  AiLeadInquiryRecord,
+  AiLeadInquiryStatus,
   AmenityId,
   AuthUserSummary,
   Chalet,
+  ChaletIcalSettings,
+  CoBrokeringMarketplaceItem,
+  CoBrokeringSetting,
   DepositType,
   MySubscriptionSummary,
   OwnerRevealStats,
@@ -92,6 +116,7 @@ import type {
 import {
   addDaysIso,
   buildOwnerMarketingCopy,
+  buildWhatsAppPhoneUrl,
   formatArabicDate,
   formatIsoDate,
 } from '@/utils/bookingPricing';
@@ -105,10 +130,18 @@ import {
   formatExtraFeeRuleLines,
 } from '@/utils/chaletFilters';
 import { buildResponsiveImageAttributes } from '@/utils/imageOptimization';
+import {
+  fetchAndParseRemoteIcalUrl,
+  generateChaletIcsString,
+  getChaletIcalExportUrl,
+  parseIcsBlockedDates,
+} from '@/utils/icalSync';
+import { computeSmartPricingInsight } from '@/utils/pricingInsights';
 
 interface OwnerPortalProps {
   onNavigate: (section: RouteSection) => void;
   onDataChanged?: () => void;
+  marketUnits?: Chalet[];
   isPasswordRecovery?: boolean;
   onPasswordRecoveryComplete?: () => void;
 }
@@ -225,6 +258,7 @@ function unitToFormState(unit: Chalet, fallbackPhone = ''): UnitFormState {
 export function OwnerPortal({
   onNavigate,
   onDataChanged,
+  marketUnits = [],
   isPasswordRecovery = false,
   onPasswordRecoveryComplete,
 }: OwnerPortalProps) {
@@ -294,68 +328,154 @@ export function OwnerPortal({
   const [savingCalendar, setSavingCalendar] = useState(false);
   const [copiedMarketingUnitId, setCopiedMarketingUnitId] = useState<string | null>(null);
 
-  const loadOwnerData = useCallback(async (user: AuthUserSummary | null) => {
-    if (!user) return;
-    setLoading(true);
-    setLoadError('');
-    try {
-      let profRes = await fetchMyProfile();
-      if (profRes.data && profRes.data.role === 'guest') {
-        const upgraded = await ensureOwnerRole(profRes.data.advertiserType);
-        if (upgraded.data) profRes = upgraded;
-      }
+  // Migration 012: AI Lead Inquiries CRM, Webhook alerts, iCal Sync & Co-Brokering
+  const [aiLeadInquiries, setAiLeadInquiries] = useState<AiLeadInquiryRecord[]>([]);
+  const [updatingInquiryId, setUpdatingInquiryId] = useState<string | null>(null);
+  const [icalSettingsByUnit, setIcalSettingsByUnit] = useState<
+    Record<string, ChaletIcalSettings>
+  >({});
+  const [icalUrlInputs, setIcalUrlInputs] = useState<Record<string, string>>({});
+  const [syncingIcalUnitId, setSyncingIcalUnitId] = useState<string | null>(null);
+  const [copiedIcalExportUnitId, setCopiedIcalExportUnitId] = useState<string | null>(null);
 
-      if (profRes.data) {
-        setProfile(profRes.data);
-        setEditProfileName(profRes.data.name);
-        setEditProfilePhone(profRes.data.phone);
-        setEditProfileAdvType(profRes.data.advertiserType);
-        setVerPhone((prev) => prev || profRes.data?.phone || '');
-      }
+  const [coBrokeringByUnit, setCoBrokeringByUnit] = useState<Record<string, CoBrokeringSetting>>(
+    {}
+  );
+  const [coBrokeringMarketplace, setCoBrokeringMarketplace] = useState<
+    CoBrokeringMarketplaceItem[]
+  >([]);
+  const [coBrokeringUnitOpenId, setCoBrokeringUnitOpenId] = useState<string | null>(null);
+  const [coBrokeringCommissionInputs, setCoBrokeringCommissionInputs] = useState<
+    Record<string, string>
+  >({});
+  const [coBrokeringNoteInputs, setCoBrokeringNoteInputs] = useState<Record<string, string>>({});
+  const [savingCoBrokeringUnitId, setSavingCoBrokeringUnitId] = useState<string | null>(null);
 
-      const [unitsRes, subRes, verRes, statsRes, viewsRes, brokerProf] = await Promise.all([
-        fetchOwnerChalets(),
-        fetchMySubscriptionSummary(),
-        fetchMyOwnerVerification(),
-        fetchOwnerContactRevealStats(),
-        fetchOwnerViewAnalytics(),
-        fetchBrokerCatalogProfile({ ownerId: user.id }),
-      ]);
+  const [ownerWebhookUrl, setOwnerWebhookUrl] = useState('');
+  const [ownerWebhookEnabled, setOwnerWebhookEnabled] = useState(false);
+  const [savingOwnerWebhook, setSavingOwnerWebhook] = useState(false);
+  const [testingOwnerWebhook, setTestingOwnerWebhook] = useState(false);
+  const [showOwnerWebhookPanel, setShowOwnerWebhookPanel] = useState(false);
 
-      if (unitsRes.error) {
-        setLoadError(unitsRes.error);
-      } else {
-        setUnits(unitsRes.data ?? []);
-      }
-
-      if (!subRes.error && subRes.data) {
-        setSubSummary(subRes.data);
-      }
-
-      if (!verRes.error) {
-        setMyVerification(verRes.data);
-        if (verRes.data) {
-          setVerDocType(verRes.data.documentType);
-          setVerDocNumber(verRes.data.documentNumber);
-          if (verRes.data.phone) setVerPhone(verRes.data.phone);
+  const loadOwnerData = useCallback(
+    async (user: AuthUserSummary | null) => {
+      if (!user) return;
+      setLoading(true);
+      setLoadError('');
+      try {
+        let profRes = await fetchMyProfile();
+        if (profRes.data && profRes.data.role === 'guest') {
+          const upgraded = await ensureOwnerRole(profRes.data.advertiserType);
+          if (upgraded.data) profRes = upgraded;
         }
-      }
 
-      if (!statsRes.error && statsRes.data) {
-        setRevealStats(statsRes.data);
-      }
+        if (profRes.data) {
+          setProfile(profRes.data);
+          setEditProfileName(profRes.data.name);
+          setEditProfilePhone(profRes.data.phone);
+          setEditProfileAdvType(profRes.data.advertiserType);
+          setVerPhone((prev) => prev || profRes.data?.phone || '');
+        }
 
-      if (!viewsRes.error && viewsRes.data) {
-        setViewAnalytics(viewsRes.data);
-      }
+        const [
+          unitsRes,
+          subRes,
+          verRes,
+          statsRes,
+          viewsRes,
+          brokerProf,
+          inquiriesRes,
+          icalRes,
+          coBrokerRes,
+          webhookRes,
+        ] = await Promise.all([
+          fetchOwnerChalets(),
+          fetchMySubscriptionSummary(),
+          fetchMyOwnerVerification(),
+          fetchOwnerContactRevealStats(),
+          fetchOwnerViewAnalytics(),
+          fetchBrokerCatalogProfile({ ownerId: user.id }),
+          fetchOwnerAiLeadInquiries(),
+          fetchMyChaletIcalSettings(),
+          fetchMyCoBrokeringSettings(),
+          fetchMyWebhookConfig(),
+        ]);
 
-      if (brokerProf?.bio !== undefined) {
-        setBrokerBio(brokerProf.bio);
+        const loadedUnits = unitsRes.data ?? [];
+        if (unitsRes.error) {
+          setLoadError(unitsRes.error);
+        } else {
+          setUnits(loadedUnits);
+        }
+
+        if (!subRes.error && subRes.data) {
+          setSubSummary(subRes.data);
+        }
+
+        if (!verRes.error) {
+          setMyVerification(verRes.data);
+          if (verRes.data) {
+            setVerDocType(verRes.data.documentType);
+            setVerDocNumber(verRes.data.documentNumber);
+            if (verRes.data.phone) setVerPhone(verRes.data.phone);
+          }
+        }
+
+        if (!statsRes.error && statsRes.data) {
+          setRevealStats(statsRes.data);
+        }
+
+        if (!viewsRes.error && viewsRes.data) {
+          setViewAnalytics(viewsRes.data);
+        }
+
+        if (brokerProf?.bio !== undefined) {
+          setBrokerBio(brokerProf.bio);
+        }
+
+        if (inquiriesRes.data) {
+          setAiLeadInquiries(inquiriesRes.data);
+        }
+
+        if (icalRes.data) {
+          setIcalSettingsByUnit(icalRes.data);
+          const nextUrls: Record<string, string> = {};
+          for (const u of loadedUnits) {
+            nextUrls[u.id] = icalRes.data[u.id]?.importUrl || u.icalImportUrl || '';
+          }
+          setIcalUrlInputs(nextUrls);
+        }
+
+        if (coBrokerRes.data) {
+          setCoBrokeringByUnit(coBrokerRes.data);
+          const nextComms: Record<string, string> = {};
+          const nextNotes: Record<string, string> = {};
+          for (const u of loadedUnits) {
+            nextComms[u.id] = String(
+              coBrokerRes.data[u.id]?.commissionPercent ?? u.cobrokerCommission ?? 5
+            );
+            nextNotes[u.id] = coBrokerRes.data[u.id]?.brokerNote ?? '';
+          }
+          setCoBrokeringCommissionInputs(nextComms);
+          setCoBrokeringNoteInputs(nextNotes);
+        }
+
+        if (webhookRes.data) {
+          setOwnerWebhookUrl(webhookRes.data.webhookUrl);
+          setOwnerWebhookEnabled(webhookRes.data.isEnabled);
+        }
+
+        const pool = marketUnits.length > 0 ? marketUnits : loadedUnits;
+        const marketRes = await fetchCoBrokeringMarketplace(pool);
+        if (marketRes.data) {
+          setCoBrokeringMarketplace(marketRes.data);
+        }
+      } finally {
+        setLoading(false);
       }
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    [marketUnits]
+  );
 
   useEffect(() => {
     let active = true;
@@ -1046,6 +1166,209 @@ export function OwnerPortal({
       onDataChanged?.();
     } finally {
       setSavingCalendar(false);
+    }
+  };
+
+  const handleUpdateInquiryStatus = async (inquiryId: string, status: AiLeadInquiryStatus) => {
+    setUpdatingInquiryId(inquiryId);
+    try {
+      const res = await updateAiLeadInquiryStatus(inquiryId, status);
+      if (res.error) {
+        setFeedback({ type: 'error', text: res.error });
+        return;
+      }
+      setAiLeadInquiries((prev) =>
+        prev.map((item) => (item.id === inquiryId ? { ...item, status } : item))
+      );
+    } finally {
+      setUpdatingInquiryId(null);
+    }
+  };
+
+  const handleSaveOwnerWebhook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingOwnerWebhook(true);
+    try {
+      const res = await saveMyWebhookConfig({
+        webhookUrl: ownerWebhookUrl,
+        isEnabled: ownerWebhookEnabled,
+        events: ['inquiry', 'booking'],
+      });
+      if (res.error) {
+        setFeedback({ type: 'error', text: res.error });
+        return;
+      }
+      if (res.data) {
+        setOwnerWebhookUrl(res.data.webhookUrl);
+        setOwnerWebhookEnabled(res.data.isEnabled);
+      }
+      setFeedback({ type: 'success', text: 'تم حفظ إعدادات Webhook للتنبيهات الفورية بنجاح.' });
+    } finally {
+      setSavingOwnerWebhook(false);
+    }
+  };
+
+  const handleTestOwnerWebhook = async () => {
+    setTestingOwnerWebhook(true);
+    try {
+      const res = await dispatchWebhookAlert({
+        eventType: 'inquiry',
+        title: 'اختبار تنبيه البروكر الفوري — AgzStay',
+        message: 'إشعار تجريبي: سيصلك تنبيه فوري فور تسجيل أي عميل جاد من المساعد الآلي.',
+        webhookUrl: ownerWebhookUrl || undefined,
+      });
+      if (!res.sent) {
+        setFeedback({ type: 'error', text: res.error ?? 'تعذر إرسال التنبيه التجريبي.' });
+        return;
+      }
+      setFeedback({ type: 'success', text: 'تم إرسال التنبيه التجريبي عبر Webhook بنجاح.' });
+    } finally {
+      setTestingOwnerWebhook(false);
+    }
+  };
+
+  const handleSaveAndSyncIcalUrl = async (unit: Chalet) => {
+    if (!authUser) return;
+    const rawUrl = (icalUrlInputs[unit.id] ?? '').trim();
+    setSyncingIcalUnitId(unit.id);
+    setFeedback(null);
+    try {
+      const saveRes = await upsertChaletIcalSettingsRpc({
+        chaletId: unit.id,
+        importUrl: rawUrl,
+        autoSyncEnabled: Boolean(rawUrl),
+      });
+      if (saveRes.error) {
+        setFeedback({ type: 'error', text: saveRes.error });
+        return;
+      }
+      if (saveRes.data) {
+        setIcalSettingsByUnit((prev) => ({ ...prev, [unit.id]: saveRes.data! }));
+      }
+      if (!rawUrl) {
+        setFeedback({ type: 'success', text: 'تم مسح رابط مزامنة iCal للوحدة.' });
+        return;
+      }
+
+      const fetchRes = await fetchAndParseRemoteIcalUrl(rawUrl);
+      if (fetchRes.error || !fetchRes.dates) {
+        setFeedback({
+          type: 'error',
+          text:
+            fetchRes.error ??
+            'تم حفظ رابط التقويم، لكن تعذر جلبه عن بُعد — يمكنك رفع ملف .ics مباشرة.',
+        });
+        return;
+      }
+
+      const syncRes = await syncChaletIcalBlockedDatesRpc({
+        chaletId: unit.id,
+        dates: fetchRes.dates,
+        importUrl: rawUrl,
+      });
+      if (syncRes.error) {
+        setFeedback({ type: 'error', text: syncRes.error });
+        return;
+      }
+      setFeedback({
+        type: 'success',
+        text: `تمت مزامنة ${(syncRes.data?.importedCount ?? fetchRes.dates.length).toLocaleString('ar-EG')} يوم محجوز من رابط التقويم بنجاح.`,
+      });
+      await loadOwnerData(authUser);
+      onDataChanged?.();
+    } finally {
+      setSyncingIcalUnitId(null);
+    }
+  };
+
+  const handleUploadIcsFile = async (unit: Chalet, file: File | null) => {
+    if (!authUser || !file) return;
+    setSyncingIcalUnitId(unit.id);
+    setFeedback(null);
+    try {
+      const content = await file.text();
+      const parsedDates = parseIcsBlockedDates(content);
+      if (parsedDates.length === 0) {
+        setFeedback({
+          type: 'error',
+          text: 'لم يتم العثور على تواريخ حجز قادمة صالحة داخل ملف .ics المرفق.',
+        });
+        return;
+      }
+      const res = await syncChaletIcalBlockedDatesRpc({
+        chaletId: unit.id,
+        dates: parsedDates,
+        importUrl: icalUrlInputs[unit.id]?.trim() || undefined,
+      });
+      if (res.error) {
+        setFeedback({ type: 'error', text: res.error });
+        return;
+      }
+      setFeedback({
+        type: 'success',
+        text: `تم استيراد ${parsedDates.length.toLocaleString('ar-EG')} يوم من ملف .ics وتحديث تقويم الوحدة.`,
+      });
+      await loadOwnerData(authUser);
+      onDataChanged?.();
+    } finally {
+      setSyncingIcalUnitId(null);
+    }
+  };
+
+  const handleDownloadUnitIcs = (unit: Chalet) => {
+    const ics = generateChaletIcsString(unit);
+    const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `agzstay-${unit.id}.ics`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCopyIcalExportUrl = async (unit: Chalet) => {
+    const url = getChaletIcalExportUrl(unit.id);
+    try {
+      await navigator.clipboard?.writeText(url);
+    } catch {
+      // ignore
+    }
+    setCopiedIcalExportUnitId(unit.id);
+    window.setTimeout(() => {
+      setCopiedIcalExportUnitId((prev) => (prev === unit.id ? null : prev));
+    }, 2400);
+  };
+
+  const handleSaveCoBrokering = async (unit: Chalet, nextEnabled: boolean) => {
+    if (!authUser) return;
+    setSavingCoBrokeringUnitId(unit.id);
+    setFeedback(null);
+    try {
+      const rawComm = Number(coBrokeringCommissionInputs[unit.id] ?? 5);
+      const commissionPercent = Number.isFinite(rawComm) ? Math.max(0, Math.min(50, rawComm)) : 5;
+      const brokerNote = (coBrokeringNoteInputs[unit.id] ?? '').trim();
+      const res = await upsertChaletCoBrokeringRpc({
+        chaletId: unit.id,
+        isEnabled: nextEnabled,
+        commissionPercent,
+        brokerNote,
+      });
+      if (res.error || !res.data) {
+        setFeedback({ type: 'error', text: res.error ?? 'تعذر حفظ إعدادات الترشيح المتبادل.' });
+        return;
+      }
+      setCoBrokeringByUnit((prev) => ({ ...prev, [unit.id]: res.data! }));
+      setFeedback({
+        type: 'success',
+        text: nextEnabled
+          ? `تم تفعيل الترشيح المتبادل لوحدة "${unit.title}" بعمولة ${commissionPercent}٪.`
+          : `تم إيقاف عرض وحدة "${unit.title}" في شبكة الترشيح المتبادل.`,
+      });
+      onDataChanged?.();
+    } finally {
+      setSavingCoBrokeringUnitId(null);
     }
   };
 
@@ -2568,6 +2891,186 @@ export function OwnerPortal({
         </section>
       )}
 
+      {/* Instant AI Lead Alerts & Broker CRM + Webhook Settings */}
+      <section
+        aria-label="تنبيهات العملاء الجادين وإعدادات الإشعارات الفورية"
+        className="mt-6 rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs sm:p-6"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#1E3A5F]">
+              <MessageSquareDot className="h-4.5 w-4.5 text-[#C5A880]" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-bold text-[#1E3A5F]">
+                  تنبيهات واستفسارات العملاء الجادين (AI Lead Inquiries)
+                </h2>
+                {aiLeadInquiries.filter((i) => i.status === 'new').length > 0 && (
+                  <span className="rounded-full bg-[#C5A880] px-2.5 py-0.5 text-[11px] font-bold text-[#1F2937]">
+                    {aiLeadInquiries
+                      .filter((i) => i.status === 'new')
+                      .length.toLocaleString('ar-EG')}{' '}
+                    جديد
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-[#6B7280]">
+                يُحفظ هنا كل عميل أرسل ملخصه عبر المساعد الآلي أو طلب حجزاً مبدئياً ٢٤ ساعة.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowOwnerWebhookPanel((prev) => !prev)}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 py-1.5 text-xs font-bold text-[#1E3A5F] hover:bg-stone-100"
+          >
+            <BellRing className="h-3.5 w-3.5 text-[#C5A880]" />
+            <span>{showOwnerWebhookPanel ? 'إخفاء رابط Webhook' : 'تنبيهات Webhook الفورية'}</span>
+          </button>
+        </div>
+
+        {showOwnerWebhookPanel && (
+          <div className="mt-4 rounded-xl border border-[#C5A880]/60 bg-[#FAF6F0] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#1E3A5F]">
+                رابط Webhook للتنبيهات الفورية (Slack / Discord / Zapier)
+              </span>
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#1F2937]">
+                <input
+                  type="checkbox"
+                  checked={ownerWebhookEnabled}
+                  onChange={(e) => setOwnerWebhookEnabled(e.target.checked)}
+                  className="h-4 w-4 accent-[#1E3A5F]"
+                />
+                <span>تفعيل الإرسال الفوري</span>
+              </label>
+            </div>
+            <form onSubmit={handleSaveOwnerWebhook} className="mt-2.5 flex flex-col gap-2 sm:flex-row">
+              <input
+                type="url"
+                dir="ltr"
+                value={ownerWebhookUrl}
+                onChange={(e) => setOwnerWebhookUrl(e.target.value)}
+                placeholder="https://hooks.slack.com/services/..."
+                className="h-10 flex-1 rounded-xl border border-stone-200 bg-white px-3 text-left text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={savingOwnerWebhook}
+                className="h-10 shrink-0 rounded-xl bg-[#1E3A5F] px-4 text-xs font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+              >
+                {savingOwnerWebhook ? 'جاري الحفظ...' : 'حفظ'}
+              </button>
+              <button
+                type="button"
+                disabled={testingOwnerWebhook}
+                onClick={() => void handleTestOwnerWebhook()}
+                className="h-10 shrink-0 rounded-xl border border-[#C5A880] bg-white px-4 text-xs font-bold text-[#1E3A5F] hover:bg-stone-50 disabled:opacity-60"
+              >
+                {testingOwnerWebhook ? 'جاري الاختبار...' : 'اختبار التنبيه'}
+              </button>
+            </form>
+          </div>
+        )}
+
+        {aiLeadInquiries.length === 0 ? (
+          <div className="mt-4 rounded-xl border border-dashed border-stone-200 bg-[#FAF9F6] px-4 py-5 text-center text-xs text-[#6B7280]">
+            لا توجد استفسارات عملاء مسجلة من المساعد الآلي بعد — ستظهر هنا فور إرسال أي عميل لبياناته.
+          </div>
+        ) : (
+          <div className="mt-4 space-y-2.5">
+            {aiLeadInquiries.slice(0, 8).map((inq) => (
+              <div
+                key={inq.id}
+                className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 text-xs sm:flex-row sm:items-center ${
+                  inq.status === 'new'
+                    ? 'border-[#C5A880] bg-[#FAF6F0]/70'
+                    : 'border-stone-200/70 bg-[#FAF9F6]'
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <strong className="text-[#1E3A5F]">{inq.visitorName}</strong>
+                    {inq.visitorPhone && (
+                      <span dir="ltr" className="font-semibold text-[#1F2937]">
+                        {inq.visitorPhone}
+                      </span>
+                    )}
+                    <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#1E3A5F]">
+                      {inq.source === 'hold_24h'
+                        ? 'حجز مبدئي ٢٤ ساعة'
+                        : inq.source === 'auto_responder'
+                        ? 'المساعد الآلي'
+                        : 'ملخص واتساب'}
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        inq.status === 'new'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : inq.status === 'contacted'
+                          ? 'bg-sky-100 text-sky-800'
+                          : 'bg-stone-200 text-[#6B7280]'
+                      }`}
+                    >
+                      {inq.status === 'new'
+                        ? 'جديد'
+                        : inq.status === 'contacted'
+                        ? 'تم التواصل'
+                        : 'مؤرشف'}
+                    </span>
+                  </div>
+                  <p className="text-[#4B5563]">
+                    {inq.chaletTitle} •{' '}
+                    {inq.checkIn ? `${formatArabicDate(inq.checkIn)} ` : ''}
+                    ({inq.nights.toLocaleString('ar-EG')} ليالٍ • {inq.guests.toLocaleString('ar-EG')} أفراد)
+                    {inq.estimatedTotal > 0 && ` • ${formatEGP(inq.estimatedTotal)}`}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {inq.visitorPhone && (
+                    <a
+                      href={buildWhatsAppPhoneUrl(
+                        inq.visitorPhone,
+                        `أهلاً بك يا ${inq.visitorName} بخصوص استفسارك على "${inq.chaletTitle}" على AgzStay.`
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
+                    >
+                      <MessageCircle className="h-3.5 w-3.5" />
+                      <span>واتساب</span>
+                    </a>
+                  )}
+                  {inq.status !== 'contacted' && (
+                    <button
+                      type="button"
+                      disabled={updatingInquiryId === inq.id}
+                      onClick={() => void handleUpdateInquiryStatus(inq.id, 'contacted')}
+                      className="min-h-[34px] rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
+                    >
+                      تم التواصل
+                    </button>
+                  )}
+                  {inq.status !== 'archived' && (
+                    <button
+                      type="button"
+                      disabled={updatingInquiryId === inq.id}
+                      onClick={() => void handleUpdateInquiryStatus(inq.id, 'archived')}
+                      className="min-h-[34px] rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#6B7280] hover:bg-stone-50"
+                    >
+                      أرشفة
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       {/* Owner Units List + Quick Portfolio Filters */}
       <section className="mt-7">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -2652,6 +3155,16 @@ export function OwnerPortal({
             {filteredUnits.map((unit) => {
               const isHidden = unit.availabilityStatus !== 'active';
               const isCalendarOpen = calendarUnitId === unit.id;
+              const isCoBrokerOpen = coBrokeringUnitOpenId === unit.id;
+              const pricingInsight = computeSmartPricingInsight(
+                unit,
+                marketUnits.length > 0 ? marketUnits : units
+              );
+              const coBrokerSetting = coBrokeringByUnit[unit.id];
+              const icalSetting = icalSettingsByUnit[unit.id];
+              const isCoBrokerEnabled = Boolean(
+                coBrokerSetting?.isEnabled ?? unit.allowCoBrokering
+              );
               return (
                 <div
                   key={unit.id}
@@ -2703,6 +3216,18 @@ export function OwnerPortal({
                               معلن موثق
                             </span>
                           )}
+                          {isCoBrokerEnabled && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-bold text-sky-800">
+                              <Handshake className="h-3 w-3" />
+                              ترشيح متبادل (
+                              {(
+                                coBrokerSetting?.commissionPercent ??
+                                unit.cobrokerCommission ??
+                                5
+                              ).toLocaleString('ar-EG')}
+                              ٪)
+                            </span>
+                          )}
                           <span className="inline-flex items-center gap-1 rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E3A5F]">
                             <Eye className="h-3 w-3 text-[#C5A880]" />
                             المشاهدات:{' '}
@@ -2743,6 +3268,29 @@ export function OwnerPortal({
                             </span>
                           )}
                         </p>
+
+                        {/* Smart Pricing Insight Badge */}
+                        <div
+                          data-testid="smart-pricing-insight"
+                          className={`mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] ${
+                            pricingInsight.status === 'above_market'
+                              ? 'border-amber-200 bg-amber-50 text-amber-900'
+                              : pricingInsight.status === 'below_market'
+                              ? 'border-sky-200 bg-sky-50 text-sky-900'
+                              : pricingInsight.status === 'competitive'
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                              : 'border-stone-200 bg-[#FAF9F6] text-[#6B7280]'
+                          }`}
+                          title={pricingInsight.adviceAr}
+                        >
+                          <TrendingUp className="h-3.5 w-3.5 shrink-0" />
+                          <span className="font-bold">{pricingInsight.headlineAr}</span>
+                          {pricingInsight.sampleSize > 0 && (
+                            <span className="text-[10px]">
+                              (متوسط السوق: {formatEGP(pricingInsight.marketAverage)})
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
 
@@ -2776,7 +3324,18 @@ export function OwnerPortal({
                         className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-slate-100"
                       >
                         <Calendar className="h-3.5 w-3.5 text-[#C5A880]" />
-                        <span>التقويم ({unit.blockedDates.length})</span>
+                        <span>التقويم و iCal ({unit.blockedDates.length})</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCoBrokeringUnitOpenId((prev) => (prev === unit.id ? null : unit.id))
+                        }
+                        className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/70 bg-white px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-slate-50"
+                      >
+                        <Handshake className="h-3.5 w-3.5 text-[#C5A880]" />
+                        <span>الترشيح المتبادل</span>
                       </button>
 
                       <button
@@ -2817,7 +3376,85 @@ export function OwnerPortal({
                     </div>
                   </div>
 
-                  {/* Interactive One-Click Calendar Blocker Panel */}
+                  {/* Co-Brokering Per-Unit Panel */}
+                  {isCoBrokerOpen && (
+                    <div className="mt-4 rounded-xl border border-sky-200/80 bg-sky-50/40 p-4 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h4 className="font-bold text-[#1E3A5F]">
+                            إتاحة الوحدة للترشيح المتبادل بين البروكرز (Co-Brokering)
+                          </h4>
+                          <p className="text-[11px] text-[#6B7280]">
+                            اسمح لوسطاء AgzStay الموثقين بترشيح وحدتك لعملائهم مقابل نسبة العمولة المحددة.
+                          </p>
+                        </div>
+                        <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#1E3A5F]">
+                          {isCoBrokerEnabled ? 'مفعّل' : 'غير مفعّل'}
+                        </span>
+                      </div>
+
+                      <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-[#6B7280]">
+                            نسبة عمولة الوسيط (٪)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={50}
+                            value={coBrokeringCommissionInputs[unit.id] ?? '5'}
+                            onChange={(e) =>
+                              setCoBrokeringCommissionInputs((prev) => ({
+                                ...prev,
+                                [unit.id]: e.target.value,
+                              }))
+                            }
+                            className="h-9 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-bold text-[#1F2937]"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="mb-1 block text-[11px] font-semibold text-[#6B7280]">
+                            شروط التعاون للوسطاء (اختياري)
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={180}
+                            value={coBrokeringNoteInputs[unit.id] ?? ''}
+                            onChange={(e) =>
+                              setCoBrokeringNoteInputs((prev) => ({
+                                ...prev,
+                                [unit.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="مثال: للعائلات فقط والتأكيد قبل الحجز بـ ٢٤ ساعة"
+                            className="h-9 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-xs text-[#1F2937]"
+                          />
+                        </div>
+                        <div className="flex items-end gap-1.5">
+                          <button
+                            type="button"
+                            disabled={savingCoBrokeringUnitId === unit.id}
+                            onClick={() => void handleSaveCoBrokering(unit, true)}
+                            className="h-9 flex-1 rounded-lg bg-[#1E3A5F] px-3 text-[11px] font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+                          >
+                            {isCoBrokerEnabled ? 'تحديث' : 'تفعيل'}
+                          </button>
+                          {isCoBrokerEnabled && (
+                            <button
+                              type="button"
+                              disabled={savingCoBrokeringUnitId === unit.id}
+                              onClick={() => void handleSaveCoBrokering(unit, false)}
+                              className="h-9 rounded-lg border border-red-200 bg-white px-2.5 text-[11px] font-bold text-red-700 hover:bg-red-50"
+                            >
+                              إيقاف
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Interactive One-Click Calendar Blocker + iCal Sync Panel */}
                   {isCalendarOpen && (
                     <div className="mt-4 space-y-4 border-t border-stone-100 pt-4">
                       <div>
@@ -2841,6 +3478,94 @@ export function OwnerPortal({
                               void handleToggleSingleBlockedDate(unit, dateIso)
                             }
                           />
+                        </div>
+                      </div>
+
+                      {/* iCal (.ics) Bi-Directional Sync Box */}
+                      <div
+                        data-testid="ical-sync-box"
+                        className="rounded-xl border border-[#C5A880]/70 bg-[#FAF6F0] p-3.5 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <Link2 className="h-4 w-4 text-[#1E3A5F]" />
+                            <h4 className="font-bold text-[#1E3A5F]">
+                              مزامنة تقويم iCal (.ics) مع Airbnb و Booking
+                            </h4>
+                          </div>
+                          {icalSetting?.lastSyncedAt && (
+                            <span className="text-[11px] font-semibold text-emerald-800">
+                              آخر مزامنة: {formatArabicDate(icalSetting.lastSyncedAt.slice(0, 10))} (
+                              {icalSetting.lastSyncCount.toLocaleString('ar-EG')} يوم)
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
+                          <input
+                            type="url"
+                            dir="ltr"
+                            value={icalUrlInputs[unit.id] ?? ''}
+                            onChange={(e) =>
+                              setIcalUrlInputs((prev) => ({ ...prev, [unit.id]: e.target.value }))
+                            }
+                            placeholder="https://www.airbnb.com/calendar/ical/..."
+                            className="h-10 flex-1 rounded-xl border border-stone-200 bg-white px-3 text-left text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={syncingIcalUnitId === unit.id}
+                            onClick={() => void handleSaveAndSyncIcalUrl(unit)}
+                            className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#1E3A5F] px-4 text-xs font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+                          >
+                            {syncingIcalUnitId === unit.id && (
+                              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                            )}
+                            <span>حفظ ومزامنة الرابط</span>
+                          </button>
+                        </div>
+
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                          <label className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50">
+                            <Upload className="h-3.5 w-3.5 text-[#C5A880]" />
+                            <span>رفع ملف .ics من الجهاز</span>
+                            <input
+                              type="file"
+                              accept=".ics,text/calendar"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0] ?? null;
+                                e.target.value = '';
+                                void handleUploadIcsFile(unit, file);
+                              }}
+                              className="sr-only"
+                            />
+                          </label>
+
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyIcalExportUrl(unit)}
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
+                          >
+                            {copiedIcalExportUnitId === unit.id ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5 text-[#C5A880]" />
+                            )}
+                            <span>
+                              {copiedIcalExportUnitId === unit.id
+                                ? 'تم نسخ رابط التصدير'
+                                : 'نسخ رابط تصدير iCal'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadUnitIcs(unit)}
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
+                          >
+                            <Download className="h-3.5 w-3.5 text-[#C5A880]" />
+                            <span>تنزيل ملف .ics</span>
+                          </button>
                         </div>
                       </div>
 
@@ -2896,6 +3621,79 @@ export function OwnerPortal({
                 </div>
               );
             })}
+          </div>
+        )}
+      </section>
+
+      {/* Co-Brokering Network Marketplace */}
+      <section
+        aria-label="شبكة الترشيح المتبادل بين البروكرز"
+        className="mt-8 rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs sm:p-6"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 pb-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#1E3A5F]">
+              <Handshake className="h-4.5 w-4.5 text-[#C5A880]" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-[#1E3A5F]">
+                شبكة الترشيح المتبادل بين البروكرز (Co-Brokering)
+              </h2>
+              <p className="text-[11px] text-[#6B7280]">
+                وحدات متاحة من ملاك ووسطاء موثقين لترشيحها لعملائك عندما تكون وحداتك محجوزة.
+              </p>
+            </div>
+          </div>
+          <span className="rounded-full bg-[#FAF9F6] px-3 py-1 text-xs font-bold text-[#1E3A5F]">
+            {coBrokeringMarketplace.length.toLocaleString('ar-EG')} وحدة متاحة للتعاون
+          </span>
+        </div>
+
+        {coBrokeringMarketplace.length === 0 ? (
+          <div className="mt-4 rounded-xl border border-dashed border-stone-200 bg-[#FAF9F6] px-4 py-5 text-center text-xs text-[#6B7280]">
+            لا توجد وحدات خارجية مفعّلة في شبكة الترشيح المتبادل حالياً — يمكنك تفعيل إحدى وحداتك أعلاه لتظهر لباقي الوسطاء.
+          </div>
+        ) : (
+          <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+            {coBrokeringMarketplace.map(({ chalet: item, setting }) => (
+              <div
+                key={item.id}
+                className="flex flex-col justify-between gap-3 rounded-xl border border-stone-200/80 bg-[#FAF9F6] p-4 text-xs"
+              >
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-[#1E3A5F]">{item.title}</span>
+                    <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                      عمولة {setting.commissionPercent.toLocaleString('ar-EG')}٪
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[#6B7280]">
+                    {[item.governorate, item.city, item.areaOrVillage].filter(Boolean).join(' • ')}{' '}
+                    — <strong className="text-[#1F2937]">{formatEGP(item.pricePerNight)}</strong>
+                  </p>
+                  {setting.brokerNote && (
+                    <p className="mt-1.5 rounded-lg bg-white px-2.5 py-1.5 text-[11px] text-[#4B5563]">
+                      {setting.brokerNote}
+                    </p>
+                  )}
+                </div>
+
+                {setting.contactPhone && (
+                  <a
+                    href={buildWhatsAppPhoneUrl(
+                      setting.contactPhone,
+                      `مرحباً، أود التعاون في ترشيح وحدتكم "${item.title}" عبر شبكة AgzStay للترشيح المتبادل.`
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl bg-[#1E3A5F] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#172E4D]"
+                  >
+                    <Send className="h-3.5 w-3.5 text-[#C5A880]" />
+                    <span>تواصل مع المعلن للتنسيق</span>
+                  </a>
+                )}
+              </div>
+            ))}
           </div>
         )}
       </section>

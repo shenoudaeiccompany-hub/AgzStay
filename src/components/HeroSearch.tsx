@@ -5,6 +5,7 @@ import {
   BedDouble,
   Briefcase,
   Building2,
+  Compass,
   LayoutGrid,
   Map as MapIcon,
   MapPin,
@@ -12,6 +13,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Umbrella,
@@ -19,6 +21,7 @@ import {
   Wand2,
   Waves,
   X,
+  Zap,
 } from 'lucide-react';
 import { ArabicDateRangeField } from '@/components/ArabicCalendarPicker';
 import { ADVERTISER_ROLES, AMENITIES, PROPERTY_TYPES, formatEGP } from '@/data/chalets';
@@ -31,6 +34,7 @@ import {
 import {
   ESSENTIAL_FILTER_AMENITIES,
   GUEST_POLICY_OPTIONS,
+  INFRASTRUCTURE_AMENITIES,
   PROXIMITY_OPTIONS,
 } from '@/utils/chaletFilters';
 import type {
@@ -55,6 +59,7 @@ interface HeroSearchProps {
   onGovernorateChange: (gov: string) => void;
   onCityChange: (city: string) => void;
   onAreaChange: (area: string) => void;
+  onQuickDestinationSelect?: (gov: string, city: string) => void;
   onPropertyTypeChange: (type: PropertyType | 'الكل') => void;
   onAdvertiserRoleChange: (role: AdvertiserRoleLabel | 'الكل') => void;
   onGuestPolicyChange: (policy: GuestPolicyFilter) => void;
@@ -64,6 +69,7 @@ interface HeroSearchProps {
   onMinGuestsChange: (minGuests: number | null) => void;
   onToggleAmenity: (amenity: AmenityId) => void;
   onVerifiedOnlyChange: (verifiedOnly: boolean) => void;
+  onInstantAvailabilityChange: (instantOnly: boolean) => void;
   onDateRangeChange: (checkIn: string, checkOut: string) => void;
   onSortChange: (sort: SortOption) => void;
   onViewModeChange: (mode: ViewMode) => void;
@@ -72,6 +78,50 @@ interface HeroSearchProps {
 }
 
 const MAX_BUDGET_SLIDER = 30000;
+
+const QUICK_DESTINATIONS: {
+  id: string;
+  label: string;
+  subtitle: string;
+  governorate: string;
+  city: string;
+}[] = [
+  {
+    id: 'sahel',
+    label: 'الساحل الشمالي',
+    subtitle: 'العلمين • سيدي عبد الرحمن',
+    governorate: 'مطروح',
+    city: 'الساحل الشمالي - العلمين وسيدي عبد الرحمن',
+  },
+  {
+    id: 'sokhna',
+    label: 'العين السخنة',
+    subtitle: 'شاليهات وفيلات بحر',
+    governorate: 'السويس',
+    city: 'العين السخنة',
+  },
+  {
+    id: 'gouna',
+    label: 'الجونة',
+    subtitle: 'لاجون ومارينا البحر الأحمر',
+    governorate: 'البحر الأحمر',
+    city: 'الجونة',
+  },
+  {
+    id: 'matrouh',
+    label: 'مرسى مطروح',
+    subtitle: 'عجيبة • شاطئ الغرام',
+    governorate: 'مطروح',
+    city: 'مرسى مطروح',
+  },
+  {
+    id: 'alex',
+    label: 'الإسكندرية',
+    subtitle: 'سان ستيفانو • المعمورة',
+    governorate: 'الإسكندرية',
+    city: 'الكل',
+  },
+];
 
 export function HeroSearch({
   filters,
@@ -83,6 +133,7 @@ export function HeroSearch({
   onGovernorateChange,
   onCityChange,
   onAreaChange,
+  onQuickDestinationSelect,
   onPropertyTypeChange,
   onAdvertiserRoleChange,
   onGuestPolicyChange,
@@ -92,6 +143,7 @@ export function HeroSearch({
   onMinGuestsChange,
   onToggleAmenity,
   onVerifiedOnlyChange,
+  onInstantAvailabilityChange,
   onDateRangeChange,
   onSortChange,
   onViewModeChange,
@@ -139,6 +191,7 @@ export function HeroSearch({
     (filters.minBedrooms !== null ? 1 : 0) +
     (filters.minGuests !== null ? 1 : 0) +
     (filters.verifiedOnly ? 1 : 0) +
+    (filters.instantAvailability ? 1 : 0) +
     (filters.guestPolicy !== 'all' ? 1 : 0) +
     (filters.proximity !== 'all' ? 1 : 0) +
     filters.amenities.length;
@@ -154,6 +207,7 @@ export function HeroSearch({
     filters.guestPolicy !== 'all' ||
     filters.proximity !== 'all' ||
     filters.maxPrice !== null ||
+    filters.instantAvailability ||
     advancedFiltersCount > 0 ||
     filters.checkInDate !== '' ||
     filters.checkOutDate !== '' ||
@@ -180,8 +234,66 @@ export function HeroSearch({
           </p>
         </div>
 
+        {/* Above-the-Fold Quick Destinations + Anti-Fake-Ads Trust Strip */}
+        <div className="mx-auto mt-7 max-w-6xl space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1E3A5F]">
+              <Compass className="h-4 w-4 text-[#C5A880]" />
+              <span>وجهات سريعة: اختر وجهتك بضغطة واحدة</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-bold text-emerald-800">
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+              <span>بلا إعلانات وهمية: فحص مستندات المُلاك ومطابقة الأسعار الفعلية</span>
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+            {QUICK_DESTINATIONS.map((dest) => {
+              const isSelected =
+                filters.governorate === dest.governorate &&
+                (dest.city === 'الكل' || filters.city === dest.city);
+              return (
+                <button
+                  key={dest.id}
+                  type="button"
+                  onClick={() => {
+                    if (onQuickDestinationSelect) {
+                      onQuickDestinationSelect(dest.governorate, dest.city);
+                    } else {
+                      onGovernorateChange(dest.governorate);
+                      onCityChange(dest.city);
+                    }
+                  }}
+                  aria-pressed={isSelected}
+                  className={`flex flex-col items-start rounded-2xl border p-3.5 text-right transition ${
+                    isSelected
+                      ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white shadow-sm'
+                      : 'border-stone-200/80 bg-white text-[#1F2937] shadow-2xs hover:border-[#C5A880] hover:bg-[#FAF6F0]/60'
+                  }`}
+                >
+                  <div className="flex w-full items-center justify-between gap-1.5">
+                    <span className="text-xs font-extrabold sm:text-sm">{dest.label}</span>
+                    <MapPin
+                      className={`h-3.5 w-3.5 shrink-0 ${
+                        isSelected ? 'text-[#C5A880]' : 'text-[#C5A880]'
+                      }`}
+                    />
+                  </div>
+                  <span
+                    className={`mt-1 line-clamp-1 text-[10px] font-medium ${
+                      isSelected ? 'text-stone-200' : 'text-[#6B7280]'
+                    }`}
+                  >
+                    {dest.subtitle}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Unified White Search & Filter Card */}
-        <div className="mx-auto mt-8 max-w-6xl rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs sm:p-6">
+        <div className="mx-auto mt-6 max-w-6xl rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs sm:p-6">
           {/* Feature 1: Egyptian Arabic AI Property Concierge */}
           <div className="mb-5 rounded-2xl border border-[#C5A880]/70 bg-[#FAF6F0] p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -611,20 +723,40 @@ export function HeroSearch({
                 </select>
               </div>
 
-              {/* Verified Hosts Only Quick Toggle */}
-              <div className="flex items-end lg:col-span-3">
+              {/* Verified Hosts & Instant Availability Quick Toggles */}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:col-span-3">
                 <button
                   type="button"
                   onClick={() => onVerifiedOnlyChange(!filters.verifiedOnly)}
                   aria-pressed={filters.verifiedOnly}
-                  className={`flex h-10 w-full items-center justify-center gap-2 rounded-xl border px-3.5 text-xs font-bold transition ${
+                  className={`flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border px-2.5 text-[11px] font-bold transition ${
                     filters.verifiedOnly
                       ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
                       : 'border-stone-200/80 bg-[#FAF9F6] text-[#1E3A5F] hover:border-emerald-500'
                   }`}
                 >
-                  <BadgeCheck className="h-4 w-4" />
-                  <span>وحدات موثقة فقط</span>
+                  <BadgeCheck className="h-4 w-4 shrink-0" />
+                  <span>موثقة فقط</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="instant-availability-toggle"
+                  onClick={() => onInstantAvailabilityChange(!filters.instantAvailability)}
+                  aria-pressed={filters.instantAvailability}
+                  title="البحث عن الوحدات المتاحة فوراً اليوم وغداً حسب تقويم blocked_dates دون انتظار حجز مسبق طويل"
+                  className={`flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border px-2.5 text-[11px] font-bold transition ${
+                    filters.instantAvailability
+                      ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white shadow-xs'
+                      : 'border-stone-200/80 bg-[#FAF9F6] text-[#1E3A5F] hover:border-[#C5A880]'
+                  }`}
+                >
+                  <Zap
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      filters.instantAvailability ? 'text-[#C5A880]' : 'text-[#C5A880]'
+                    }`}
+                  />
+                  <span>حجز فوري</span>
                 </button>
               </div>
             </div>
@@ -647,6 +779,33 @@ export function HeroSearch({
                       active
                         ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white shadow-xs'
                         : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#C5A880]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Infrastructure & Remote-Work Reliability Pills */}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#6B7280]">
+                <Zap className="h-3.5 w-3.5 text-[#C5A880]" />
+                موثوقية البنية التحتية والعمل:
+              </span>
+              {INFRASTRUCTURE_AMENITIES.map((item) => {
+                const active = filters.amenities.includes(item.id);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    title={item.description}
+                    onClick={() => onToggleAmenity(item.id)}
+                    aria-pressed={active}
+                    className={`min-h-[34px] rounded-xl border px-3 py-1 text-[11px] font-semibold transition sm:text-xs ${
+                      active
+                        ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs'
+                        : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-emerald-500'
                     }`}
                   >
                     {item.label}

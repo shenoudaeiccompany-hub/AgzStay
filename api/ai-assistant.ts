@@ -99,12 +99,13 @@ ${regionsSummary}
   "area_or_village": "اسم القرية/الكمبوند مثل مراسي أو هاسيندا أو الكل",
   "property_type": "شاليه | فيلا | شقة مفروشة | شقة فاضية | استوديو | الكل",
   "max_price": number | null,
-  "guest_type": "all | family | youth | mixed",
+  "guest_type": "all | families_only | youth_allowed | mixed",
   "view_type": "all | beachfront | sea-view | compound-pool",
   "has_ac": boolean,
   "has_wifi": boolean,
-  "free_beach_access": boolean,
+  "includes_passes": boolean,
   "pets_allowed": boolean,
+  "instant_availability": boolean,
   "min_bedrooms": number | null,
   "min_guests": number | null,
   "check_in_date": "YYYY-MM-DD or empty string",
@@ -118,8 +119,10 @@ ${regionsSummary}
 - الغردقة والجونة تتبع محافظة "البحر الأحمر".
 - الإسكندرية تتبع محافظة "الإسكندرية".
 - مرسى مطروح تتبع محافظة "مطروح" ومدينة "مرسى مطروح".
-- "عيلة/عائلات" => guest_type="family". "شباب" => guest_type="youth".
+- "عيلة/عائلات" => guest_type="families_only". "شباب" => guest_type="youth_allowed".
 - "صف أول/على البحر مباشرة" => view_type="beachfront". "رؤية بحر/فيو بحر" => view_type="sea-view". "كمبوند/حمام سباحة" => view_type="compound-pool".
+- "دخول شاطئ/كارنيهات مجانية" => includes_passes=true.
+- "حجز فوري/النهاردة/بكرة/بدون انتظار" => instant_availability=true.
 - إذا لم يُذكر فلتر معين اجعله null أو false أو "all" أو "الكل".`;
 
     geminiPayload = {

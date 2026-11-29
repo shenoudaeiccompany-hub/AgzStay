@@ -12,7 +12,6 @@ import {
   calculateNightsBetween,
   expandStayDates,
   formatArabicDate,
-  formatIsoDate,
 } from '@/utils/bookingPricing';
 import {
   extractChaletFeesFromRules,
@@ -93,8 +92,8 @@ function normalizePropertyTypeFilter(raw: unknown): PropertyType | 'الكل' {
 
 function normalizeGuestType(raw: unknown): GuestPolicyFilter {
   const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  if (val === 'family' || val.includes('عائل')) return 'family';
-  if (val === 'youth' || val.includes('شباب')) return 'youth';
+  if (val === 'family' || val === 'families_only' || val.includes('عائل')) return 'family';
+  if (val === 'youth' || val === 'youth_allowed' || val.includes('شباب')) return 'youth';
   if (val === 'mixed' || val.includes('مختلط')) return 'mixed';
   return 'all';
 }
@@ -147,8 +146,9 @@ export function parseGeminiConciergeJson(rawJsonText: string): AiConciergeFilter
   const viewType = normalizeViewType(parsed.view_type);
   const hasAc = Boolean(parsed.has_ac);
   const hasWifi = Boolean(parsed.has_wifi);
-  const freeBeachAccess = Boolean(parsed.free_beach_access);
+  const freeBeachAccess = Boolean(parsed.free_beach_access ?? parsed.includes_passes);
   const petsAllowed = Boolean(parsed.pets_allowed);
+  const instantAvailability = Boolean(parsed.instant_availability ?? parsed.instantAvailability);
 
   const minBedsNum = Number(parsed.min_bedrooms);
   const minBedrooms =
@@ -193,6 +193,7 @@ export function parseGeminiConciergeJson(rawJsonText: string): AiConciergeFilter
   if (hasWifi) understoodBadges.push('واي فاي');
   if (freeBeachAccess) understoodBadges.push('دخول مجاني للشاطئ');
   if (petsAllowed) understoodBadges.push('مسموح بالحيوانات');
+  if (instantAvailability) understoodBadges.push('متاح للحجز الفوري');
   if (minBedrooms !== null) {
     understoodBadges.push(`${minBedrooms.toLocaleString('ar-EG')}+ غرف`);
   }
@@ -220,6 +221,7 @@ export function parseGeminiConciergeJson(rawJsonText: string): AiConciergeFilter
     hasWifi,
     freeBeachAccess,
     petsAllowed,
+    instantAvailability,
     minBedrooms,
     minGuests,
     checkInDate,

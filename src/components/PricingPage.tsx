@@ -237,20 +237,41 @@ export function PricingPage({ onNavigate, onSubscriptionSubmitted }: PricingPage
 
   return (
     <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-10 sm:px-6 sm:py-14">
-      <div className="mx-auto max-w-2xl text-center">
+      <div className="mx-auto max-w-3xl text-center">
         <span className="inline-flex items-center gap-1.5 rounded-full border border-stone-200/70 bg-white px-4 py-1 text-xs font-semibold text-[#1E3A5F] shadow-xs">
           <Crown className="h-3.5 w-3.5 text-[#C5A880]" />
-          باقات الإعلان للملاك والمكاتب العقارية
+          باقات الإعلان الاحترافية للمُلاك والمكاتب العقارية
         </span>
         <h1 className="mt-4 text-2xl font-bold text-[#1E3A5F] sm:text-4xl">
-          خطط واضحة تناسب حجم وحداتك
+          اختر الباقة المناسبة لحجم محفظتك العقارية
         </h1>
         <p className="mt-2.5 text-sm leading-relaxed text-[#6B7280] sm:text-base">
-          ابدأ بإعلان واحد مجاناً، أو اختر الباقة المناسبة لنشر حتى ٢٠ وحدة مع شارة &ldquo;إعلان مميز&rdquo; وأولوية ظهور.
+          ابدأ مجاناً بوحدة واحدة، أو انتقل لإحدى الباقات المدفوعة الثلاث (المالك الفردي، البروكر المحترف، أو الشركات وإدارة الأملاك) لتحصل على كتالوج مستقل <span dir="ltr">/b/slug</span>، رد آلي ذكي، ومزامنة تقويم iCal بدون عمولات على حجوزاتك.
         </p>
+
+        <div className="mt-6 grid grid-cols-1 gap-3 text-right sm:grid-cols-3">
+          <div className="rounded-2xl border border-stone-200/70 bg-white p-3.5 shadow-2xs">
+            <div className="text-xs font-extrabold text-[#1E3A5F]">١. باقة المالك الفردي (٥ وحدات)</div>
+            <p className="mt-1 text-[11px] leading-relaxed text-[#6B7280]">
+              مثالية لمُلاك الشاليهات لإبراز الإعلانات بشارة «مُميز» وتفعيل الرد الآلي الذكي للزوار.
+            </p>
+          </div>
+          <div className="rounded-2xl border border-[#C5A880] bg-[#FAF6F0]/70 p-3.5 shadow-2xs">
+            <div className="text-xs font-extrabold text-[#1E3A5F]">٢. باقة البروكر المحترف (١٠ وحدات)</div>
+            <p className="mt-1 text-[11px] leading-relaxed text-[#6B7280]">
+              تشمل رابط كتالوج مستقل بدون إعلانات منافسين، مزامنة iCal، وشبكة الترشيح المتبادل.
+            </p>
+          </div>
+          <div className="rounded-2xl border border-stone-200/70 bg-white p-3.5 shadow-2xs">
+            <div className="text-xs font-extrabold text-[#1E3A5F]">٣. باقة الشركات وإدارة الأملاك (٢٠ وحدة)</div>
+            <p className="mt-1 text-[11px] leading-relaxed text-[#6B7280]">
+              أعلى أولوية ظهور في البحث والذكاء الاصطناعي مع تنبيهات Webhook الفورية وإدارة العملاء.
+            </p>
+          </div>
+        </div>
       </div>
 
-      {/* 4 Minimalist Package Cards */}
+      {/* 4 Minimalist Package Cards (Free Starter + 3 Paid Tiers) */}
       <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-4">
         {plans.map((plan) => {
           const isPro = plan.id === 'pro';

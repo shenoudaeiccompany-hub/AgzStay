@@ -49,8 +49,17 @@ import {
   formatArabicDate,
 } from '@/utils/bookingPricing';
 import { buildBrokerSlug, resolveBrokerTargetFromSlug } from '@/utils/brokerCatalog';
-import { DEFAULT_FILTERS, filterAndSortChalets } from '@/utils/chaletFilters';
+import {
+  DEFAULT_FILTERS,
+  filterAndSortChalets,
+  findNearbySimilarAlternatives,
+} from '@/utils/chaletFilters';
 import { applyLocalDemoRatingsToChalets } from '@/utils/chaletRatings';
+import {
+  applyDynamicBrokerMeta,
+  applyDynamicChaletMeta,
+  resetDefaultMeta,
+} from '@/utils/dynamicMeta';
 
 const PropertyDetailPage = lazy(() =>
   import('@/components/PropertyDetailPage').then((m) => ({ default: m.PropertyDetailPage }))
@@ -266,6 +275,32 @@ export function App() {
     return resolveBrokerTargetFromSlug(allDisplayChalets, selectedHostKey);
   }, [allDisplayChalets, selectedHostKey]);
 
+  useEffect(() => {
+    if (selectedChalet) {
+      applyDynamicChaletMeta(selectedChalet);
+      return;
+    }
+    if (selectedHostTarget) {
+      const hostUnits = allDisplayChalets.filter((c) => {
+        if (c.availabilityStatus !== 'active') return false;
+        if (selectedHostTarget.ownerId && c.ownerId) {
+          return c.ownerId === selectedHostTarget.ownerId;
+        }
+        return c.ownerName.trim() === selectedHostTarget.ownerName.trim();
+      });
+      applyDynamicBrokerMeta({
+        displayName: selectedHostTarget.ownerName,
+        slug:
+          selectedHostTarget.slug ||
+          buildBrokerSlug(selectedHostTarget.ownerName, selectedHostTarget.ownerId),
+        unitsCount: hostUnits.length,
+        previewImage: hostUnits[0]?.images[0],
+      });
+      return;
+    }
+    resetDefaultMeta();
+  }, [allDisplayChalets, selectedChalet, selectedHostTarget]);
+
   const handleOpenHostProfileFromChalet = useCallback(
     (chalet: Chalet) => {
       openHostProfile(buildBrokerSlug(chalet.ownerName, chalet.ownerId));
@@ -320,6 +355,7 @@ export function App() {
       amenities,
       minBedrooms: parsed.minBedrooms,
       minGuests: parsed.minGuests,
+      instantAvailability: Boolean(parsed.instantAvailability),
       checkInDate: parsed.checkInDate,
       checkOutDate: parsed.checkOutDate,
       searchQuery: parsed.searchQuery,
@@ -329,6 +365,14 @@ export function App() {
   const filteredChalets = useMemo(
     () => filterAndSortChalets(allDisplayChalets, filters, favorites),
     [allDisplayChalets, favorites, filters]
+  );
+
+  const nearbyAlternatives = useMemo(
+    () =>
+      filteredChalets.length === 0 && allDisplayChalets.length > 0
+        ? findNearbySimilarAlternatives(allDisplayChalets, filters, 6)
+        : [],
+    [allDisplayChalets, filteredChalets.length, filters]
   );
 
   const visibleChalets = useMemo(
@@ -468,6 +512,7 @@ export function App() {
           <PropertyDetailPage
             chalet={selectedChalet}
             allChalets={allDisplayChalets}
+            comparedChalets={comparedChalets}
             favorites={favorites}
             initialCheckIn={filters.checkInDate}
             initialCheckOut={filters.checkOutDate}
@@ -528,6 +573,7 @@ export function App() {
           <OwnerPortal
             onNavigate={navigateToSection}
             onDataChanged={() => void loadChalets(false, { force: true })}
+            marketUnits={allDisplayChalets}
             isPasswordRecovery={isPasswordRecovery}
             onPasswordRecoveryComplete={() => setIsPasswordRecovery(false)}
           />
@@ -576,6 +622,20 @@ export function App() {
               setFilters((prev) => ({ ...prev, city, areaOrVillage: 'الكل' }))
             }
             onAreaChange={(areaOrVillage) => setFilters((prev) => ({ ...prev, areaOrVillage }))}
+            onQuickDestinationSelect={(governorate, city) => {
+              setFilters((prev) => ({
+                ...prev,
+                rentalSegment: 'vacation',
+                governorate,
+                city,
+                areaOrVillage: 'الكل',
+              }));
+              try {
+                document.getElementById('listings-section')?.scrollIntoView({ behavior: 'smooth' });
+              } catch {
+                // ignore
+              }
+            }}
             onPropertyTypeChange={(propertyType: PropertyType | 'الكل') =>
               setFilters((prev) => ({ ...prev, propertyType }))
             }
@@ -600,6 +660,9 @@ export function App() {
               }))
             }
             onVerifiedOnlyChange={(verifiedOnly) => setFilters((prev) => ({ ...prev, verifiedOnly }))}
+            onInstantAvailabilityChange={(instantAvailability) =>
+              setFilters((prev) => ({ ...prev, instantAvailability }))
+            }
             onDateRangeChange={(checkInDate, checkOutDate) =>
               setFilters((prev) => ({ ...prev, checkInDate, checkOutDate }))
             }
@@ -891,6 +954,45 @@ export function App() {
                     </button>
                   )}
                 </div>
+
+                {nearbyAlternatives.length > 0 && (
+                  <div
+                    data-testid="nearby-similar-alternatives"
+                    className="mt-10 border-t border-stone-200/80 pt-8 text-right"
+                  >
+                    <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-base font-bold text-[#1E3A5F]">
+                          بدائل قريبة متاحة بنفس المواصفات أو بميزانية مقاربة
+                        </h4>
+                        <p className="mt-0.5 text-xs text-[#6B7280]">
+                          اخترنا لك أقرب الوحدات المتاحة حالياً حتى لا تتوقف عن إيجاد وحدتك المناسبة.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                      {nearbyAlternatives.map(({ chalet: alt, reasonTag }) => (
+                        <div key={alt.id} className="space-y-2">
+                          <span className="inline-flex items-center gap-1 rounded-full border border-[#C5A880]/70 bg-[#FAF6F0] px-3 py-1 text-[11px] font-bold text-[#1E3A5F]">
+                            <Sparkles className="h-3 w-3 text-[#C5A880]" />
+                            {reasonTag}
+                          </span>
+                          <PropertyCard
+                            property={alt}
+                            isFavorite={favorites.includes(alt.id)}
+                            isCompared={compareIds.includes(alt.id)}
+                            onToggleFavorite={handleToggleFavorite}
+                            onToggleCompare={handleToggleCompare}
+                            onOpenHostProfile={handleOpenHostProfileFromChalet}
+                            onRatingUpdated={handleRatingUpdated}
+                            onSelect={(item) => openChaletDetail(item.id)}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : viewMode === 'map' ? (
               <Suspense fallback={<LazySectionLoader />}>

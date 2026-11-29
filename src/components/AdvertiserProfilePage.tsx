@@ -47,13 +47,18 @@ export function AdvertiserProfilePage({
   const [brokerProfile, setBrokerProfile] = useState<BrokerCatalogProfile | null>(null);
   const [copiedCatalogLink, setCopiedCatalogLink] = useState(false);
 
-  const hostUnits = useMemo(
-    () =>
-      allChalets.filter(
-        (chalet) => chalet.availabilityStatus === 'active' && isAdvertiserMatch(chalet, target)
-      ),
-    [allChalets, target]
-  );
+  const hostUnits = useMemo(() => {
+    const resolvedOwnerId = target.ownerId || brokerProfile?.ownerId;
+    const effectiveTarget = {
+      ownerId: resolvedOwnerId,
+      ownerName: brokerProfile?.displayName || target.ownerName,
+    };
+    return allChalets.filter(
+      (chalet) =>
+        chalet.availabilityStatus === 'active' &&
+        isAdvertiserMatch(chalet, effectiveTarget)
+    );
+  }, [allChalets, brokerProfile?.displayName, brokerProfile?.ownerId, target]);
 
   useEffect(() => {
     let active = true;

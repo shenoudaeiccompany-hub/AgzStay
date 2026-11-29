@@ -76,7 +76,14 @@ export interface Chalet {
   ownerPhone?: string;
   isFeatured: boolean;
   ownerVerified?: boolean;
+  verifiedLivePhotos?: boolean;
   isVerified?: boolean;
+  guestType?: 'all' | 'families_only' | 'youth_allowed' | 'mixed' | 'family' | 'youth';
+  viewType?: ProximityFilter;
+  includesPasses?: boolean;
+  icalImportUrl?: string;
+  allowCoBrokering?: boolean;
+  cobrokerCommission?: number;
   depositType: DepositType;
   depositValue: number;
   pricePerNight: number;
@@ -187,6 +194,7 @@ export interface FilterState {
   minGuests: number | null;
   amenities: AmenityId[];
   verifiedOnly: boolean;
+  instantAvailability: boolean;
   checkInDate: string;
   checkOutDate: string;
   sortBy: SortOption;
@@ -271,6 +279,7 @@ export interface AiConciergeFilterResult {
   hasWifi: boolean;
   freeBeachAccess: boolean;
   petsAllowed: boolean;
+  instantAvailability?: boolean;
   minBedrooms: number | null;
   minGuests: number | null;
   checkInDate: string;

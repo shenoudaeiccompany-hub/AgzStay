@@ -196,6 +196,38 @@ function mapChaletFromRow(row: Record<string, unknown>, ownerPhoneOverride?: str
   const rawRules = Array.isArray(row.rules) ? (row.rules as string[]) : [];
   const parsedFees = extractChaletFeesFromRules(rawRules);
 
+  const weekendPriceRaw =
+    row.weekend_price_per_night ?? row.weekend_price;
+  const seasonalPriceRaw =
+    row.peak_price_per_night ?? row.seasonal_price;
+  const cleaningFeeRaw =
+    row.cleaning_fee !== undefined && row.cleaning_fee !== null
+      ? Number(row.cleaning_fee)
+      : parsedFees.cleaningFee;
+  const securityDepositRaw =
+    row.security_deposit !== undefined && row.security_deposit !== null
+      ? Number(row.security_deposit)
+      : parsedFees.securityDeposit;
+
+  const rawViewType = typeof row.view_type === 'string' ? row.view_type.trim() : '';
+  const viewType: Chalet['viewType'] =
+    rawViewType === 'beachfront' ||
+    rawViewType === 'sea-view' ||
+    rawViewType === 'compound-pool'
+      ? rawViewType
+      : undefined;
+
+  const rawGuestType = typeof row.guest_type === 'string' ? row.guest_type.trim() : '';
+  const guestType: Chalet['guestType'] =
+    rawGuestType === 'families_only' ||
+    rawGuestType === 'youth_allowed' ||
+    rawGuestType === 'mixed' ||
+    rawGuestType === 'family' ||
+    rawGuestType === 'youth' ||
+    rawGuestType === 'all'
+      ? rawGuestType
+      : undefined;
+
   return {
     id: String(row.id),
     ownerId: row.owner_id ? String(row.owner_id) : undefined,
@@ -211,15 +243,43 @@ function mapChaletFromRow(row: Record<string, unknown>, ownerPhoneOverride?: str
     ownerPhone: ownerPhoneOverride,
     isFeatured: Boolean(row.is_featured ?? row.featured ?? false),
     ownerVerified: Boolean(row.owner_verified ?? false),
+    verifiedLivePhotos:
+      row.verified_live_photos !== undefined && row.verified_live_photos !== null
+        ? Boolean(row.verified_live_photos)
+        : undefined,
+    guestType,
+    viewType,
+    includesPasses:
+      row.includes_passes !== undefined && row.includes_passes !== null
+        ? Boolean(row.includes_passes)
+        : undefined,
+    icalImportUrl: row.ical_import_url ? String(row.ical_import_url) : undefined,
+    allowCoBrokering:
+      row.allow_cobrokering !== undefined && row.allow_cobrokering !== null
+        ? Boolean(row.allow_cobrokering)
+        : undefined,
+    cobrokerCommission:
+      row.cobroker_commission !== undefined && row.cobroker_commission !== null
+        ? Number(row.cobroker_commission)
+        : undefined,
     depositType: normalizeDepositType(row.deposit_type),
     depositValue: Number.isFinite(depositValueRaw) ? depositValueRaw : 0,
     pricePerNight: Number(row.price_per_night ?? 0),
+    weekendPrice:
+      weekendPriceRaw !== undefined && weekendPriceRaw !== null && Number(weekendPriceRaw) > 0
+        ? Number(weekendPriceRaw)
+        : undefined,
+    seasonalPrice:
+      seasonalPriceRaw !== undefined && seasonalPriceRaw !== null && Number(seasonalPriceRaw) > 0
+        ? Number(seasonalPriceRaw)
+        : undefined,
     monthlyPrice:
       row.monthly_price !== undefined && row.monthly_price !== null
         ? Number(row.monthly_price)
         : undefined,
-    cleaningFee: parsedFees.cleaningFee > 0 ? parsedFees.cleaningFee : undefined,
-    securityDeposit: parsedFees.securityDeposit > 0 ? parsedFees.securityDeposit : undefined,
+    cleaningFee: Number.isFinite(cleaningFeeRaw) && cleaningFeeRaw > 0 ? cleaningFeeRaw : undefined,
+    securityDeposit:
+      Number.isFinite(securityDepositRaw) && securityDepositRaw > 0 ? securityDepositRaw : undefined,
     bedrooms: Number(row.bedrooms ?? 1),
     bathrooms: Number(row.bathrooms ?? 1),
     areaSqm:
@@ -3078,6 +3138,12 @@ export async function recordChaletViewRpc(chaletId: string): Promise<void> {
     return;
   }
   try {
+    const incRes = await supabase.rpc('increment_chalet_views', { p_chalet_id: chaletId });
+    if (!incRes.error) return;
+  } catch {
+    // Fallback to record_chalet_view
+  }
+  try {
     await supabase.rpc('record_chalet_view', { p_chalet_id: chaletId });
   } catch {
     // Graceful no-op if migration 011 is not yet applied
@@ -3356,7 +3422,7 @@ export async function fetchMyChaletIcalSettings(): Promise<
         chaletId: id,
         importUrl: String(row.import_url ?? ''),
         autoSyncEnabled: Boolean(row.auto_sync_enabled ?? true),
-        lastSyncedAt: row.last_synced_at ? String(row.last_synced_at) : null,
+        lastSyncedAt: row.last_synced_at ? String(row.last_synced_at) : undefined,
         lastSyncCount: Number(row.last_sync_count ?? 0),
       };
     }
@@ -3389,7 +3455,7 @@ export async function upsertChaletIcalSettingsRpc(params: {
         chaletId: String(row.chalet_id ?? params.chaletId),
         importUrl: String(row.import_url ?? params.importUrl),
         autoSyncEnabled: Boolean(row.auto_sync_enabled ?? true),
-        lastSyncedAt: row.last_synced_at ? String(row.last_synced_at) : null,
+        lastSyncedAt: row.last_synced_at ? String(row.last_synced_at) : undefined,
         lastSyncCount: Number(row.last_sync_count ?? 0),
       },
       error: null,
@@ -3451,7 +3517,7 @@ export async function fetchMyCoBrokeringSettings(): Promise<
   try {
     const { data, error } = await supabase
       .from('chalet_cobrokering')
-      .select('chalet_id, is_enabled, commission_percent, broker_note, contact_phone')
+      .select('chalet_id, owner_id, is_enabled, commission_percent, broker_note, contact_phone')
       .eq('owner_id', user.id);
 
     if (error) {
@@ -3463,10 +3529,11 @@ export async function fetchMyCoBrokeringSettings(): Promise<
       if (!id) continue;
       map[id] = {
         chaletId: id,
+        ownerId: String(row.owner_id ?? user.id),
         isEnabled: Boolean(row.is_enabled),
         commissionPercent: Number(row.commission_percent ?? 5),
         brokerNote: String(row.broker_note ?? ''),
-        contactPhone: row.contact_phone ? String(row.contact_phone) : undefined,
+        contactPhone: row.contact_phone ? String(row.contact_phone) : '',
       };
     }
     return { data: map, error: null };
@@ -3501,10 +3568,11 @@ export async function upsertChaletCoBrokeringRpc(params: {
     return {
       data: {
         chaletId: String(row.chalet_id ?? params.chaletId),
+        ownerId: String(row.owner_id ?? ''),
         isEnabled: Boolean(row.is_enabled),
         commissionPercent: Number(row.commission_percent ?? params.commissionPercent),
         brokerNote: String(row.broker_note ?? params.brokerNote),
-        contactPhone: row.contact_phone ? String(row.contact_phone) : undefined,
+        contactPhone: row.contact_phone ? String(row.contact_phone) : '',
       },
       error: null,
     };
@@ -3548,10 +3616,11 @@ export async function fetchCoBrokeringMarketplace(
         chalet: unit,
         setting: {
           chaletId,
+          ownerId: String(row.owner_id ?? ''),
           isEnabled: Boolean(row.is_enabled),
           commissionPercent: Number(row.commission_percent ?? 5),
           brokerNote: String(row.broker_note ?? ''),
-          contactPhone: row.contact_phone ? String(row.contact_phone) : undefined,
+          contactPhone: row.contact_phone ? String(row.contact_phone) : '',
         },
       });
     }
