@@ -21,6 +21,9 @@ function sanitizeApiKey(raw: string | undefined): string {
 }
 
 function buildGeminiUrl(model: string, apiKey: string): string {
+  if (apiKey.startsWith('AQ.')) {
+    return `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  }
   return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
 }
 
