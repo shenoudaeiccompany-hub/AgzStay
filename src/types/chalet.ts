@@ -45,7 +45,7 @@ export interface AdvertiserProfileTarget {
 
 export type ListingAvailabilityStatus = 'active' | 'hidden' | 'rented' | 'pending_review';
 
-export type SortOption = 'featured' | 'price-asc' | 'price-desc' | 'rating-desc';
+export type SortOption = 'featured' | 'newest' | 'price-asc' | 'price-desc' | 'rating-desc';
 
 export type ViewMode = 'grid' | 'map';
 
@@ -190,9 +190,12 @@ export interface FilterState {
   advertiserRole: AdvertiserRoleLabel | 'الكل';
   guestPolicy: GuestPolicyFilter;
   proximity: ProximityFilter;
+  minPrice: number | null;
   maxPrice: number | null;
   minBedrooms: number | null;
+  minBathrooms: number | null;
   minGuests: number | null;
+  minRating: number | null;
   amenities: AmenityId[];
   verifiedOnly: boolean;
   instantAvailability: boolean;

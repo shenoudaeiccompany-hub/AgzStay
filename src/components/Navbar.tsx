@@ -1,46 +1,59 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, CalendarCheck2, CheckCheck, Heart, Home, Menu, MessageSquareDot, ShieldCheck, X } from 'lucide-react';
+import {
+  Bell,
+  CalendarCheck2,
+  CheckCheck,
+  Globe,
+  Heart,
+  Home,
+  LogIn,
+  Menu,
+  MessageSquareDot,
+  PlusCircle,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
 import {
   fetchMyNotifications,
+  fetchMyProfile,
   getCurrentAuthUser,
   markAllNotificationsRead,
   markNotificationRead,
   onAuthStateChange,
 } from '@/services/agzstayRepository';
-import type { AuthUserSummary, NotificationType, RouteSection, UserNotificationRecord } from '@/types/chalet';
+import type {
+  AuthUserSummary,
+  NotificationType,
+  RouteSection,
+  UserNotificationRecord,
+  UserProfile,
+} from '@/types/chalet';
+import { useLanguage } from '@/utils/useLanguage';
 
 interface NavbarProps {
   activeSection: RouteSection;
   favoritesCount: number;
   favoritesOnly: boolean;
   onNavigate: (section: RouteSection) => void;
+  onBrowseProperties?: () => void;
   onToggleFavoritesOnly: () => void;
   onResetHome: () => void;
 }
 
-const NAV_LINKS: { id: RouteSection; label: string; href: string }[] = [
-  { id: 'home', label: 'الرئيسية', href: '/' },
-  { id: 'bookings', label: 'حجوزاتي', href: '/bookings' },
-  { id: 'support', label: 'المساعدة والدعم', href: '/support' },
-  { id: 'pricing', label: 'الباقات', href: '/pricing' },
-  { id: 'owner', label: 'بوابة المعلن', href: '/owner' },
-  { id: 'admin', label: 'الإدارة', href: '/admin' },
-];
-
-function getNotificationBadgeLabel(type: NotificationType): string {
+function getNotificationBadgeLabel(type: NotificationType, lang: 'ar' | 'en'): string {
   switch (type) {
     case 'inquiry':
-      return 'استفسار عميل';
+      return lang === 'en' ? 'Inquiry' : 'استفسار عميل';
     case 'booking':
-      return 'حجز';
+      return lang === 'en' ? 'Booking' : 'حجز';
     case 'subscription':
-      return 'اشتراك';
+      return lang === 'en' ? 'Plan' : 'اشتراك';
     case 'verification':
-      return 'توثيق';
+      return lang === 'en' ? 'Verification' : 'توثيق';
     case 'report':
-      return 'بلاغ';
+      return lang === 'en' ? 'Report' : 'بلاغ';
     default:
-      return 'تنبيه';
+      return lang === 'en' ? 'Alert' : 'تنبيه';
   }
 }
 
@@ -49,11 +62,16 @@ export function Navbar({
   favoritesCount,
   favoritesOnly,
   onNavigate,
+  onBrowseProperties,
   onToggleFavoritesOnly,
   onResetHome,
 }: NavbarProps) {
+  const { lang, toggleLang } = useLanguage();
+  const isEn = lang === 'en';
+
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [authUser, setAuthUser] = useState<AuthUserSummary | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
   const [notifications, setNotifications] = useState<UserNotificationRecord[]>([]);
   const [notifOpen, setNotifOpen] = useState(false);
   const notifContainerRef = useRef<HTMLDivElement | null>(null);
@@ -65,6 +83,13 @@ export function Navbar({
     }
   }, []);
 
+  const loadProfile = useCallback(async () => {
+    const res = await fetchMyProfile();
+    if (!res.error) {
+      setProfile(res.data ?? null);
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
     const init = async () => {
@@ -72,7 +97,9 @@ export function Navbar({
       if (!active) return;
       setAuthUser(user);
       if (user) {
-        await loadNotifications();
+        await Promise.all([loadNotifications(), loadProfile()]);
+      } else {
+        setProfile(null);
       }
     };
     void init();
@@ -81,7 +108,9 @@ export function Navbar({
       setAuthUser(user);
       if (user) {
         void loadNotifications();
+        void loadProfile();
       } else {
+        setProfile(null);
         setNotifications([]);
         setNotifOpen(false);
       }
@@ -91,7 +120,7 @@ export function Navbar({
       active = false;
       unsubscribe();
     };
-  }, [loadNotifications]);
+  }, [loadNotifications, loadProfile]);
 
   useEffect(() => {
     if (!notifOpen) return;
@@ -119,6 +148,16 @@ export function Navbar({
     }
   };
 
+  const handleBrowseClick = () => {
+    setMobileMenuOpen(false);
+    setNotifOpen(false);
+    if (onBrowseProperties) {
+      onBrowseProperties();
+    } else {
+      onNavigate('home');
+    }
+  };
+
   const handleNotificationClick = async (item: UserNotificationRecord) => {
     if (!item.isRead) {
       setNotifications((prev) =>
@@ -137,57 +176,133 @@ export function Navbar({
     await markAllNotificationsRead();
   };
 
+  const navItems: {
+    key: string;
+    label: string;
+    href: string;
+    active: boolean;
+    onClick: () => void;
+    highlight?: boolean;
+  }[] = [
+    {
+      key: 'home',
+      label: isEn ? 'Home' : 'الرئيسية',
+      href: '/',
+      active: activeSection === 'home' && !favoritesOnly,
+      onClick: () => handleNavClick('home'),
+    },
+    {
+      key: 'browse',
+      label: isEn ? 'Browse Units' : 'تصفح الوحدات',
+      href: '/#listings-section',
+      active: false,
+      onClick: handleBrowseClick,
+    },
+    {
+      key: 'owner',
+      label: authUser
+        ? isEn
+          ? 'Advertiser Dashboard'
+          : 'لوحة المعلن'
+        : isEn
+        ? 'Add Listing'
+        : 'أضف وحدتك',
+      href: '/owner',
+      active: activeSection === 'owner',
+      onClick: () => handleNavClick('owner'),
+      highlight: !authUser,
+    },
+    {
+      key: 'bookings',
+      label: isEn ? 'My Bookings' : 'حجوزاتي',
+      href: '/bookings',
+      active: activeSection === 'bookings',
+      onClick: () => handleNavClick('bookings'),
+    },
+    {
+      key: 'pricing',
+      label: isEn ? 'Packages' : 'الباقات',
+      href: '/pricing',
+      active: activeSection === 'pricing',
+      onClick: () => handleNavClick('pricing'),
+    },
+  ];
+
+  if (profile?.role === 'admin') {
+    navItems.push({
+      key: 'admin',
+      label: isEn ? 'Admin' : 'الإدارة',
+      href: '/admin',
+      active: activeSection === 'admin',
+      onClick: () => handleNavClick('admin'),
+    });
+  }
+
   return (
-    <header className="sticky top-0 z-40 border-b border-stone-200/70 bg-[#FAF9F6]/90 backdrop-blur-md">
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
-        {/* Minimalist AgzStay Brand */}
+    <header className="sticky top-0 z-40 border-b border-stone-200/80 bg-[#FAF9F6]/95 backdrop-blur-md">
+      <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+        {/* AgzStay Brand */}
         <button
           type="button"
           onClick={() => handleNavClick('home')}
-          className="flex items-center gap-3 text-right transition hover:opacity-90 focus:outline-none"
+          className="flex shrink-0 items-center gap-2.5 text-start transition hover:opacity-90 focus:outline-none"
         >
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#1E3A5F] text-white shadow-xs">
-            <Home className="h-5 w-5 text-[#C5A880]" />
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#0B3954] text-white shadow-xs">
+            <Home className="h-5 w-5 text-[#D4A373]" />
           </div>
           <div className="flex flex-col">
-            <div className="flex items-baseline gap-2">
-              <span className="text-lg font-bold tracking-tight text-[#1E3A5F] sm:text-xl">
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-lg font-bold tracking-tight text-[#0B3954] sm:text-xl">
                 AgzStay
               </span>
-              <span className="text-xs font-semibold text-[#C5A880]">إجازة ستاي</span>
+              <span className="text-xs font-semibold text-[#D4A373]">إجازة ستاي</span>
             </div>
-            <span className="hidden text-[11px] font-medium text-[#6B7280] sm:block">
-              دليل الإيجار الهادئ في مصر
+            <span className="hidden text-[11px] font-medium text-[#6B7280] lg:block">
+              {isEn ? 'Coastal Stays & Direct Rentals' : 'مصايف وإيجار مباشر في مصر'}
             </span>
           </div>
         </button>
 
-        {/* Clean Desktop Links */}
-        <nav className="hidden items-center gap-1.5 md:flex" aria-label="التنقل الرئيسي">
-          {NAV_LINKS.map((link) => {
-            const isActive = activeSection === link.id;
-            return (
-              <a
-                key={link.id}
-                href={link.href}
-                onClick={(e) => {
-                  e.preventDefault();
-                  handleNavClick(link.id);
-                }}
-                className={`rounded-xl px-4 py-2 text-sm font-semibold transition ${
-                  isActive
-                    ? 'bg-[#1E3A5F] text-white shadow-xs'
-                    : 'text-[#1F2937] hover:bg-white hover:text-[#1E3A5F]'
-                }`}
-              >
-                {link.label}
-              </a>
-            );
-          })}
+        {/* Single Clean Desktop Navigation */}
+        <nav
+          className="hidden items-center gap-1 md:flex"
+          aria-label={isEn ? 'Main Navigation' : 'التنقل الرئيسي'}
+        >
+          {navItems.map((item) => (
+            <a
+              key={item.key}
+              href={item.href}
+              onClick={(e) => {
+                e.preventDefault();
+                item.onClick();
+              }}
+              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition lg:text-sm ${
+                item.active
+                  ? 'bg-[#0B3954] text-white shadow-xs'
+                  : item.highlight
+                  ? 'border border-[#D4A373]/70 bg-[#FAF6F0] text-[#0B3954] hover:border-[#D4A373] hover:bg-[#F5EFE4]'
+                  : 'text-[#1F2937] hover:bg-white hover:text-[#0B3954]'
+              }`}
+            >
+              {item.highlight && <PlusCircle className="h-3.5 w-3.5 text-[#D4A373]" />}
+              <span>{item.label}</span>
+            </a>
+          ))}
         </nav>
 
-        {/* Notifications, Favorites & Mobile Trigger */}
+        {/* Utility Controls: Auth, Notifications, Favorites, Language, Mobile Trigger */}
         <div className="flex items-center gap-2">
+          {!authUser && (
+            <button
+              type="button"
+              onClick={() => handleNavClick('owner')}
+              className="hidden min-h-[40px] items-center gap-1.5 rounded-xl border border-stone-200/80 bg-white px-3 py-1.5 text-xs font-bold text-[#0B3954] shadow-2xs transition hover:border-[#0B3954] sm:inline-flex"
+            >
+              <LogIn className="h-3.5 w-3.5 text-[#D4A373]" />
+              <span>{isEn ? 'Sign In' : 'تسجيل الدخول'}</span>
+            </button>
+          )}
+
           {authUser && (
             <div ref={notifContainerRef} className="relative">
               <button
@@ -197,12 +312,12 @@ export function Navbar({
                   setNotifOpen(next);
                   if (next) void loadNotifications();
                 }}
-                aria-label="الإشعارات"
+                aria-label={isEn ? 'Notifications' : 'الإشعارات'}
                 aria-expanded={notifOpen}
                 className={`relative flex h-10 w-10 items-center justify-center rounded-xl border transition ${
                   notifOpen
-                    ? 'border-[#C5A880] bg-[#C5A880]/15 text-[#1E3A5F]'
-                    : 'border-stone-200/70 bg-white text-[#1E3A5F] shadow-xs hover:border-stone-300'
+                    ? 'border-[#D4A373] bg-[#D4A373]/15 text-[#0B3954]'
+                    : 'border-stone-200/80 bg-white text-[#0B3954] shadow-2xs hover:border-stone-300'
                 }`}
               >
                 <Bell className="h-4 w-4" />
@@ -215,13 +330,17 @@ export function Navbar({
 
               {notifOpen && (
                 <div
-                  className="absolute left-0 mt-2 w-80 max-w-[90vw] overflow-hidden rounded-2xl border border-stone-200/80 bg-white shadow-xl"
+                  className={`absolute mt-2 w-80 max-w-[90vw] overflow-hidden rounded-2xl border border-stone-200/80 bg-white shadow-xl ${
+                    isEn ? 'right-0' : 'left-0'
+                  }`}
                   role="region"
-                  aria-label="قائمة الإشعارات"
+                  aria-label={isEn ? 'Notifications List' : 'قائمة الإشعارات'}
                 >
                   <div className="flex items-center justify-between border-b border-stone-100 px-4 py-3">
-                    <span className="text-xs font-bold text-[#1E3A5F]">
-                      الإشعارات ({unreadCount.toLocaleString('ar-EG')} غير مقروء)
+                    <span className="text-xs font-bold text-[#0B3954]">
+                      {isEn
+                        ? `Notifications (${unreadCount} unread)`
+                        : `الإشعارات (${unreadCount.toLocaleString('ar-EG')} غير مقروء)`}
                     </span>
                     {unreadCount > 0 && (
                       <button
@@ -230,14 +349,14 @@ export function Navbar({
                         className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:underline"
                       >
                         <CheckCheck className="h-3.5 w-3.5" />
-                        <span>تحديد الكل كمقروء</span>
+                        <span>{isEn ? 'Mark all read' : 'تحديد الكل كمقروء'}</span>
                       </button>
                     )}
                   </div>
 
                   {notifications.length === 0 ? (
                     <div className="px-4 py-8 text-center text-xs text-[#6B7280]">
-                      لا توجد إشعارات جديدة لحسابك حالياً.
+                      {isEn ? 'No new notifications.' : 'لا توجد إشعارات جديدة لحسابك حالياً.'}
                     </div>
                   ) : (
                     <ul className="max-h-80 divide-y divide-stone-100 overflow-y-auto">
@@ -246,18 +365,18 @@ export function Navbar({
                           <button
                             type="button"
                             onClick={() => void handleNotificationClick(item)}
-                            className={`w-full px-4 py-3 text-right transition hover:bg-[#FAF9F6] ${
+                            className={`w-full px-4 py-3 text-start transition hover:bg-[#FAF9F6] ${
                               item.isRead ? 'bg-white' : 'bg-[#FAF6F0]/70'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1E3A5F]">
+                              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0B3954]">
                                 {item.type === 'inquiry' ? (
                                   <MessageSquareDot className="h-3.5 w-3.5 shrink-0 text-amber-600" />
                                 ) : item.type === 'booking' ? (
                                   <CalendarCheck2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
                                 ) : (
-                                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#C5A880]" />
+                                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#D4A373]" />
                                 )}
                                 <span>{item.title}</span>
                               </span>
@@ -270,11 +389,11 @@ export function Navbar({
                                         : 'bg-emerald-100 text-emerald-800'
                                     }`}
                                   >
-                                    {getNotificationBadgeLabel(item.type)}
+                                    {getNotificationBadgeLabel(item.type, lang)}
                                   </span>
                                 )}
                                 {!item.isRead && (
-                                  <span className="h-2 w-2 shrink-0 rounded-full bg-[#C5A880]" />
+                                  <span className="h-2 w-2 shrink-0 rounded-full bg-[#D4A373]" />
                                 )}
                               </div>
                             </div>
@@ -297,21 +416,21 @@ export function Navbar({
               onNavigate('home');
               onToggleFavoritesOnly();
             }}
-            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition ${
+            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
               favoritesOnly && activeSection === 'home'
-                ? 'border-[#C5A880] bg-[#C5A880]/15 text-[#1E3A5F]'
-                : 'border-stone-200/70 bg-white text-[#1F2937] shadow-xs hover:border-stone-300'
+                ? 'border-[#D4A373] bg-[#D4A373]/15 text-[#0B3954]'
+                : 'border-stone-200/80 bg-white text-[#1F2937] shadow-2xs hover:border-stone-300'
             }`}
-            aria-label="المفضلة"
+            aria-label={isEn ? 'Favorites' : 'المفضلة'}
           >
             <Heart
               className={`h-4 w-4 ${
-                favoritesOnly ? 'fill-[#C5A880] text-[#C5A880]' : 'text-[#6B7280]'
+                favoritesOnly ? 'fill-[#D4A373] text-[#D4A373]' : 'text-[#6B7280]'
               }`}
             />
-            <span className="hidden sm:inline">المفضلة</span>
+            <span className="hidden lg:inline">{isEn ? 'Saved' : 'المفضلة'}</span>
             {favoritesCount > 0 && (
-              <span className="rounded-full bg-[#FAF9F6] px-1.5 py-0.5 text-[11px] font-bold text-[#1E3A5F]">
+              <span className="rounded-full bg-[#FAF9F6] px-1.5 py-0.5 text-[11px] font-bold text-[#0B3954]">
                 {favoritesCount}
               </span>
             )}
@@ -319,43 +438,61 @@ export function Navbar({
 
           <button
             type="button"
+            onClick={toggleLang}
+            data-testid="language-switcher-btn"
+            aria-label={isEn ? 'Switch to Arabic' : 'التبديل إلى الإنجليزية'}
+            className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-stone-200/80 bg-white px-2.5 py-1.5 text-xs font-bold text-[#0B3954] shadow-2xs transition hover:border-[#D4A373]"
+          >
+            <Globe className="h-3.5 w-3.5 text-[#D4A373]" />
+            <span>{isEn ? 'عربي' : 'EN'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setMobileMenuOpen((prev) => !prev)}
-            aria-label="فتح القائمة"
+            aria-label={isEn ? 'Open Menu' : 'فتح القائمة'}
             aria-expanded={mobileMenuOpen}
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-stone-200/70 bg-white text-[#1E3A5F] shadow-xs transition hover:bg-stone-50 md:hidden"
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-stone-200/80 bg-white text-[#0B3954] shadow-2xs transition hover:bg-stone-50 md:hidden"
           >
             {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
           </button>
         </div>
       </div>
 
-      {/* Clean Mobile Dropdown */}
+      {/* Responsive Mobile Navigation Drawer */}
       {mobileMenuOpen && (
         <nav
-          className="border-t border-stone-200/70 bg-white/95 px-4 py-3 backdrop-blur-md md:hidden"
-          aria-label="قائمة الجوال"
+          className="border-t border-stone-200/80 bg-white/95 px-4 py-3 backdrop-blur-md md:hidden"
+          aria-label={isEn ? 'Mobile Menu' : 'قائمة الجوال'}
         >
           <div className="flex flex-col gap-1.5">
-            {NAV_LINKS.map((link) => {
-              const isActive = activeSection === link.id;
-              return (
-                <a
-                  key={link.id}
-                  href={link.href}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    handleNavClick(link.id);
-                  }}
-                  className={`rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
-                    isActive
-                      ? 'bg-[#1E3A5F] text-white'
-                      : 'text-[#1F2937] hover:bg-[#FAF9F6]'
-                  }`}
-                >
-                  {link.label}
-                </a>
-              );
-            })}
+            {navItems.map((item) => (
+              <a
+                key={item.key}
+                href={item.href}
+                onClick={(e) => {
+                  e.preventDefault();
+                  item.onClick();
+                }}
+                className={`flex min-h-[44px] items-center rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
+                  item.active
+                    ? 'bg-[#0B3954] text-white'
+                    : 'text-[#1F2937] hover:bg-[#FAF9F6]'
+                }`}
+              >
+                {item.label}
+              </a>
+            ))}
+            {!authUser && (
+              <button
+                type="button"
+                onClick={() => handleNavClick('owner')}
+                className="mt-1 flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#0B3954]/20 bg-[#FAF6F0] px-4 py-2.5 text-sm font-bold text-[#0B3954]"
+              >
+                <LogIn className="h-4 w-4 text-[#D4A373]" />
+                <span>{isEn ? 'Sign In / Register' : 'تسجيل الدخول / حساب جديد'}</span>
+              </button>
+            )}
           </div>
         </nav>
       )}

@@ -14,6 +14,7 @@ import repoSource from '@/services/agzstayRepository.ts?raw';
 
 import adminDashboardSource from '@/components/AdminDashboard.tsx?raw';
 import advertiserProfileSource from '@/components/AdvertiserProfilePage.tsx?raw';
+import appSource from '@/App.tsx?raw';
 import heroSearchSource from '@/components/HeroSearch.tsx?raw';
 import myBookingsSource from '@/components/MyBookingsPage.tsx?raw';
 import navbarSource from '@/components/Navbar.tsx?raw';
@@ -210,7 +211,8 @@ describe('006_secure_v2.sql security & concurrency invariants', () => {
     expect(adminDashboardSource).toContain('adminReviewOwnerVerificationRpc');
     expect(adminDashboardSource).toContain('adminReviewListingReportRpc');
     expect(propertyDetailSource).toContain('submitListingReportRpc');
-    expect(heroSearchSource).toContain('onRentalSegmentChange');
+    expect(heroSearchSource).toContain('rentalSegment');
+    expect(heroSearchSource).toContain('onApplyFilters');
   });
 
   it('enforces flexible pricing, review rate limits, and notification RLS invariants in 009 and UI', () => {
@@ -238,8 +240,8 @@ describe('006_secure_v2.sql security & concurrency invariants', () => {
       }
     }
 
-    expect(heroSearchSource).toContain('onVerifiedOnlyChange');
-    expect(heroSearchSource).toContain('rating-desc');
+    expect(heroSearchSource).toContain('verifiedOnly');
+    expect(appSource).toContain('rating-desc');
     expect(propertyDetailSource).toContain('submitChaletReviewRpc');
     expect(propertyDetailSource).toContain('similarChalets');
     expect(ownerPortalSource).toContain('upsertChaletPricingRule');
@@ -309,7 +311,7 @@ describe('006_secure_v2.sql security & concurrency invariants', () => {
 
     expect(heroSearchSource).toContain('GUEST_POLICY_OPTIONS');
     expect(heroSearchSource).toContain('PROXIMITY_OPTIONS');
-    expect(heroSearchSource).toContain('ESSENTIAL_FILTER_AMENITIES');
+    expect(heroSearchSource).toContain('AMENITIES');
 
     expect(propertyDetailSource).toContain('InlineAvailabilityCalendar');
     expect(propertyDetailSource).toContain('buildSmartWhatsAppInquiryMessage');

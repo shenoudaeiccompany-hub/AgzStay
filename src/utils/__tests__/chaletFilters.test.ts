@@ -6,15 +6,19 @@ import {
 } from '@/utils/bookingPricing';
 import {
   DEFAULT_FILTERS,
+  buildFilterSearchQuery,
   computeHeroFilterFacetCounts,
   extractChaletFeesFromRules,
   filterAndSortChalets,
   formatArabicUnitCount,
   formatExtraFeeRuleLines,
+  hasActiveSearchFilters,
   isAdvertiserMatch,
   matchesGuestPolicy,
   matchesProximity,
+  parseFiltersFromSearch,
   resolveChaletGuestPolicy,
+  sanitizePriceBounds,
 } from '@/utils/chaletFilters';
 
 function makeUnit(overrides: Partial<Chalet> = {}): Chalet {
@@ -293,5 +297,83 @@ describe('Egyptian market filters, extra fees, verified host matching, and smart
     expect(counts.minBedrooms['4']).toBe(0);
     expect(counts.minGuests['6']).toBe(1);
     expect(counts.minGuests['8']).toBe(0);
+  });
+
+  it('filters by minPrice, maxPrice, minBathrooms, minRating and sorts by newest createdAt', () => {
+    const units = [
+      makeUnit({
+        id: 'old-cheap',
+        pricePerNight: 1200,
+        bathrooms: 1,
+        ratingAvg: 3.9,
+        createdAt: '2026-01-10T10:00:00Z',
+        isFeatured: true,
+      }),
+      makeUnit({
+        id: 'mid-new',
+        pricePerNight: 2800,
+        bathrooms: 2,
+        ratingAvg: 4.6,
+        createdAt: '2026-06-15T10:00:00Z',
+        isFeatured: false,
+      }),
+      makeUnit({
+        id: 'expensive-newest',
+        pricePerNight: 6500,
+        bathrooms: 3,
+        ratingAvg: 4.9,
+        createdAt: '2026-07-01T10:00:00Z',
+        isFeatured: false,
+      }),
+    ];
+
+    const filtered = filterAndSortChalets(
+      units,
+      {
+        ...DEFAULT_FILTERS,
+        minPrice: 2000,
+        maxPrice: 7000,
+        minBathrooms: 2,
+        minRating: 4.5,
+        sortBy: 'newest',
+      },
+      []
+    );
+
+    expect(filtered.map((u) => u.id)).toEqual(['expensive-newest', 'mid-new']);
+  });
+
+  it('sanitizes reversed price bounds, detects active filters, and round-trips URL query params', () => {
+    expect(sanitizePriceBounds(5000, 1500)).toEqual({
+      minPrice: 1500,
+      maxPrice: 5000,
+      swapped: true,
+    });
+    expect(sanitizePriceBounds(-100, 3000)).toEqual({
+      minPrice: null,
+      maxPrice: 3000,
+      swapped: false,
+    });
+
+    expect(hasActiveSearchFilters(DEFAULT_FILTERS)).toBe(false);
+
+    const populated = {
+      ...DEFAULT_FILTERS,
+      rentalSegment: 'vacation' as const,
+      governorate: 'مطروح',
+      minPrice: 1500,
+      maxPrice: 5000,
+      minBedrooms: 2,
+      minBathrooms: 2,
+      minRating: 4.5,
+      verifiedOnly: true,
+      amenities: ['ac' as const, 'wifi' as const],
+      sortBy: 'newest' as const,
+    };
+
+    expect(hasActiveSearchFilters(populated)).toBe(true);
+    const query = buildFilterSearchQuery(populated);
+    expect(parseFiltersFromSearch(query)).toEqual(populated);
+    expect(buildFilterSearchQuery(DEFAULT_FILTERS)).toBe('');
   });
 });

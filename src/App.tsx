@@ -1,15 +1,23 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Building2,
+  ArrowUpDown,
+  BadgeCheck,
+  Calculator,
   CalendarCheck2,
+  ChevronLeft,
   Home,
+  LayoutGrid,
+  Map as MapIcon,
   MapPin,
   MessageCircle,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
+  Star,
   Umbrella,
+  X,
 } from 'lucide-react';
 import { HeroSearch } from '@/components/HeroSearch';
 import { Navbar } from '@/components/Navbar';
@@ -20,7 +28,7 @@ import {
   CompareChaletsModal,
   CompareFloatingBar,
 } from '@/components/CompareChaletsModal';
-import { INITIAL_CHALETS } from '@/data/chalets';
+import { INITIAL_CHALETS, formatEGP } from '@/data/chalets';
 import { useUrlRouting } from '@/hooks/useUrlRouting';
 import { getSupabaseConfigStatus, isSupabaseConfigured } from '@/lib/supabase';
 import {
@@ -33,14 +41,8 @@ import {
 } from '@/services/agzstayRepository';
 import type {
   AdvertiserProfileTarget,
-  AdvertiserRoleLabel,
-  AmenityId,
   Chalet,
   FilterState,
-  GuestPolicyFilter,
-  PropertyType,
-  ProximityFilter,
-  RentalSegment,
   SortOption,
   ViewMode,
 } from '@/types/chalet';
@@ -51,8 +53,11 @@ import {
 import { buildBrokerSlug, resolveBrokerTargetFromSlug } from '@/utils/brokerCatalog';
 import {
   DEFAULT_FILTERS,
+  buildFilterSearchQuery,
   filterAndSortChalets,
   findNearbySimilarAlternatives,
+  hasActiveSearchFilters,
+  parseFiltersFromSearch,
 } from '@/utils/chaletFilters';
 import { applyLocalDemoRatingsToChalets } from '@/utils/chaletRatings';
 import {
@@ -60,6 +65,7 @@ import {
   applyDynamicChaletMeta,
   resetDefaultMeta,
 } from '@/utils/dynamicMeta';
+import { useLanguage } from '@/utils/useLanguage';
 
 const PropertyDetailPage = lazy(() =>
   import('@/components/PropertyDetailPage').then((m) => ({ default: m.PropertyDetailPage }))
@@ -152,13 +158,19 @@ export function App() {
     }
   });
 
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
+
   const [favorites, setFavorites] = useState<string[]>(() =>
     loadLocalJson<string[]>(agzstayStorageKeys.favorites, [])
   );
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [isCompareModalOpen, setIsCompareModalOpen] = useState(false);
   const [compareNotice, setCompareNotice] = useState('');
-  const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
+  const [filters, setFilters] = useState<FilterState>(() =>
+    parseFiltersFromSearch(typeof window !== 'undefined' ? window.location.search : '')
+  );
+  const [showAllListings, setShowAllListings] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
 
   useEffect(() => saveLocalJson(agzstayStorageKeys.favorites, favorites), [favorites]);
@@ -170,6 +182,28 @@ export function App() {
   useEffect(() => {
     setVisibleCount(CHALETS_PAGE_SIZE);
   }, [filters]);
+
+  // Synchronize filter state with URL query parameters on homepage without clobbering detail routes
+  useEffect(() => {
+    if (activeSection !== 'home' || selectedChaletId || selectedHostKey) return;
+    try {
+      if (window.location.pathname !== '/') return;
+      const nextSearch = buildFilterSearchQuery(filters);
+      if (window.location.search !== nextSearch) {
+        window.history.replaceState(null, '', `/${nextSearch}${window.location.hash || ''}`);
+      }
+    } catch {
+      // ignore embedded history errors
+    }
+  }, [activeSection, filters, selectedChaletId, selectedHostKey]);
+
+  useEffect(() => {
+    const onPop = () => {
+      setFilters(parseFiltersFromSearch(window.location.search));
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
 
   const loadChalets = useCallback(
     async (initial = false, options?: { force?: boolean }) => {
@@ -374,82 +408,330 @@ export function App() {
 
   const popularDestinations = useMemo(() => {
     const activeUnits = allDisplayChalets.filter((c) => c.availabilityStatus === 'active');
+    const findImage = (matcher: (c: Chalet) => boolean, fallback: string) =>
+      activeUnits.find((c) => matcher(c) && c.images[0])?.images[0] || fallback;
+
+    const northCoastUnits = activeUnits.filter((c) => c.city.includes('الساحل الشمالي'));
+    const alameinUnits = activeUnits.filter(
+      (c) => c.areaOrVillage.includes('العلمين') || c.title.includes('العلمين')
+    );
+    const sokhnaUnits = activeUnits.filter((c) => c.city === 'العين السخنة');
+    const hurghadaUnits = activeUnits.filter((c) => c.governorate === 'البحر الأحمر');
+    const rasSudrUnits = activeUnits.filter(
+      (c) => c.city === 'رأس سدر' || c.areaOrVillage.includes('رأس سدر')
+    );
+
     return [
       {
         id: 'north-coast',
-        label: 'الساحل الشمالي',
-        subtitle: 'مراسي، هاسيندا، العلمين',
-        count: activeUnits.filter((c) => c.city.includes('الساحل الشمالي')).length,
-        isMonthly: false,
-        apply: () =>
+        label: isEn ? 'North Coast' : 'الساحل الشمالي',
+        subtitle: isEn ? 'Marassi, Hacienda, Sidi Abdelrahman' : 'مراسي، هاسيندا، سيدي عبد الرحمن',
+        count: northCoastUnits.length,
+        upcoming: false,
+        image: findImage(
+          (c) => c.city.includes('الساحل الشمالي'),
+          'https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?auto=format&fit=crop&w=800&q=75'
+        ),
+        apply: () => {
+          setShowAllListings(true);
           setFilters({
             ...DEFAULT_FILTERS,
             rentalSegment: 'vacation',
             governorate: 'مطروح',
             city: 'الساحل الشمالي - العلمين وسيدي عبد الرحمن',
-          }),
+          });
+        },
         isActive: filters.governorate === 'مطروح' && filters.city.includes('الساحل الشمالي'),
       },
       {
         id: 'ain-sokhna',
-        label: 'العين السخنة',
-        subtitle: 'المونت جلالة، بورتو، ستيلا',
-        count: activeUnits.filter((c) => c.city === 'العين السخنة').length,
-        isMonthly: false,
-        apply: () =>
+        label: isEn ? 'Ain Sokhna' : 'العين السخنة',
+        subtitle: isEn ? 'Il Monte Galala, Porto, Stella' : 'المونت جلالة، بورتو، ستيلا',
+        count: sokhnaUnits.length,
+        upcoming: false,
+        image: findImage(
+          (c) => c.city === 'العين السخنة',
+          'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=800&q=75'
+        ),
+        apply: () => {
+          setShowAllListings(true);
           setFilters({
             ...DEFAULT_FILTERS,
             rentalSegment: 'vacation',
             governorate: 'السويس',
             city: 'العين السخنة',
-          }),
+          });
+        },
         isActive: filters.governorate === 'السويس' && filters.city === 'العين السخنة',
       },
       {
-        id: 'marsa-matrouh',
-        label: 'مرسى مطروح',
-        subtitle: 'عجيبة، الأبيض، وسط المدينة',
-        count: activeUnits.filter((c) => c.city === 'مرسى مطروح').length,
-        isMonthly: false,
-        apply: () =>
+        id: 'hurghada',
+        label: isEn ? 'Hurghada & El Gouna' : 'الغردقة والجونة',
+        subtitle: isEn ? 'Red Sea beaches & lagoons' : 'الممشى السياحي، سهل حشيش، الجونة',
+        count: hurghadaUnits.length,
+        upcoming: hurghadaUnits.length === 0,
+        image: findImage(
+          (c) => c.governorate === 'البحر الأحمر',
+          'https://images.unsplash.com/photo-1584132967334-10e028bd69f7?auto=format&fit=crop&w=800&q=75'
+        ),
+        apply: () => {
+          setShowAllListings(true);
+          setFilters({
+            ...DEFAULT_FILTERS,
+            rentalSegment: 'vacation',
+            governorate: 'البحر الأحمر',
+            city: 'الكل',
+          });
+        },
+        isActive: filters.governorate === 'البحر الأحمر',
+      },
+      {
+        id: 'new-alamein',
+        label: isEn ? 'New Alamein' : 'العلمين الجديدة',
+        subtitle: isEn ? 'Alamein Towers & Corniche' : 'أبراج العلمين والممشى السياحي',
+        count: alameinUnits.length,
+        upcoming: alameinUnits.length === 0,
+        image: findImage(
+          (c) => c.areaOrVillage.includes('العلمين') || c.title.includes('العلمين'),
+          'https://images.unsplash.com/photo-1512917774080-9991f1c4c750?auto=format&fit=crop&w=800&q=75'
+        ),
+        apply: () => {
+          setShowAllListings(true);
           setFilters({
             ...DEFAULT_FILTERS,
             rentalSegment: 'vacation',
             governorate: 'مطروح',
-            city: 'مرسى مطروح',
-          }),
-        isActive: filters.governorate === 'مطروح' && filters.city === 'مرسى مطروح',
+            city: 'الساحل الشمالي - العلمين وسيدي عبد الرحمن',
+            areaOrVillage: 'العلمين الجديدة',
+          });
+        },
+        isActive: filters.areaOrVillage === 'العلمين الجديدة',
       },
       {
-        id: 'sharm',
-        label: 'شرم الشيخ',
-        subtitle: 'خليج نعمة، سوهو، نبق',
-        count: activeUnits.filter((c) => c.city === 'شرم الشيخ').length,
-        isMonthly: false,
-        apply: () =>
+        id: 'ras-sudr',
+        label: isEn ? 'Ras Sudr' : 'رأس سدر',
+        subtitle: isEn ? 'Kitesurfing & Red Sea chalets' : 'لا هاسيندا، موسى كوست، بلو لاجون',
+        count: rasSudrUnits.length,
+        upcoming: rasSudrUnits.length === 0,
+        image: findImage(
+          (c) => c.governorate === 'جنوب سيناء',
+          'https://images.unsplash.com/photo-1613490493576-7fde63acd811?auto=format&fit=crop&w=800&q=75'
+        ),
+        apply: () => {
+          if (rasSudrUnits.length === 0) return;
+          setShowAllListings(true);
           setFilters({
             ...DEFAULT_FILTERS,
             rentalSegment: 'vacation',
             governorate: 'جنوب سيناء',
-            city: 'شرم الشيخ',
-          }),
-        isActive: filters.governorate === 'جنوب سيناء' && filters.city === 'شرم الشيخ',
-      },
-      {
-        id: 'monthly-apartments',
-        label: 'شقق إيجار شهري',
-        subtitle: 'سكن عائلي ومغتربين بدون عمولات',
-        count: activeUnits.filter((c) => c.propertyType === 'شقة فاضية').length,
-        isMonthly: true,
-        apply: () =>
-          setFilters({
-            ...DEFAULT_FILTERS,
-            rentalSegment: 'monthly',
-          }),
-        isActive: filters.rentalSegment === 'monthly' && filters.governorate === 'الكل',
+            city: 'رأس سدر',
+          });
+        },
+        isActive: filters.governorate === 'جنوب سيناء' && filters.city === 'رأس سدر',
       },
     ];
-  }, [allDisplayChalets, filters.city, filters.governorate, filters.rentalSegment]);
+  }, [
+    allDisplayChalets,
+    filters.areaOrVillage,
+    filters.city,
+    filters.governorate,
+    isEn,
+  ]);
+
+  const featuredHomeUnits = useMemo(() => {
+    const active = allDisplayChalets.filter((c) => c.availabilityStatus === 'active');
+    const featured = active.filter((c) => c.isFeatured);
+    return featured.slice(0, 3);
+  }, [allDisplayChalets]);
+
+  const latestHomeUnits = useMemo(() => {
+    const active = allDisplayChalets.filter((c) => c.availabilityStatus === 'active');
+    const featuredIds = new Set(featuredHomeUnits.map((c) => c.id));
+    const sortedByDate = [...active].sort((a, b) => {
+      const tsA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const tsB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return tsB - tsA;
+    });
+    const nonFeaturedFirst = sortedByDate.filter((c) => !featuredIds.has(c.id));
+    return (nonFeaturedFirst.length >= 3 ? nonFeaturedFirst : sortedByDate).slice(0, 3);
+  }, [allDisplayChalets, featuredHomeUnits]);
+
+  const hasActiveFilters = useMemo(() => hasActiveSearchFilters(filters), [filters]);
+  const isBrowseMode =
+    hasActiveFilters || showAllListings || viewMode === 'map' || filters.favoritesOnly;
+
+  const activeFilterChips = useMemo(() => {
+    const chips: { key: string; label: string; onRemove: () => void }[] = [];
+    if (filters.favoritesOnly) {
+      chips.push({
+        key: 'fav',
+        label: isEn ? 'Saved Only' : 'المفضلة فقط',
+        onRemove: () => setFilters((prev) => ({ ...prev, favoritesOnly: false })),
+      });
+    }
+    if (filters.rentalSegment !== 'all') {
+      chips.push({
+        key: 'seg',
+        label:
+          filters.rentalSegment === 'vacation'
+            ? isEn
+              ? 'Daily / Holiday'
+              : 'يومي / مصيفي'
+            : isEn
+            ? 'Monthly'
+            : 'إيجار شهري',
+        onRemove: () => setFilters((prev) => ({ ...prev, rentalSegment: 'all' })),
+      });
+    }
+    if (filters.governorate !== 'الكل') {
+      chips.push({
+        key: 'gov',
+        label: filters.governorate,
+        onRemove: () =>
+          setFilters((prev) => ({
+            ...prev,
+            governorate: 'الكل',
+            city: 'الكل',
+            areaOrVillage: 'الكل',
+          })),
+      });
+    }
+    if (filters.city !== 'الكل') {
+      chips.push({
+        key: 'city',
+        label: filters.city,
+        onRemove: () =>
+          setFilters((prev) => ({ ...prev, city: 'الكل', areaOrVillage: 'الكل' })),
+      });
+    }
+    if (filters.areaOrVillage !== 'الكل') {
+      chips.push({
+        key: 'area',
+        label: filters.areaOrVillage,
+        onRemove: () => setFilters((prev) => ({ ...prev, areaOrVillage: 'الكل' })),
+      });
+    }
+    if (filters.searchQuery.trim()) {
+      chips.push({
+        key: 'q',
+        label: `"${filters.searchQuery.trim()}"`,
+        onRemove: () => setFilters((prev) => ({ ...prev, searchQuery: '' })),
+      });
+    }
+    if (filters.propertyType !== 'الكل') {
+      chips.push({
+        key: 'type',
+        label: filters.propertyType,
+        onRemove: () => setFilters((prev) => ({ ...prev, propertyType: 'الكل' })),
+      });
+    }
+    if (filters.minPrice !== null || filters.maxPrice !== null) {
+      const rangeText =
+        filters.minPrice !== null && filters.maxPrice !== null
+          ? `${formatEGP(filters.minPrice)} - ${formatEGP(filters.maxPrice)}`
+          : filters.minPrice !== null
+          ? `من ${formatEGP(filters.minPrice)}`
+          : `حتى ${formatEGP(filters.maxPrice!)}`;
+      chips.push({
+        key: 'price',
+        label: rangeText,
+        onRemove: () => setFilters((prev) => ({ ...prev, minPrice: null, maxPrice: null })),
+      });
+    }
+    if (filters.minBedrooms !== null) {
+      chips.push({
+        key: 'beds',
+        label: `${filters.minBedrooms}+ غرف`,
+        onRemove: () => setFilters((prev) => ({ ...prev, minBedrooms: null })),
+      });
+    }
+    if (filters.minBathrooms !== null) {
+      chips.push({
+        key: 'baths',
+        label: `${filters.minBathrooms}+ حمام`,
+        onRemove: () => setFilters((prev) => ({ ...prev, minBathrooms: null })),
+      });
+    }
+    if (filters.minGuests !== null) {
+      chips.push({
+        key: 'guests',
+        label: `${filters.minGuests}+ أفراد`,
+        onRemove: () => setFilters((prev) => ({ ...prev, minGuests: null })),
+      });
+    }
+    if (filters.minRating !== null) {
+      chips.push({
+        key: 'rating',
+        label: `${filters.minRating}+ ★`,
+        onRemove: () => setFilters((prev) => ({ ...prev, minRating: null })),
+      });
+    }
+    if (filters.verifiedOnly) {
+      chips.push({
+        key: 'verified',
+        label: isEn ? 'Verified Only' : 'موثقون فقط',
+        onRemove: () => setFilters((prev) => ({ ...prev, verifiedOnly: false })),
+      });
+    }
+    if (filters.instantAvailability) {
+      chips.push({
+        key: 'instant',
+        label: isEn ? 'Instant Booking' : 'حجز فوري',
+        onRemove: () => setFilters((prev) => ({ ...prev, instantAvailability: false })),
+      });
+    }
+    if (filters.proximity !== 'all') {
+      chips.push({
+        key: 'view',
+        label:
+          filters.proximity === 'beachfront'
+            ? 'صف أول على البحر'
+            : filters.proximity === 'sea-view'
+            ? 'رؤية بحر'
+            : 'كمبوند بمسبح',
+        onRemove: () => setFilters((prev) => ({ ...prev, proximity: 'all' })),
+      });
+    }
+    if (filters.guestPolicy !== 'all') {
+      chips.push({
+        key: 'policy',
+        label:
+          filters.guestPolicy === 'family'
+            ? 'عائلات فقط'
+            : filters.guestPolicy === 'youth'
+            ? 'شباب مسموح'
+            : 'مختلط',
+        onRemove: () => setFilters((prev) => ({ ...prev, guestPolicy: 'all' })),
+      });
+    }
+    if (filters.advertiserRole !== 'الكل') {
+      chips.push({
+        key: 'role',
+        label: filters.advertiserRole,
+        onRemove: () => setFilters((prev) => ({ ...prev, advertiserRole: 'الكل' })),
+      });
+    }
+    if (filters.checkInDate && filters.checkOutDate) {
+      chips.push({
+        key: 'dates',
+        label: `${formatArabicDate(filters.checkInDate)} ← ${formatArabicDate(filters.checkOutDate)}`,
+        onRemove: () =>
+          setFilters((prev) => ({ ...prev, checkInDate: '', checkOutDate: '' })),
+      });
+    }
+    for (const am of filters.amenities) {
+      chips.push({
+        key: `am-${am}`,
+        label: am,
+        onRemove: () =>
+          setFilters((prev) => ({
+            ...prev,
+            amenities: prev.amenities.filter((item) => item !== am),
+          })),
+      });
+    }
+    return chips;
+  }, [filters, isEn]);
 
   const handleToggleFavorite = (id: string) => {
     setFavorites((prev) =>
@@ -457,11 +739,31 @@ export function App() {
     );
   };
 
-  const resetFilters = () => setFilters(DEFAULT_FILTERS);
+  const resetFilters = () => {
+    setFilters(DEFAULT_FILTERS);
+    setShowAllListings(false);
+    setViewMode('grid');
+  };
 
   const resetHomeAndFilters = () => {
     resetFilters();
     navigateToSection('home');
+  };
+
+  const scrollToListings = () => {
+    try {
+      window.setTimeout(() => {
+        document.getElementById('listings-section')?.scrollIntoView({ behavior: 'smooth' });
+      }, 60);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleBrowseProperties = () => {
+    navigateToSection('home');
+    setShowAllListings(true);
+    scrollToListings();
   };
 
   return (
@@ -493,6 +795,7 @@ export function App() {
         favoritesCount={favorites.length}
         favoritesOnly={filters.favoritesOnly}
         onNavigate={navigateToSection}
+        onBrowseProperties={handleBrowseProperties}
         onToggleFavoritesOnly={() =>
           setFilters((prev) => ({ ...prev, favoritesOnly: !prev.favoritesOnly }))
         }
@@ -581,97 +884,26 @@ export function App() {
         </Suspense>
       ) : (
         <>
+          {/* 2 & 3. Hero Section + ONE Unified Main Search Engine */}
           <HeroSearch
             filters={filters}
-            viewMode={viewMode}
-            totalResults={filteredChalets.length}
-            totalAvailable={allDisplayChalets.length}
             allChalets={allDisplayChalets}
             favorites={favorites}
-            onSearchChange={(searchQuery) => setFilters((prev) => ({ ...prev, searchQuery }))}
-            onRentalSegmentChange={(rentalSegment: RentalSegment) =>
-              setFilters((prev) => {
-                const nextPropertyType =
-                  rentalSegment === 'monthly'
-                    ? 'الكل'
-                    : rentalSegment === 'vacation' && prev.propertyType === 'شقة فاضية'
-                    ? 'الكل'
-                    : prev.propertyType;
-                return {
-                  ...prev,
-                  rentalSegment,
-                  propertyType: nextPropertyType,
-                  checkInDate: rentalSegment === 'monthly' ? '' : prev.checkInDate,
-                  checkOutDate: rentalSegment === 'monthly' ? '' : prev.checkOutDate,
-                };
-              })
-            }
-            onGovernorateChange={(governorate) =>
-              setFilters((prev) => ({
-                ...prev,
-                governorate,
-                city: 'الكل',
-                areaOrVillage: 'الكل',
-              }))
-            }
-            onCityChange={(city) =>
-              setFilters((prev) => ({ ...prev, city, areaOrVillage: 'الكل' }))
-            }
-            onAreaChange={(areaOrVillage) => setFilters((prev) => ({ ...prev, areaOrVillage }))}
-            onQuickDestinationSelect={(governorate, city) => {
-              setFilters((prev) => ({
-                ...prev,
-                rentalSegment: 'vacation',
-                governorate,
-                city,
-                areaOrVillage: 'الكل',
-              }));
-              try {
-                document.getElementById('listings-section')?.scrollIntoView({ behavior: 'smooth' });
-              } catch {
-                // ignore
+            onApplyFilters={(nextFilters, opts) => {
+              setFilters(nextFilters);
+              setShowAllListings(true);
+              if (opts?.scrollToResults) {
+                scrollToListings();
               }
             }}
-            onPropertyTypeChange={(propertyType: PropertyType | 'الكل') =>
-              setFilters((prev) => ({ ...prev, propertyType }))
-            }
-            onAdvertiserRoleChange={(advertiserRole: AdvertiserRoleLabel | 'الكل') =>
-              setFilters((prev) => ({ ...prev, advertiserRole }))
-            }
-            onGuestPolicyChange={(guestPolicy: GuestPolicyFilter) =>
-              setFilters((prev) => ({ ...prev, guestPolicy }))
-            }
-            onProximityChange={(proximity: ProximityFilter) =>
-              setFilters((prev) => ({ ...prev, proximity }))
-            }
-            onMaxPriceChange={(maxPrice) => setFilters((prev) => ({ ...prev, maxPrice }))}
-            onMinBedroomsChange={(minBedrooms) => setFilters((prev) => ({ ...prev, minBedrooms }))}
-            onMinGuestsChange={(minGuests) => setFilters((prev) => ({ ...prev, minGuests }))}
-            onToggleAmenity={(amenity: AmenityId) =>
-              setFilters((prev) => ({
-                ...prev,
-                amenities: prev.amenities.includes(amenity)
-                  ? prev.amenities.filter((a) => a !== amenity)
-                  : [...prev.amenities, amenity],
-              }))
-            }
-            onVerifiedOnlyChange={(verifiedOnly) => setFilters((prev) => ({ ...prev, verifiedOnly }))}
-            onInstantAvailabilityChange={(instantAvailability) =>
-              setFilters((prev) => ({ ...prev, instantAvailability }))
-            }
-            onDateRangeChange={(checkInDate, checkOutDate) =>
-              setFilters((prev) => ({ ...prev, checkInDate, checkOutDate }))
-            }
-            onSortChange={(sortBy: SortOption) => setFilters((prev) => ({ ...prev, sortBy }))}
-            onViewModeChange={setViewMode}
             onOpenRentalRequest={() => setIsRentalRequestOpen(true)}
             onReset={resetFilters}
           />
 
-          <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-10 sm:px-6 sm:py-12">
+          <main className="mx-auto w-full max-w-7xl flex-1 space-y-14 px-4 py-10 sm:px-6 sm:py-12">
             {loadError && (
               <div
-                className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-xs font-bold text-red-800 shadow-xs"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-xs font-bold text-red-800 shadow-xs"
                 role="alert"
               >
                 <span className="inline-flex items-center gap-2">
@@ -691,7 +923,7 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => openSupportModal()}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-red-200 bg-white px-3.5 py-1.5 text-xs font-bold text-[#1E3A5F] shadow-xs hover:bg-stone-50"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-red-200 bg-white px-3.5 py-1.5 text-xs font-bold text-[#0B3954] shadow-xs hover:bg-stone-50"
                   >
                     <MessageCircle className="h-3.5 w-3.5" />
                     <span>تواصل معنا</span>
@@ -702,15 +934,15 @@ export function App() {
 
             {isUsingFallbackDemos && (
               <div
-                className="mb-8 flex flex-col justify-between gap-4 rounded-2xl border border-[#C5A880]/60 bg-white px-5 py-4 text-xs shadow-xs sm:flex-row sm:items-center"
+                className="flex flex-col justify-between gap-4 rounded-2xl border border-[#D4A373]/60 bg-white px-5 py-4 text-xs shadow-xs sm:flex-row sm:items-center"
                 role="status"
               >
                 <div className="flex items-start gap-3">
-                  <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#C5A880]" />
+                  <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#D4A373]" />
                   <div>
-                    <p className="font-bold text-[#1E3A5F]">عرض وحدات تجريبية مؤقتة للمعاينة</p>
+                    <p className="font-bold text-[#0B3954]">عرض وحدات معاينة مؤقتة</p>
                     <p className="mt-1 leading-relaxed text-[#6B7280]">
-                      لا توجد وحدات منشورة في قاعدة البيانات بعد، لذا نعرض نماذج تجريبية مؤقتة في مصر لتجربة البحث والتصفية. ستظهر وحداتك الحقيقية تلقائياً فور إضافتها من بوابة المعلن.
+                      لا توجد وحدات منشورة بعد، لذا نعرض نماذج معاينة في أبرز المناطق لتجربة البحث والتصفية.
                     </p>
                   </div>
                 </div>
@@ -719,30 +951,15 @@ export function App() {
                     type="button"
                     disabled={isRefreshing}
                     onClick={() => void loadChalets(false, { force: true })}
-                    className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-1.5 font-semibold text-[#1E3A5F] hover:bg-stone-100"
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-1.5 font-semibold text-[#0B3954] hover:bg-stone-100"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-                    <span>إعادة المحاولة</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openSupportModal()}
-                    className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-1.5 font-semibold text-[#1E3A5F] hover:bg-stone-100"
-                  >
-                    <MessageCircle className="h-3.5 w-3.5" />
-                    <span>تواصل معنا</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigateToSection('owner')}
-                    className="inline-flex min-h-[38px] items-center rounded-xl bg-[#1E3A5F] px-3.5 py-1.5 font-bold text-white hover:bg-[#172E4D]"
-                  >
-                    أضف أول وحدة
+                    <span>تحديث</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setHideFallbackDemos(true)}
-                    className="inline-flex min-h-[38px] items-center rounded-xl px-2.5 py-1.5 font-semibold text-[#6B7280] hover:bg-stone-100"
+                    className="inline-flex min-h-[36px] items-center rounded-xl px-2.5 py-1.5 font-semibold text-[#6B7280] hover:bg-stone-100"
                   >
                     إخفاء
                   </button>
@@ -750,305 +967,538 @@ export function App() {
               </div>
             )}
 
-            {/* Popular Egyptian Destinations Quick Cards */}
-            {!filters.favoritesOnly && (
-              <section aria-label="وجهات مصرية شائعة" className="mb-10">
-                <div className="mb-4 flex items-center justify-between gap-2">
+            {/* Selected Filter Chips Bar (One Source of Truth) */}
+            {activeFilterChips.length > 0 && (
+              <div
+                data-testid="active-filter-chips"
+                className="flex flex-wrap items-center gap-2 rounded-2xl border border-stone-200/80 bg-white px-4 py-3 shadow-2xs"
+              >
+                <span className="text-xs font-bold text-[#0B3954]">
+                  {isEn ? 'Active Filters:' : 'الفلاتر المطبقة:'}
+                </span>
+                {activeFilterChips.map((chip) => (
+                  <button
+                    key={chip.key}
+                    type="button"
+                    onClick={chip.onRemove}
+                    className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full border border-[#D4A373]/70 bg-[#FAF6F0] px-3 py-1 text-xs font-bold text-[#0B3954] transition hover:bg-[#F3E9D8]"
+                  >
+                    <span>{chip.label}</span>
+                    <X className="h-3.5 w-3.5 text-[#6B7280]" />
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="inline-flex min-h-[32px] items-center gap-1 rounded-full border border-stone-200 px-3 py-1 text-xs font-semibold text-[#6B7280] transition hover:border-[#0B3954] hover:text-[#0B3954]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>{isEn ? 'Reset All' : 'مسح الكل'}</span>
+                </button>
+              </div>
+            )}
+
+            {/* Curated Homepage Hierarchy OR Filtered Search Results */}
+            {!isBrowseMode && !isInitialLoading ? (
+              <>
+                {/* 4. Popular Locations (Single Consolidated Section) */}
+                <section aria-label={isEn ? 'Popular Destinations' : 'الوجهات الأكثر طلباً'}>
+                  <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+                    <div>
+                      <h2 className="text-xl font-bold text-[#0B3954] sm:text-2xl">
+                        {isEn ? 'Popular Destinations in Egypt' : 'الوجهات الأكثر طلباً في مصر'}
+                      </h2>
+                      <p className="mt-1 text-xs text-[#6B7280] sm:text-sm">
+                        {isEn
+                          ? 'Choose a coastal destination to view verified units directly'
+                          : 'اختر وجهتك المفضلة للوصول الفوري إلى الوحدات المتاحة'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+                    {popularDestinations.map((dest) => (
+                      <button
+                        key={dest.id}
+                        type="button"
+                        disabled={dest.upcoming}
+                        onClick={() => {
+                          dest.apply();
+                          scrollToListings();
+                        }}
+                        className={`group relative flex h-48 flex-col justify-end overflow-hidden rounded-2xl border p-4 text-start shadow-xs transition ${
+                          dest.upcoming
+                            ? 'cursor-default border-stone-200/80 opacity-85'
+                            : 'border-stone-200/70 hover:-translate-y-0.5 hover:border-[#D4A373] hover:shadow-md'
+                        }`}
+                      >
+                        <img
+                          src={dest.image}
+                          alt={dest.label}
+                          loading="lazy"
+                          className="absolute inset-0 h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-[#0B3954]/90 via-[#0B3954]/35 to-transparent" />
+                        <div className="relative z-10 flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-white/90 px-2.5 py-0.5 text-[11px] font-bold text-[#0B3954]">
+                            <MapPin className="h-3 w-3 text-[#D4A373]" />
+                            {dest.upcoming
+                              ? isEn
+                                ? 'Coming Soon'
+                                : 'قريباً'
+                              : isEn
+                              ? `${dest.count} units`
+                              : `${dest.count.toLocaleString('ar-EG')} وحدة`}
+                          </span>
+                        </div>
+                        <div className="relative z-10 mt-2 text-white">
+                          <span className="block text-base font-bold">{dest.label}</span>
+                          <span className="mt-0.5 block line-clamp-1 text-[11px] text-slate-200">
+                            {dest.subtitle}
+                          </span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+
+                {/* 5. Featured Properties */}
+                {featuredHomeUnits.length > 0 && (
+                  <section aria-label={isEn ? 'Featured Properties' : 'وحدات مميزة'}>
+                    <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h2 className="text-xl font-bold text-[#0B3954] sm:text-2xl">
+                          {isEn ? 'Featured Stays' : 'وحدات مميزة مختارة'}
+                        </h2>
+                        <p className="mt-1 text-xs text-[#6B7280] sm:text-sm">
+                          {isEn
+                            ? 'Top rated holiday homes with direct advertiser contact'
+                            : 'مختارات عالية التقييم بتفاصيل كاملة وتواصل مباشر مع المعلن'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAllListings(true);
+                          scrollToListings();
+                        }}
+                        className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-stone-200/80 bg-white px-4 py-2 text-xs font-bold text-[#0B3954] shadow-2xs transition hover:border-[#D4A373]"
+                      >
+                        <span>{isEn ? 'View All' : 'عرض الكل'}</span>
+                        <ChevronLeft className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                      {featuredHomeUnits.map((property) => (
+                        <PropertyCard
+                          key={`feat-${property.id}`}
+                          property={property}
+                          isFavorite={favorites.includes(property.id)}
+                          isCompared={compareIds.includes(property.id)}
+                          ambassadorOwnerIds={ambassadorOwnerIds}
+                          onToggleFavorite={handleToggleFavorite}
+                          onToggleCompare={handleToggleCompare}
+                          onOpenHostProfile={handleOpenHostProfileFromChalet}
+                          onRatingUpdated={handleRatingUpdated}
+                          onSelect={(item) => openChaletDetail(item.id)}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {/* 6. Latest Listings (Deduplicated from Featured) */}
+                {latestHomeUnits.length > 0 && (
+                  <section id="listings-section" aria-label={isEn ? 'Latest Listings' : 'أحدث الوحدات'}>
+                    <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h2 className="text-xl font-bold text-[#0B3954] sm:text-2xl">
+                          {isEn ? 'Latest Listings' : 'أحدث الوحدات المضافة'}
+                        </h2>
+                        <p className="mt-1 text-xs text-[#6B7280] sm:text-sm">
+                          {isEn
+                            ? 'Recently published chalets and apartments sorted by creation date'
+                            : 'وحدات مضافة حديثاً ومرتبة حسب تاريخ الإدراج'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFilters((prev) => ({ ...prev, sortBy: 'newest' }));
+                          setShowAllListings(true);
+                          scrollToListings();
+                        }}
+                        className="inline-flex min-h-[40px] items-center gap-1 rounded-xl bg-[#0B3954] px-4 py-2 text-xs font-bold text-white shadow-2xs transition hover:bg-[#082B40]"
+                      >
+                        <span>{isEn ? 'View All Units' : 'عرض كل الوحدات'}</span>
+                        <ChevronLeft className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                      {latestHomeUnits.map((property) => (
+                        <PropertyCard
+                          key={`latest-${property.id}`}
+                          property={property}
+                          isFavorite={favorites.includes(property.id)}
+                          isCompared={compareIds.includes(property.id)}
+                          ambassadorOwnerIds={ambassadorOwnerIds}
+                          onToggleFavorite={handleToggleFavorite}
+                          onToggleCompare={handleToggleCompare}
+                          onOpenHostProfile={handleOpenHostProfileFromChalet}
+                          onRatingUpdated={handleRatingUpdated}
+                          onSelect={(item) => openChaletDetail(item.id)}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </>
+            ) : (
+              /* Consolidated Filtered / Browse All Listings View */
+              <section id="listings-section" aria-label={isEn ? 'Search Results' : 'نتائج البحث'}>
+                <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h2 className="text-base font-bold text-[#1E3A5F] sm:text-lg">
-                      استكشف الوجهات الأكثر طلباً في مصر
+                    <h2 className="text-xl font-bold text-[#0B3954] sm:text-2xl">
+                      {filters.favoritesOnly
+                        ? isEn
+                          ? 'Your Saved Properties'
+                          : 'وحداتك المفضلة'
+                        : isEn
+                        ? 'Available Units'
+                        : 'نتائج البحث والوحدات المتاحة'}
                     </h2>
-                    <p className="text-xs text-[#6B7280]">
-                      اختر وجهتك المفضلة للوصول السريع إلى الوحدات المتاحة
+                    <p className="mt-1 text-xs text-[#6B7280] sm:text-sm">
+                      {isInitialLoading
+                        ? 'جاري تحميل الوحدات من قاعدة البيانات...'
+                        : isEn
+                        ? `Showing ${filteredChalets.length} of ${allDisplayChalets.length} units`
+                        : `عرض ${filteredChalets.length.toLocaleString('ar-EG')} وحدة مطابقة من إجمالي ${allDisplayChalets.length.toLocaleString('ar-EG')}`}
                     </p>
                   </div>
-                </div>
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-                  {popularDestinations.map((dest) => (
-                    <button
-                      key={dest.id}
-                      type="button"
-                      onClick={() => {
-                        dest.apply();
-                        try {
-                          document
-                            .getElementById('listings-section')
-                            ?.scrollIntoView({ behavior: 'smooth' });
-                        } catch {
-                          // ignore
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {!hasActiveFilters && showAllListings && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAllListings(false);
+                          setViewMode('grid');
+                        }}
+                        className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-stone-200/80 bg-white px-3.5 text-xs font-semibold text-[#0B3954] hover:border-[#D4A373]"
+                      >
+                        <Home className="h-3.5 w-3.5 text-[#D4A373]" />
+                        <span>{isEn ? 'Overview' : 'الواجهة الرئيسية'}</span>
+                      </button>
+                    )}
+
+                    <div className="flex h-10 items-center gap-1.5 rounded-xl border border-stone-200/80 bg-white px-3">
+                      <ArrowUpDown className="h-3.5 w-3.5 text-[#6B7280]" />
+                      <select
+                        aria-label={isEn ? 'Sort Units' : 'ترتيب الوحدات'}
+                        value={filters.sortBy}
+                        onChange={(e) =>
+                          setFilters((prev) => ({
+                            ...prev,
+                            sortBy: e.target.value as SortOption,
+                          }))
                         }
-                      }}
-                      className={`group flex flex-col justify-between rounded-2xl border p-4 text-right shadow-xs transition hover:-translate-y-0.5 ${
-                        dest.isActive
-                          ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white'
-                          : 'border-stone-200/70 bg-white text-[#1F2937] hover:border-[#C5A880]'
-                      }`}
+                        className="bg-transparent text-xs font-semibold text-[#1F2937] focus:outline-none"
+                      >
+                        <option value="featured">{isEn ? 'Featured First' : 'المميزة أولاً'}</option>
+                        <option value="newest">{isEn ? 'Newest First' : 'الأحدث إضافة'}</option>
+                        <option value="rating-desc">{isEn ? 'Highest Rated' : 'الأعلى تقييماً'}</option>
+                        <option value="price-asc">{isEn ? 'Price: Low to High' : 'الأقل سعراً'}</option>
+                        <option value="price-desc">{isEn ? 'Price: High to Low' : 'الأعلى سعراً'}</option>
+                      </select>
+                    </div>
+
+                    <div
+                      className="inline-flex h-10 items-center rounded-xl border border-stone-200/80 bg-white p-1"
+                      role="group"
+                      aria-label={isEn ? 'View Mode' : 'طريقة العرض'}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`flex h-8 w-8 items-center justify-center rounded-xl ${
-                            dest.isActive ? 'bg-white/15 text-[#C5A880]' : 'bg-[#FAF9F6] text-[#1E3A5F]'
-                          }`}
-                        >
-                          {dest.isMonthly ? (
-                            <Building2 className="h-4 w-4" />
-                          ) : (
-                            <MapPin className="h-4 w-4 text-[#C5A880]" />
-                          )}
-                        </span>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                            dest.isActive
-                              ? 'bg-white/15 text-white'
-                              : 'bg-[#FAF9F6] text-[#6B7280]'
-                          }`}
-                        >
-                          {dest.count.toLocaleString('ar-EG')} وحدة
-                        </span>
-                      </div>
-                      <div className="mt-3">
-                        <span className="block text-sm font-bold">{dest.label}</span>
-                        <span
-                          className={`mt-0.5 block line-clamp-1 text-[11px] ${
-                            dest.isActive ? 'text-slate-200' : 'text-[#6B7280]'
-                          }`}
-                        >
-                          {dest.subtitle}
-                        </span>
-                      </div>
-                    </button>
-                  ))}
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('grid')}
+                        className={`inline-flex h-8 items-center gap-1 rounded-lg px-3 text-xs font-semibold transition ${
+                          viewMode === 'grid'
+                            ? 'bg-[#0B3954] text-white shadow-xs'
+                            : 'text-[#6B7280] hover:text-[#1F2937]'
+                        }`}
+                      >
+                        <LayoutGrid className="h-3.5 w-3.5" />
+                        <span>{isEn ? 'Grid' : 'شبكة'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('map')}
+                        className={`inline-flex h-8 items-center gap-1 rounded-lg px-3 text-xs font-semibold transition ${
+                          viewMode === 'map'
+                            ? 'bg-[#0B3954] text-white shadow-xs'
+                            : 'text-[#6B7280] hover:text-[#1F2937]'
+                        }`}
+                      >
+                        <MapIcon className="h-3.5 w-3.5" />
+                        <span>{isEn ? 'Map' : 'خريطة'}</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
+
+                {filters.checkInDate &&
+                  filters.checkOutDate &&
+                  calculateNightsBetween(filters.checkInDate, filters.checkOutDate) > 0 && (
+                    <div className="mb-6 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#D4A373]/60 bg-white px-5 py-3 text-xs shadow-xs">
+                      <span className="inline-flex items-center gap-2 font-semibold text-[#0B3954]">
+                        <CalendarCheck2 className="h-4 w-4 text-[#D4A373]" />
+                        <span>
+                          التواريخ المحددة: {formatArabicDate(filters.checkInDate)} ←{' '}
+                          {formatArabicDate(filters.checkOutDate)} (
+                          {calculateNightsBetween(
+                            filters.checkInDate,
+                            filters.checkOutDate
+                          ).toLocaleString('ar-EG')}{' '}
+                          ليالٍ)
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFilters((prev) => ({ ...prev, checkInDate: '', checkOutDate: '' }))
+                        }
+                        className="rounded-lg bg-[#FAF9F6] px-3 py-1 font-bold text-[#0B3954] hover:bg-stone-100"
+                      >
+                        عرض كل التواريخ
+                      </button>
+                    </div>
+                  )}
+
+                {isInitialLoading && filteredChalets.length === 0 ? (
+                  <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3" aria-busy="true">
+                    {Array.from({ length: 6 }).map((_, idx) => (
+                      <div
+                        key={idx}
+                        className="h-96 animate-pulse rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs"
+                      >
+                        <div className="aspect-[4/3] w-full rounded-xl bg-stone-200" />
+                        <div className="mt-4 h-4 w-3/4 rounded bg-stone-200" />
+                        <div className="mt-2 h-3 w-1/2 rounded bg-stone-100" />
+                        <div className="mt-6 h-10 w-full rounded-xl bg-stone-100" />
+                      </div>
+                    ))}
+                  </div>
+                ) : filteredChalets.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-10 text-center shadow-xs">
+                    <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#FAF9F6] text-[#0B3954]">
+                      {allDisplayChalets.length === 0 ? (
+                        <Home className="h-7 w-7 text-[#D4A373]" />
+                      ) : (
+                        <Umbrella className="h-7 w-7 text-[#D4A373]" />
+                      )}
+                    </div>
+                    <h3 className="mt-4 text-lg font-bold text-[#1F2937]">
+                      {allDisplayChalets.length === 0
+                        ? 'لا توجد وحدات متاحة للعرض حالياً'
+                        : 'لا توجد وحدات مطابقة لشروط البحث الحالية'}
+                    </h3>
+                    <p className="mx-auto mt-2 max-w-lg text-sm text-[#6B7280]">
+                      {allDisplayChalets.length === 0
+                        ? 'يمكنك إعادة المحاولة لتحديث القائمة أو التواصل معنا.'
+                        : 'جرّب تعديل المحافظة أو نطاق السعر أو التواريخ المحددة، أو اطلب ترشيح وحدة مناسبة.'}
+                    </p>
+
+                    <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                      {allDisplayChalets.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={resetFilters}
+                          className="min-h-[44px] rounded-xl bg-[#0B3954] px-5 py-2 text-sm font-bold text-white hover:bg-[#082B40]"
+                        >
+                          عرض جميع الوحدات
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setIsRentalRequestOpen(true)}
+                        className="min-h-[44px] rounded-xl border border-[#D4A373] bg-[#FAF6F0] px-4 py-2 text-sm font-bold text-[#0B3954] hover:bg-[#F3E9D8]"
+                      >
+                        اطلب وحدتك ونحن نرشحها لك
+                      </button>
+                      {hideFallbackDemos && dbChalets.length === 0 && allowDemoFallback && (
+                        <button
+                          type="button"
+                          onClick={() => setHideFallbackDemos(false)}
+                          className="min-h-[44px] rounded-xl border border-stone-200 bg-white px-4 py-2 text-sm font-bold text-[#0B3954]"
+                        >
+                          عرض وحدات المعاينة
+                        </button>
+                      )}
+                    </div>
+
+                    {nearbyAlternatives.length > 0 && (
+                      <div
+                        data-testid="nearby-similar-alternatives"
+                        className="mt-10 border-t border-stone-200/80 pt-8 text-start"
+                      >
+                        <div className="mb-4">
+                          <h4 className="text-base font-bold text-[#0B3954]">
+                            بدائل قريبة متاحة بنفس المواصفات أو بميزانية مقاربة
+                          </h4>
+                          <p className="mt-0.5 text-xs text-[#6B7280]">
+                            اخترنا لك أقرب الوحدات المتاحة حالياً حتى لا تتوقف عن إيجاد وحدتك المناسبة.
+                          </p>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                          {nearbyAlternatives.map(({ chalet: alt, reasonTag }) => (
+                            <div key={alt.id} className="space-y-2">
+                              <span className="inline-flex items-center gap-1 rounded-full border border-[#D4A373]/70 bg-[#FAF6F0] px-3 py-1 text-[11px] font-bold text-[#0B3954]">
+                                <Sparkles className="h-3 w-3 text-[#D4A373]" />
+                                {reasonTag}
+                              </span>
+                              <PropertyCard
+                                property={alt}
+                                isFavorite={favorites.includes(alt.id)}
+                                isCompared={compareIds.includes(alt.id)}
+                                ambassadorOwnerIds={ambassadorOwnerIds}
+                                onToggleFavorite={handleToggleFavorite}
+                                onToggleCompare={handleToggleCompare}
+                                onOpenHostProfile={handleOpenHostProfileFromChalet}
+                                onRatingUpdated={handleRatingUpdated}
+                                onSelect={(item) => openChaletDetail(item.id)}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : viewMode === 'map' ? (
+                  <Suspense fallback={<LazySectionLoader />}>
+                    <ChaletsMapView
+                      chalets={filteredChalets}
+                      favorites={favorites}
+                      onToggleFavorite={handleToggleFavorite}
+                      onSelectChalet={(item) => openChaletDetail(item.id)}
+                    />
+                  </Suspense>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                      {visibleChalets.map((property) => (
+                        <PropertyCard
+                          key={property.id}
+                          property={property}
+                          isFavorite={favorites.includes(property.id)}
+                          isCompared={compareIds.includes(property.id)}
+                          ambassadorOwnerIds={ambassadorOwnerIds}
+                          onToggleFavorite={handleToggleFavorite}
+                          onToggleCompare={handleToggleCompare}
+                          onOpenHostProfile={handleOpenHostProfileFromChalet}
+                          onRatingUpdated={handleRatingUpdated}
+                          onSelect={(item) => openChaletDetail(item.id)}
+                        />
+                      ))}
+                    </div>
+
+                    {visibleChalets.length < filteredChalets.length && (
+                      <div className="mt-8 text-center">
+                        <button
+                          type="button"
+                          onClick={() => setVisibleCount((prev) => prev + CHALETS_PAGE_SIZE)}
+                          className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-stone-200/80 bg-white px-6 py-3 text-sm font-bold text-[#0B3954] shadow-xs transition hover:border-[#D4A373] hover:bg-[#FAF9F6]"
+                        >
+                          <span>
+                            عرض المزيد من الوحدات (متبقي{' '}
+                            {(filteredChalets.length - visibleChalets.length).toLocaleString('ar-EG')} وحدة)
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
               </section>
             )}
 
-            {/* Section Header */}
-            <div id="listings-section" className="mb-7 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-xl font-bold text-[#1E3A5F] sm:text-2xl">
-                  {filters.favoritesOnly
-                    ? 'وحداتك المفضلة'
-                    : filters.rentalSegment === 'vacation'
-                    ? 'مصايف وإيجار يومي وأسبوعي'
-                    : filters.rentalSegment === 'monthly'
-                    ? 'شقق الإيجار الشهري والسكني'
-                    : 'الوحدات المتاحة للإيجار في مصر'}
+            {/* 7. Why AgzStay (Concise Trust Section grounded in real platform features) */}
+            <section aria-label={isEn ? 'Why AgzStay' : 'لماذا AgzStay'} className="rounded-3xl border border-stone-200/80 bg-white p-6 shadow-xs sm:p-8">
+              <div className="mb-6 max-w-2xl">
+                <h2 className="text-xl font-bold text-[#0B3954] sm:text-2xl">
+                  {isEn ? 'Why Choose AgzStay?' : 'لماذا تختار AgzStay؟'}
                 </h2>
                 <p className="mt-1 text-xs text-[#6B7280] sm:text-sm">
-                  {isInitialLoading
-                    ? 'جاري تحميل الوحدات من قاعدة البيانات...'
-                    : `عرض ${filteredChalets.length.toLocaleString('ar-EG')} وحدة من إجمالي ${allDisplayChalets.length.toLocaleString('ar-EG')}`}
+                  {isEn
+                    ? 'A direct, transparent Egyptian rental experience built around real unit verification'
+                    : 'تجربة واضحة ومباشرة لاكتشاف وحجز الوحدات في مصر بثقة وشفافية'}
                 </p>
               </div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-2xl border border-stone-100 bg-[#FAF9F6] p-4">
+                  <BadgeCheck className="h-6 w-6 text-emerald-600" />
+                  <h3 className="mt-3 text-sm font-bold text-[#0B3954]">
+                    {isEn ? 'Verified Advertisers' : 'معلنون موثقون'}
+                  </h3>
+                  <p className="mt-1 text-xs leading-relaxed text-[#6B7280]">
+                    {isEn
+                      ? 'Owner & broker documents reviewed before verification badges appear.'
+                      : 'مراجعة مستندات الملاك والوسطاء وتمييز الحسابات الموثقة داخل النتائج.'}
+                  </p>
+                </div>
 
-              <div className="inline-flex items-center gap-2 rounded-xl border border-stone-200/70 bg-white px-4 py-2 text-xs font-semibold text-[#1E3A5F] shadow-xs">
-                <ShieldCheck className="h-4 w-4 text-emerald-600" />
-                <span>المعاينة والاتفاق مباشرة مع المعلن</span>
+                <div className="rounded-2xl border border-stone-100 bg-[#FAF9F6] p-4">
+                  <MessageCircle className="h-6 w-6 text-emerald-600" />
+                  <h3 className="mt-3 text-sm font-bold text-[#0B3954]">
+                    {isEn ? 'Direct WhatsApp Contact' : 'تواصل مباشر عبر واتساب'}
+                  </h3>
+                  <p className="mt-1 text-xs leading-relaxed text-[#6B7280]">
+                    {isEn
+                      ? 'Coordinate stays, video tours, and availability directly with the advertiser.'
+                      : 'التنسيق المباشر مع المعلن وطلب معاينة فيديو قبل التعاقد.'}
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border border-stone-100 bg-[#FAF9F6] p-4">
+                  <Calculator className="h-6 w-6 text-[#D4A373]" />
+                  <h3 className="mt-3 text-sm font-bold text-[#0B3954]">
+                    {isEn ? 'Clear Pricing & Costs' : 'بيانات وأسعار منظمة'}
+                  </h3>
+                  <p className="mt-1 text-xs leading-relaxed text-[#6B7280]">
+                    {isEn
+                      ? 'Transparent cleaning fees, deposits, and an inclusive trip cost estimator.'
+                      : 'عرض واضح لرسوم النظافة والتأمين وحاسبة تقديرية شاملة لتكلفة الرحلة.'}
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border border-stone-100 bg-[#FAF9F6] p-4">
+                  <Star className="h-6 w-6 text-[#D4A373]" />
+                  <h3 className="mt-3 text-sm font-bold text-[#0B3954]">
+                    {isEn ? 'Verified Reviews' : 'تقييمات موثقة'}
+                  </h3>
+                  <p className="mt-1 text-xs leading-relaxed text-[#6B7280]">
+                    {isEn
+                      ? 'Verified review badges linked to prior bookings or contact inquiries.'
+                      : 'تمييز التقييمات الصادرة عن عملاء لديهم حجز أو تواصل فعلي مسجل.'}
+                  </p>
+                </div>
               </div>
-            </div>
+            </section>
 
-            {filters.checkInDate &&
-              filters.checkOutDate &&
-              calculateNightsBetween(filters.checkInDate, filters.checkOutDate) > 0 && (
-                <div className="mb-7 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#C5A880]/60 bg-white px-5 py-3.5 text-xs shadow-xs">
-                  <span className="inline-flex items-center gap-2 font-semibold text-[#1E3A5F]">
-                    <CalendarCheck2 className="h-4 w-4 text-[#C5A880]" />
-                    <span>
-                      التواريخ المحددة: {formatArabicDate(filters.checkInDate)} ←{' '}
-                      {formatArabicDate(filters.checkOutDate)} (
-                      {calculateNightsBetween(
-                        filters.checkInDate,
-                        filters.checkOutDate
-                      ).toLocaleString('ar-EG')}{' '}
-                      ليالٍ)
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setFilters((prev) => ({ ...prev, checkInDate: '', checkOutDate: '' }))
-                    }
-                    className="rounded-lg bg-[#FAF9F6] px-3 py-1 font-bold text-[#1E3A5F] hover:bg-stone-100"
-                  >
-                    عرض كل التواريخ
-                  </button>
-                </div>
-              )}
-
-            {/* Loading Skeletons / Empty State / Grid / Map */}
-            {isInitialLoading && filteredChalets.length === 0 ? (
-              <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3" aria-busy="true">
-                {Array.from({ length: 6 }).map((_, idx) => (
-                  <div
-                    key={idx}
-                    className="h-96 animate-pulse rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs"
-                  >
-                    <div className="aspect-[4/3] w-full rounded-xl bg-stone-200" />
-                    <div className="mt-4 h-4 w-3/4 rounded bg-stone-200" />
-                    <div className="mt-2 h-3 w-1/2 rounded bg-stone-100" />
-                    <div className="mt-6 h-10 w-full rounded-xl bg-stone-100" />
-                  </div>
-                ))}
-              </div>
-            ) : filteredChalets.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-12 text-center shadow-xs">
-                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#FAF9F6] text-[#1E3A5F]">
-                  {allDisplayChalets.length === 0 ? (
-                    <Home className="h-7 w-7 text-[#C5A880]" />
-                  ) : (
-                    <Umbrella className="h-7 w-7 text-[#C5A880]" />
-                  )}
-                </div>
-                <h3 className="mt-4 text-lg font-bold text-[#1F2937]">
-                  {allDisplayChalets.length === 0
-                    ? 'لا توجد وحدات متاحة للعرض حالياً'
-                    : 'لا توجد وحدات مطابقة لشروط البحث الحالية'}
-                </h3>
-                <p className="mx-auto mt-2 max-w-lg text-sm text-[#6B7280]">
-                  {allDisplayChalets.length === 0
-                    ? 'يمكنك إعادة المحاولة لتحديث القائمة، أو التواصل معنا لطلب مساعدة، أو إضافة أول وحدة عبر بوابة المعلن.'
-                    : 'جرّب تعديل المحافظة أو نوع العقار أو التواريخ المحددة، أو تواصل معنا لمساعدتك.'}
-                </p>
-
-                <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-                  {allDisplayChalets.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={resetFilters}
-                      className="min-h-[44px] rounded-xl bg-[#1E3A5F] px-5 py-2 text-sm font-bold text-white hover:bg-[#172E4D]"
-                    >
-                      عرض جميع الوحدات
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    disabled={isRefreshing}
-                    onClick={() => void loadChalets(false, { force: true })}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-4 py-2 text-sm font-bold text-[#1E3A5F] hover:bg-stone-100 disabled:opacity-60"
-                  >
-                    <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-                    <span>{isRefreshing ? 'جاري التحديث...' : 'إعادة المحاولة'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => openSupportModal()}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-stone-200/70 bg-white px-4 py-2 text-sm font-bold text-[#1E3A5F] hover:bg-[#FAF9F6]"
-                  >
-                    <MessageCircle className="h-4 w-4 text-[#C5A880]" />
-                    <span>تواصل معنا</span>
-                  </button>
-
-                  {hideFallbackDemos && dbChalets.length === 0 && allowDemoFallback && (
-                    <button
-                      type="button"
-                      onClick={() => setHideFallbackDemos(false)}
-                      className="min-h-[44px] rounded-xl border border-[#C5A880] bg-white px-4 py-2 text-sm font-bold text-[#1E3A5F] hover:bg-[#FAF9F6]"
-                    >
-                      عرض وحدات تجريبية
-                    </button>
-                  )}
-                </div>
-
-                {nearbyAlternatives.length > 0 && (
-                  <div
-                    data-testid="nearby-similar-alternatives"
-                    className="mt-10 border-t border-stone-200/80 pt-8 text-right"
-                  >
-                    <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h4 className="text-base font-bold text-[#1E3A5F]">
-                          بدائل قريبة متاحة بنفس المواصفات أو بميزانية مقاربة
-                        </h4>
-                        <p className="mt-0.5 text-xs text-[#6B7280]">
-                          اخترنا لك أقرب الوحدات المتاحة حالياً حتى لا تتوقف عن إيجاد وحدتك المناسبة.
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-                      {nearbyAlternatives.map(({ chalet: alt, reasonTag }) => (
-                        <div key={alt.id} className="space-y-2">
-                          <span className="inline-flex items-center gap-1 rounded-full border border-[#C5A880]/70 bg-[#FAF6F0] px-3 py-1 text-[11px] font-bold text-[#1E3A5F]">
-                            <Sparkles className="h-3 w-3 text-[#C5A880]" />
-                            {reasonTag}
-                          </span>
-                          <PropertyCard
-                            property={alt}
-                            isFavorite={favorites.includes(alt.id)}
-                            isCompared={compareIds.includes(alt.id)}
-                            ambassadorOwnerIds={ambassadorOwnerIds}
-                            onToggleFavorite={handleToggleFavorite}
-                            onToggleCompare={handleToggleCompare}
-                            onOpenHostProfile={handleOpenHostProfileFromChalet}
-                            onRatingUpdated={handleRatingUpdated}
-                            onSelect={(item) => openChaletDetail(item.id)}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : viewMode === 'map' ? (
-              <Suspense fallback={<LazySectionLoader />}>
-                <ChaletsMapView
-                  chalets={filteredChalets}
-                  favorites={favorites}
-                  onToggleFavorite={handleToggleFavorite}
-                  onSelectChalet={(item) => openChaletDetail(item.id)}
-                />
-              </Suspense>
-            ) : (
-              <>
-                <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
-                  {visibleChalets.map((property) => (
-                    <PropertyCard
-                      key={property.id}
-                      property={property}
-                      isFavorite={favorites.includes(property.id)}
-                      isCompared={compareIds.includes(property.id)}
-                      ambassadorOwnerIds={ambassadorOwnerIds}
-                      onToggleFavorite={handleToggleFavorite}
-                      onToggleCompare={handleToggleCompare}
-                      onOpenHostProfile={handleOpenHostProfileFromChalet}
-                      onRatingUpdated={handleRatingUpdated}
-                      onSelect={(item) => openChaletDetail(item.id)}
-                    />
-                  ))}
-                </div>
-
-                {visibleChalets.length < filteredChalets.length && (
-                  <div className="mt-8 text-center">
-                    <button
-                      type="button"
-                      onClick={() => setVisibleCount((prev) => prev + CHALETS_PAGE_SIZE)}
-                      className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-stone-200/80 bg-white px-6 py-3 text-sm font-bold text-[#1E3A5F] shadow-xs transition hover:border-[#C5A880] hover:bg-[#FAF9F6]"
-                    >
-                      <span>
-                        عرض المزيد من الوحدات (متبقي{' '}
-                        {(filteredChalets.length - visibleChalets.length).toLocaleString('ar-EG')} وحدة)
-                      </span>
-                    </button>
-                  </div>
-                )}
-              </>
-            )}
-
-            {/* Minimalist Owner CTA Banner */}
-            <section className="mt-16 rounded-2xl border border-stone-200/70 bg-[#1E3A5F] p-7 text-white shadow-xs sm:p-9">
+            {/* 8. Single Clean Advertiser Call To Action */}
+            <section className="rounded-3xl border border-stone-200/70 bg-[#0B3954] p-7 text-white shadow-sm sm:p-9">
               <div className="flex flex-col items-start justify-between gap-6 md:flex-row md:items-center">
                 <div className="max-w-2xl">
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-[#C5A880]">
-                    <Sparkles className="h-3.5 w-3.5" />
-                    <span>للملاك وأصحاب المكاتب العقارية</span>
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-[#D4A373]">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    <span>{isEn ? 'For Owners & Real Estate Agencies' : 'للملاك والمكاتب العقارية'}</span>
                   </span>
                   <h3 className="mt-3 text-xl font-bold sm:text-2xl">
-                    اعرض وحدتك الآن مجاناً واستقبل طلبات المستأجرين مباشرة عبر واتساب
+                    {isEn
+                      ? 'Publish your chalet or apartment and receive direct inquiries'
+                      : 'انشر وحدتك الآن واستقبل طلبات المستأجرين مباشرة عبر واتساب'}
                   </h3>
                   <p className="mt-2 text-sm leading-relaxed text-slate-200">
-                    سجّل دخولك بحسابك الموثق في بوابة المعلن، أو اختر إحدى باقات الإعلان المميزة لعرض حتى ٢٠ وحدة.
+                    {isEn
+                      ? 'Manage calendars, live pricing, and featured packages from one advertiser dashboard.'
+                      : 'أدر تقويم التوافر والأسعار وطلبات العملاء بسهولة من بوابة المعلن مع باقات مرنة.'}
                   </p>
                 </div>
 
@@ -1056,16 +1506,16 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => navigateToSection('owner')}
-                    className="min-h-[44px] rounded-xl bg-[#C5A880] px-5 py-2.5 text-sm font-bold text-[#1F2937] transition hover:bg-[#b5976d]"
+                    className="min-h-[44px] rounded-xl bg-[#D4A373] px-5 py-2.5 text-sm font-bold text-[#1F2937] transition hover:bg-[#c69362]"
                   >
-                    بوابة المعلن
+                    {isEn ? 'Add Listing / Dashboard' : 'أضف وحدتك الآن'}
                   </button>
                   <button
                     type="button"
                     onClick={() => navigateToSection('pricing')}
                     className="min-h-[44px] rounded-xl border border-white/25 bg-white/10 px-5 py-2.5 text-sm font-bold text-white transition hover:bg-white/20"
                   >
-                    باقات الإعلان
+                    {isEn ? 'View Packages' : 'باقات الإعلان'}
                   </button>
                 </div>
               </div>
@@ -1074,55 +1524,146 @@ export function App() {
         </>
       )}
 
-      {/* Clean Minimalist Footer */}
-      <footer className="mt-auto border-t border-stone-200/70 bg-white">
-        <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-4 px-4 py-6 text-xs text-[#6B7280] sm:flex-row sm:px-6">
-          <div className="font-semibold text-[#1E3A5F]">
-            AgzStay — إجازة ستاي © {new Date().getFullYear()} • دليل الإيجار المباشر في مصر
+      {/* 9. Unified Organized Footer */}
+      <footer className="mt-auto border-t border-stone-200/80 bg-white">
+        <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6">
+          <div className="grid grid-cols-1 gap-8 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <div className="flex items-center gap-2">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0B3954] text-white">
+                  <Home className="h-4 w-4 text-[#D4A373]" />
+                </div>
+                <span className="text-lg font-bold text-[#0B3954]">AgzStay — إجازة ستاي</span>
+              </div>
+              <p className="mt-3 text-xs leading-relaxed text-[#6B7280]">
+                {isEn
+                  ? 'Egyptian holiday and residential rental marketplace connecting renters directly with verified owners and brokers.'
+                  : 'منصة مصرية للإيجار المباشر للشاليهات والشقق والفيلات في المدن الساحلية والقاهرة الكبرى.'}
+              </p>
+            </div>
+
+            <div>
+              <h4 className="text-xs font-bold text-[#0B3954]">
+                {isEn ? 'Navigation' : 'التنقل الرئيسي'}
+              </h4>
+              <ul className="mt-3 space-y-2 text-xs text-[#6B7280]">
+                <li>
+                  <button
+                    type="button"
+                    onClick={resetHomeAndFilters}
+                    className="transition hover:text-[#0B3954]"
+                  >
+                    {isEn ? 'Home' : 'الرئيسية'}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={handleBrowseProperties}
+                    className="transition hover:text-[#0B3954]"
+                  >
+                    {isEn ? 'Browse Units' : 'تصفح الوحدات'}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => navigateToSection('bookings')}
+                    className="transition hover:text-[#0B3954]"
+                  >
+                    {isEn ? 'My Bookings' : 'حجوزاتي'}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => navigateToSection('pricing')}
+                    className="transition hover:text-[#0B3954]"
+                  >
+                    {isEn ? 'Packages' : 'الباقات والأسعار'}
+                  </button>
+                </li>
+              </ul>
+            </div>
+
+            <div>
+              <h4 className="text-xs font-bold text-[#0B3954]">
+                {isEn ? 'Popular Destinations' : 'أبرز الوجهات والفئات'}
+              </h4>
+              <ul className="mt-3 space-y-2 text-xs text-[#6B7280]">
+                {popularDestinations
+                  .filter((d) => !d.upcoming)
+                  .slice(0, 4)
+                  .map((dest) => (
+                    <li key={`footer-${dest.id}`}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigateToSection('home');
+                          dest.apply();
+                          scrollToListings();
+                        }}
+                        className="transition hover:text-[#0B3954]"
+                      >
+                        {dest.label}
+                      </button>
+                    </li>
+                  ))}
+              </ul>
+            </div>
+
+            <div>
+              <h4 className="text-xs font-bold text-[#0B3954]">
+                {isEn ? 'Advertisers & Support' : 'المعلنون والدعم'}
+              </h4>
+              <ul className="mt-3 space-y-2 text-xs text-[#6B7280]">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => navigateToSection('owner')}
+                    className="transition hover:text-[#0B3954]"
+                  >
+                    {isEn ? 'Advertiser Dashboard' : 'بوابة المعلن'}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => navigateToSection('support')}
+                    className="transition hover:text-[#0B3954]"
+                  >
+                    {isEn ? 'Help Center' : 'مركز المساعدة والدعم'}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => openSupportModal()}
+                    className="transition hover:text-[#0B3954]"
+                  >
+                    {isEn ? 'Contact Support' : 'تواصل معنا'}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => navigateToSection('admin')}
+                    className="transition hover:text-[#0B3954]"
+                  >
+                    {isEn ? 'Admin Portal' : 'إدارة المنصة'}
+                  </button>
+                </li>
+              </ul>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center justify-center gap-5 font-semibold">
-            <button
-              type="button"
-              onClick={() => navigateToSection('bookings')}
-              className="min-h-[36px] transition hover:text-[#1E3A5F]"
-            >
-              حجوزاتي
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateToSection('support')}
-              className="min-h-[36px] transition hover:text-[#1E3A5F]"
-            >
-              المساعدة والدعم
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateToSection('pricing')}
-              className="min-h-[36px] transition hover:text-[#1E3A5F]"
-            >
-              الباقات
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateToSection('owner')}
-              className="min-h-[36px] transition hover:text-[#1E3A5F]"
-            >
-              بوابة المعلن
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateToSection('admin')}
-              className="min-h-[36px] transition hover:text-[#1E3A5F]"
-            >
-              الإدارة
-            </button>
-            <button
-              type="button"
-              onClick={() => openSupportModal()}
-              className="min-h-[36px] transition hover:text-[#1E3A5F]"
-            >
-              تواصل معنا
-            </button>
+
+          <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 pt-5 text-[11px] text-[#6B7280]">
+            <span>AgzStay — إجازة ستاي © {new Date().getFullYear()}</span>
+            <span>
+              {isEn
+                ? 'Direct coastal & residential rentals across Egypt'
+                : 'منصة الإيجار المباشر للشاليهات والشقق في مصر'}
+            </span>
           </div>
         </div>
       </footer>

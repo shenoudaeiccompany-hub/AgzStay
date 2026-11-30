@@ -1,40 +1,39 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowUpDown,
   BadgeCheck,
+  Bath,
   BedDouble,
   Briefcase,
   Building2,
-  Compass,
-  LayoutGrid,
-  Map as MapIcon,
   MapPin,
   Megaphone,
   Navigation,
   RotateCcw,
   Search,
-  ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
+  Star,
   Umbrella,
   Users,
   Waves,
+  X,
   Zap,
 } from 'lucide-react';
 import { ArabicDateRangeField } from '@/components/ArabicCalendarPicker';
-import { ADVERTISER_ROLES, AMENITIES, PROPERTY_TYPES, formatEGP } from '@/data/chalets';
+import { ADVERTISER_ROLES, AMENITIES, PROPERTY_TYPES } from '@/data/chalets';
 import {
   ALL_GOVERNORATE_NAMES,
   getAreasForCity,
   getCitiesForGovernorate,
 } from '@/data/egyptLocations';
 import {
-  ESSENTIAL_FILTER_AMENITIES,
+  DEFAULT_FILTERS,
   GUEST_POLICY_OPTIONS,
-  INFRASTRUCTURE_AMENITIES,
   PROXIMITY_OPTIONS,
   computeHeroFilterFacetCounts,
+  filterAndSortChalets,
   formatArabicUnitCount,
+  hasActiveSearchFilters,
+  sanitizePriceBounds,
 } from '@/utils/chaletFilters';
 import type {
   AdvertiserRoleLabel,
@@ -45,363 +44,653 @@ import type {
   PropertyType,
   ProximityFilter,
   RentalSegment,
-  SortOption,
-  ViewMode,
 } from '@/types/chalet';
+import { useLanguage } from '@/utils/useLanguage';
 
 interface HeroSearchProps {
   allChalets?: Chalet[];
   favorites?: string[];
   filters: FilterState;
-  viewMode: ViewMode;
-  totalResults: number;
-  totalAvailable: number;
-  onSearchChange: (val: string) => void;
-  onRentalSegmentChange: (segment: RentalSegment) => void;
-  onGovernorateChange: (gov: string) => void;
-  onCityChange: (city: string) => void;
-  onAreaChange: (area: string) => void;
-  onQuickDestinationSelect?: (gov: string, city: string) => void;
-  onPropertyTypeChange: (type: PropertyType | 'الكل') => void;
-  onAdvertiserRoleChange: (role: AdvertiserRoleLabel | 'الكل') => void;
-  onGuestPolicyChange: (policy: GuestPolicyFilter) => void;
-  onProximityChange: (proximity: ProximityFilter) => void;
-  onMaxPriceChange: (maxPrice: number | null) => void;
-  onMinBedroomsChange: (minBedrooms: number | null) => void;
-  onMinGuestsChange: (minGuests: number | null) => void;
-  onToggleAmenity: (amenity: AmenityId) => void;
-  onVerifiedOnlyChange: (verifiedOnly: boolean) => void;
-  onInstantAvailabilityChange: (instantOnly: boolean) => void;
-  onDateRangeChange: (checkIn: string, checkOut: string) => void;
-  onSortChange: (sort: SortOption) => void;
-  onViewModeChange: (mode: ViewMode) => void;
+  onApplyFilters: (nextFilters: FilterState, options?: { scrollToResults?: boolean }) => void;
   onReset: () => void;
   onOpenRentalRequest?: () => void;
 }
-
-const MAX_BUDGET_SLIDER = 30000;
-
-const QUICK_DESTINATIONS: {
-  id: string;
-  label: string;
-  subtitle: string;
-  governorate: string;
-  city: string;
-}[] = [
-  {
-    id: 'sahel',
-    label: 'الساحل الشمالي',
-    subtitle: 'العلمين • سيدي عبد الرحمن',
-    governorate: 'مطروح',
-    city: 'الساحل الشمالي - العلمين وسيدي عبد الرحمن',
-  },
-  {
-    id: 'sokhna',
-    label: 'العين السخنة',
-    subtitle: 'شاليهات وفيلات بحر',
-    governorate: 'السويس',
-    city: 'العين السخنة',
-  },
-  {
-    id: 'gouna',
-    label: 'الجونة',
-    subtitle: 'لاجون ومارينا البحر الأحمر',
-    governorate: 'البحر الأحمر',
-    city: 'الجونة',
-  },
-  {
-    id: 'matrouh',
-    label: 'مرسى مطروح',
-    subtitle: 'عجيبة • شاطئ الغرام',
-    governorate: 'مطروح',
-    city: 'مرسى مطروح',
-  },
-  {
-    id: 'alex',
-    label: 'الإسكندرية',
-    subtitle: 'سان ستيفانو • المعمورة',
-    governorate: 'الإسكندرية',
-    city: 'الكل',
-  },
-];
 
 export function HeroSearch({
   allChalets = [],
   favorites = [],
   filters,
-  viewMode,
-  totalResults,
-  totalAvailable,
-  onSearchChange,
-  onRentalSegmentChange,
-  onGovernorateChange,
-  onCityChange,
-  onAreaChange,
-  onQuickDestinationSelect,
-  onPropertyTypeChange,
-  onAdvertiserRoleChange,
-  onGuestPolicyChange,
-  onProximityChange,
-  onMaxPriceChange,
-  onMinBedroomsChange,
-  onMinGuestsChange,
-  onToggleAmenity,
-  onVerifiedOnlyChange,
-  onInstantAvailabilityChange,
-  onDateRangeChange,
-  onSortChange,
-  onViewModeChange,
+  onApplyFilters,
   onReset,
   onOpenRentalRequest,
 }: HeroSearchProps) {
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const cities = getCitiesForGovernorate(filters.governorate);
-  const areas = getAreasForCity(filters.governorate, filters.city);
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
+
+  const [draft, setDraft] = useState<FilterState>(filters);
+  const [showAdvancedDesktop, setShowAdvancedDesktop] = useState(false);
+  const [showAdvancedMobile, setShowAdvancedMobile] = useState(false);
+  const [priceValidationMsg, setPriceValidationMsg] = useState('');
+
+  // Keep draft synced when external filters change (chips removal, destination card, reset, popstate)
+  useEffect(() => {
+    setDraft(filters);
+    setPriceValidationMsg('');
+  }, [filters]);
+
+  const cities = useMemo(() => getCitiesForGovernorate(draft.governorate), [draft.governorate]);
+  const areas = useMemo(
+    () => getAreasForCity(draft.governorate, draft.city),
+    [draft.governorate, draft.city]
+  );
 
   const segmentPropertyTypes =
-    filters.rentalSegment === 'vacation'
+    draft.rentalSegment === 'vacation'
       ? PROPERTY_TYPES.filter((t) => t !== 'شقة فاضية')
-      : filters.rentalSegment === 'monthly'
+      : draft.rentalSegment === 'monthly'
       ? (['الكل', 'شقة فاضية'] as const)
       : PROPERTY_TYPES;
 
   const facetCounts = useMemo(
     () =>
-      computeHeroFilterFacetCounts(allChalets, filters, favorites, {
+      computeHeroFilterFacetCounts(allChalets, draft, favorites, {
         governorates: ALL_GOVERNORATE_NAMES,
         cities: cities.map((c) => c.name),
         areas,
-        quickDestinations: QUICK_DESTINATIONS,
+        quickDestinations: [],
         propertyTypes: PROPERTY_TYPES,
         advertiserRoles: ADVERTISER_ROLES,
         amenityIds: AMENITIES.map((a) => a.id),
       }),
-    [allChalets, areas, cities, favorites, filters]
+    [allChalets, areas, cities, draft, favorites]
   );
 
+  const draftPreviewCount = useMemo(() => {
+    const bounds = sanitizePriceBounds(draft.minPrice, draft.maxPrice);
+    return filterAndSortChalets(
+      allChalets,
+      { ...draft, minPrice: bounds.minPrice, maxPrice: bounds.maxPrice },
+      favorites
+    ).length;
+  }, [allChalets, draft, favorites]);
+
   const advancedFiltersCount =
-    (filters.minBedrooms !== null ? 1 : 0) +
-    (filters.minGuests !== null ? 1 : 0) +
-    (filters.verifiedOnly ? 1 : 0) +
-    (filters.instantAvailability ? 1 : 0) +
-    (filters.guestPolicy !== 'all' ? 1 : 0) +
-    (filters.proximity !== 'all' ? 1 : 0) +
-    filters.amenities.length;
+    (draft.city !== 'الكل' ? 1 : 0) +
+    (draft.areaOrVillage !== 'الكل' ? 1 : 0) +
+    (draft.minBathrooms !== null ? 1 : 0) +
+    (draft.minGuests !== null ? 1 : 0) +
+    (draft.proximity !== 'all' ? 1 : 0) +
+    (draft.guestPolicy !== 'all' ? 1 : 0) +
+    (draft.advertiserRole !== 'الكل' ? 1 : 0) +
+    (draft.minRating !== null ? 1 : 0) +
+    (draft.verifiedOnly ? 1 : 0) +
+    (draft.instantAvailability ? 1 : 0) +
+    (draft.checkInDate !== '' && draft.checkOutDate !== '' ? 1 : 0) +
+    draft.amenities.length;
 
-  const hasAnyFilter =
-    filters.rentalSegment !== 'all' ||
-    filters.searchQuery.trim() !== '' ||
-    filters.governorate !== 'الكل' ||
-    filters.city !== 'الكل' ||
-    filters.areaOrVillage !== 'الكل' ||
-    filters.propertyType !== 'الكل' ||
-    filters.advertiserRole !== 'الكل' ||
-    filters.guestPolicy !== 'all' ||
-    filters.proximity !== 'all' ||
-    filters.maxPrice !== null ||
-    filters.instantAvailability ||
-    advancedFiltersCount > 0 ||
-    filters.checkInDate !== '' ||
-    filters.checkOutDate !== '' ||
-    filters.favoritesOnly;
+  const hasDraftFilters = hasActiveSearchFilters(draft) || hasActiveSearchFilters(filters);
 
-  const sliderVal =
-    filters.maxPrice !== null
-      ? Math.min(MAX_BUDGET_SLIDER, Math.max(500, filters.maxPrice))
-      : MAX_BUDGET_SLIDER;
+  const updateDraft = (updater: (prev: FilterState) => FilterState) => {
+    setDraft((prev) => updater(prev));
+  };
 
-  return (
-    <section className="border-b border-stone-200/70 bg-[#FAF9F6] py-10 sm:py-14">
-      <div className="mx-auto max-w-7xl px-4 sm:px-6">
-        {/* Serene Minimalist Hero Heading */}
-        <div className="mx-auto max-w-3xl text-center">
-          <span className="inline-flex items-center gap-2 rounded-full border border-stone-200/70 bg-white px-4 py-1.5 text-xs font-semibold text-[#1E3A5F] shadow-xs">
-            ٢٧ محافظة مصرية • إيجار يومي وأسبوعي وشهري • تواصل مباشر عبر واتساب
-          </span>
-          <h1 className="mt-5 text-2xl font-bold leading-snug text-[#1E3A5F] sm:text-4xl">
-            AgzStay - إجازة ستاي | شاليهات، شقق مفروشة، وشقق فاضية للإيجار في مصر
-          </h1>
-          <p className="mt-3 text-sm leading-relaxed text-[#6B7280] sm:text-base">
-            منصة هادئة وشفافة لحجز الشاليهات والشقق المفروشة والشقق الفاضية والفيلات في كل محافظات مصر مباشرة مع المُلاك والمكاتب العقارية بدون عمولات خفية.
-          </p>
+  const handleSegmentTab = (segment: RentalSegment) => {
+    const nextPropertyType: PropertyType | 'الكل' =
+      segment === 'monthly'
+        ? 'الكل'
+        : segment === 'vacation' && draft.propertyType === 'شقة فاضية'
+        ? 'الكل'
+        : draft.propertyType;
+
+    const next: FilterState = {
+      ...draft,
+      rentalSegment: segment,
+      propertyType: nextPropertyType,
+      checkInDate: segment === 'monthly' ? '' : draft.checkInDate,
+      checkOutDate: segment === 'monthly' ? '' : draft.checkOutDate,
+    };
+    setDraft(next);
+    onApplyFilters(next, { scrollToResults: false });
+  };
+
+  const handleApply = (closeMobileDrawer = false) => {
+    const bounds = sanitizePriceBounds(draft.minPrice, draft.maxPrice);
+    if (bounds.swapped) {
+      setPriceValidationMsg(
+        isEn
+          ? 'Minimum price exceeded maximum price — bounds were adjusted automatically.'
+          : 'تم تعديل نطاق السعر تلقائياً ليكون الحد الأدنى أقل من الحد الأقصى.'
+      );
+    } else {
+      setPriceValidationMsg('');
+    }
+    const validated: FilterState = {
+      ...draft,
+      minPrice: bounds.minPrice,
+      maxPrice: bounds.maxPrice,
+    };
+    setDraft(validated);
+    if (closeMobileDrawer) {
+      setShowAdvancedMobile(false);
+    }
+    onApplyFilters(validated, { scrollToResults: true });
+  };
+
+  const handleResetAll = () => {
+    setDraft(DEFAULT_FILTERS);
+    setPriceValidationMsg('');
+    setShowAdvancedMobile(false);
+    onReset();
+  };
+
+  const toggleAmenity = (amenity: AmenityId) => {
+    updateDraft((prev) => ({
+      ...prev,
+      amenities: prev.amenities.includes(amenity)
+        ? prev.amenities.filter((a) => a !== amenity)
+        : [...prev.amenities, amenity],
+    }));
+  };
+
+  const renderAdvancedFields = () => (
+    <div className="space-y-5">
+      {/* Row A: Dependent City & Village / Resort + Dates */}
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div>
+          <label
+            htmlFor="adv-city"
+            className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
+          >
+            {isEn ? 'City / Coastal Area' : 'المدينة / المنطقة'}
+          </label>
+          <div className="relative">
+            <Navigation className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
+            <select
+              id="adv-city"
+              value={draft.city}
+              disabled={cities.length === 0}
+              onChange={(e) =>
+                updateDraft((prev) => ({
+                  ...prev,
+                  city: e.target.value,
+                  areaOrVillage: 'الكل',
+                }))
+              }
+              className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <option value="الكل">
+                {isEn ? 'All Cities' : 'كل المدن'} - {formatArabicUnitCount(facetCounts.allCities)}
+              </option>
+              {cities.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name} - {formatArabicUnitCount(facetCounts.cities[c.name] ?? 0)}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
-        {/* Above-the-Fold Quick Destinations + Anti-Fake-Ads Trust Strip */}
-        <div className="mx-auto mt-7 max-w-6xl space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1E3A5F]">
-              <Compass className="h-4 w-4 text-[#C5A880]" />
-              <span>وجهات سريعة: اختر وجهتك بضغطة واحدة</span>
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-bold text-emerald-800">
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-                <span>بلا إعلانات وهمية: فحص مستندات المُلاك ومطابقة الأسعار الفعلية</span>
-              </span>
-              {onOpenRentalRequest && (
-                <button
-                  type="button"
-                  data-testid="open-rental-request-btn"
-                  onClick={onOpenRentalRequest}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-[#C5A880] bg-[#1E3A5F] px-3.5 py-1 text-[11px] font-bold text-white shadow-xs transition hover:bg-[#172E4D]"
-                >
-                  <Megaphone className="h-3.5 w-3.5 text-[#C5A880]" />
-                  <span>اطلب وحدتك ونحن نرشحها لك</span>
-                </button>
-              )}
-            </div>
+        <div>
+          <label
+            htmlFor="adv-area"
+            className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
+          >
+            {isEn ? 'Village / Resort' : 'القرية / المنتجع'}
+          </label>
+          <div className="relative">
+            <MapPin className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B7280]" />
+            <select
+              id="adv-area"
+              value={draft.areaOrVillage}
+              disabled={areas.length === 0}
+              onChange={(e) =>
+                updateDraft((prev) => ({ ...prev, areaOrVillage: e.target.value }))
+              }
+              className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <option value="الكل">
+                {isEn ? 'All Villages' : 'كل القرى والمناطق'} -{' '}
+                {formatArabicUnitCount(facetCounts.allAreas)}
+              </option>
+              {areas.map((a) => (
+                <option key={a} value={a}>
+                  {a} - {formatArabicUnitCount(facetCounts.areas[a] ?? 0)}
+                </option>
+              ))}
+            </select>
           </div>
+        </div>
 
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
-            {QUICK_DESTINATIONS.map((dest) => {
-              const isSelected =
-                filters.governorate === dest.governorate &&
-                (dest.city === 'الكل' || filters.city === dest.city);
+        {draft.rentalSegment !== 'monthly' && (
+          <div className="sm:col-span-2">
+            <ArabicDateRangeField
+              checkInDate={draft.checkInDate}
+              checkOutDate={draft.checkOutDate}
+              onChange={(checkInDate, checkOutDate) =>
+                updateDraft((prev) => ({ ...prev, checkInDate, checkOutDate }))
+              }
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Row B: Bathrooms, Guests, View Type, Advertiser Role, Rating */}
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-5">
+        <div>
+          <label
+            htmlFor="adv-bathrooms"
+            className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
+          >
+            {isEn ? 'Bathrooms' : 'الحمامات'}
+          </label>
+          <div className="relative">
+            <Bath className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
+            <select
+              id="adv-bathrooms"
+              value={draft.minBathrooms ?? ''}
+              onChange={(e) =>
+                updateDraft((prev) => ({
+                  ...prev,
+                  minBathrooms: e.target.value ? Number(e.target.value) : null,
+                }))
+              }
+              className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
+            >
+              <option value="">
+                {isEn ? 'Any Bathrooms' : 'أي عدد'} - {formatArabicUnitCount(facetCounts.minBathrooms.any)}
+              </option>
+              <option value="1">١+ حمام - {formatArabicUnitCount(facetCounts.minBathrooms['1'])}</option>
+              <option value="2">٢+ حمام - {formatArabicUnitCount(facetCounts.minBathrooms['2'])}</option>
+              <option value="3">٣+ حمامات - {formatArabicUnitCount(facetCounts.minBathrooms['3'])}</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label
+            htmlFor="adv-guests"
+            className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
+          >
+            {isEn ? 'Guests' : 'سعة الأفراد'}
+          </label>
+          <div className="relative">
+            <Users className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
+            <select
+              id="adv-guests"
+              value={draft.minGuests ?? ''}
+              onChange={(e) =>
+                updateDraft((prev) => ({
+                  ...prev,
+                  minGuests: e.target.value ? Number(e.target.value) : null,
+                }))
+              }
+              className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
+            >
+              <option value="">
+                {isEn ? 'Any Guests' : 'أي عدد أفراد'} - {formatArabicUnitCount(facetCounts.minGuests.any)}
+              </option>
+              <option value="2">٢+ أفراد - {formatArabicUnitCount(facetCounts.minGuests['2'])}</option>
+              <option value="4">٤+ أفراد - {formatArabicUnitCount(facetCounts.minGuests['4'])}</option>
+              <option value="6">٦+ أفراد - {formatArabicUnitCount(facetCounts.minGuests['6'])}</option>
+              <option value="8">٨+ أفراد - {formatArabicUnitCount(facetCounts.minGuests['8'])}</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label
+            htmlFor="adv-view"
+            className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
+          >
+            {isEn ? 'View / Location' : 'الإطلالة والقرب'}
+          </label>
+          <div className="relative">
+            <Waves className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
+            <select
+              id="adv-view"
+              value={draft.proximity}
+              onChange={(e) =>
+                updateDraft((prev) => ({
+                  ...prev,
+                  proximity: e.target.value as ProximityFilter,
+                }))
+              }
+              className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
+            >
+              {PROXIMITY_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label} - {formatArabicUnitCount(facetCounts.proximities[opt.id] ?? 0)}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label
+            htmlFor="adv-role"
+            className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
+          >
+            {isEn ? 'Advertiser Type' : 'صفة المعلن'}
+          </label>
+          <div className="relative">
+            <Briefcase className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
+            <select
+              id="adv-role"
+              value={draft.advertiserRole}
+              onChange={(e) =>
+                updateDraft((prev) => ({
+                  ...prev,
+                  advertiserRole: e.target.value as AdvertiserRoleLabel | 'الكل',
+                }))
+              }
+              className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
+            >
+              {ADVERTISER_ROLES.map((role) => (
+                <option key={role} value={role}>
+                  {role === 'الكل' ? (isEn ? 'All Advertisers' : 'كل المعلنين') : role} -{' '}
+                  {formatArabicUnitCount(facetCounts.advertiserRoles[role] ?? 0)}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label
+            htmlFor="adv-rating"
+            className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
+          >
+            {isEn ? 'Minimum Rating' : 'التقييم الأدنى'}
+          </label>
+          <div className="relative">
+            <Star className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
+            <select
+              id="adv-rating"
+              value={draft.minRating ?? ''}
+              onChange={(e) =>
+                updateDraft((prev) => ({
+                  ...prev,
+                  minRating: e.target.value ? Number(e.target.value) : null,
+                }))
+              }
+              className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
+            >
+              <option value="">
+                {isEn ? 'Any Rating' : 'كل التقييمات'} - {formatArabicUnitCount(facetCounts.minRating.any)}
+              </option>
+              <option value="4">٤.٠ ★ فأكثر - {formatArabicUnitCount(facetCounts.minRating['4'])}</option>
+              <option value="4.5">٤.٥ ★ فأكثر - {formatArabicUnitCount(facetCounts.minRating['4.5'])}</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Row C: Guest Policy + Verified + Instant Availability */}
+      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
+        <div className="lg:col-span-6">
+          <span className="mb-1.5 block text-xs font-semibold text-[#6B7280]">
+            {isEn ? 'Guest Policy' : 'نظام النزلاء'}
+          </span>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="group" aria-label="نوع النزلاء">
+            {GUEST_POLICY_OPTIONS.map((opt) => {
+              const active = draft.guestPolicy === opt.id;
               return (
                 <button
-                  key={dest.id}
+                  key={opt.id}
                   type="button"
-                  onClick={() => {
-                    if (onQuickDestinationSelect) {
-                      onQuickDestinationSelect(dest.governorate, dest.city);
-                    } else {
-                      onGovernorateChange(dest.governorate);
-                      onCityChange(dest.city);
-                    }
-                  }}
-                  aria-pressed={isSelected}
-                  className={`flex flex-col items-start rounded-2xl border p-3.5 text-right transition ${
-                    isSelected
-                      ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white shadow-sm'
-                      : 'border-stone-200/80 bg-white text-[#1F2937] shadow-2xs hover:border-[#C5A880] hover:bg-[#FAF6F0]/60'
+                  onClick={() =>
+                    updateDraft((prev) => ({ ...prev, guestPolicy: opt.id as GuestPolicyFilter }))
+                  }
+                  aria-pressed={active}
+                  className={`flex min-h-[42px] items-center justify-center gap-1 rounded-xl border px-2.5 text-xs font-bold transition ${
+                    active
+                      ? 'border-[#0B3954] bg-[#0B3954] text-white'
+                      : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#D4A373]'
                   }`}
                 >
-                  <div className="flex w-full items-center justify-between gap-1.5">
-                    <span className="text-xs font-extrabold sm:text-sm">{dest.label}</span>
-                    <span
-                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                        isSelected
-                          ? 'bg-white/15 text-[#FAF9F6]'
-                          : 'bg-[#FAF6F0] text-[#1E3A5F]'
-                      }`}
-                    >
-                      {formatArabicUnitCount(facetCounts.quickDestinations[dest.id] ?? 0)}
-                    </span>
-                  </div>
-                  <span
-                    className={`mt-1 line-clamp-1 text-[10px] font-medium ${
-                      isSelected ? 'text-stone-200' : 'text-[#6B7280]'
-                    }`}
-                  >
-                    {dest.subtitle}
-                  </span>
+                  <span>{opt.label}</span>
                 </button>
               );
             })}
           </div>
         </div>
 
-        {/* Unified White Search & Filter Card */}
-        <div className="mx-auto mt-6 max-w-6xl rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs sm:p-6">
-          {/* Segmented Mode Tabs: All / Vacation Daily / Monthly Residential */}
-          <div
-            role="tablist"
-            aria-label="تصنيف نوع الإيجار"
-            className="mb-5 flex flex-wrap items-center gap-2 border-b border-stone-100 pb-4"
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:col-span-6 lg:items-end">
+          <button
+            type="button"
+            onClick={() => updateDraft((prev) => ({ ...prev, verifiedOnly: !prev.verifiedOnly }))}
+            aria-pressed={draft.verifiedOnly}
+            className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-bold transition ${
+              draft.verifiedOnly
+                ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
+                : 'border-stone-200/80 bg-[#FAF9F6] text-[#0B3954] hover:border-emerald-500'
+            }`}
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={filters.rentalSegment === 'all'}
-              onClick={() => onRentalSegmentChange('all')}
-              className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition sm:text-sm ${
-                filters.rentalSegment === 'all'
-                  ? 'bg-[#1E3A5F] text-white shadow-xs'
-                  : 'border border-stone-200/70 bg-[#FAF9F6] text-[#1F2937] hover:border-[#C5A880]'
+            <BadgeCheck className="h-4 w-4 shrink-0" />
+            <span>{isEn ? 'Verified Advertisers Only' : 'المعلنون الموثقون فقط'}</span>
+            <span
+              className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                draft.verifiedOnly ? 'bg-white/20 text-white' : 'bg-white text-emerald-700'
               }`}
             >
-              <LayoutGrid className="h-4 w-4 text-[#C5A880]" />
-              <span>كل الوحدات</span>
-              <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                  filters.rentalSegment === 'all'
-                    ? 'bg-white/15 text-white'
-                    : 'bg-white text-[#1E3A5F]'
-                }`}
-              >
-                {facetCounts.rentalSegments.all.toLocaleString('ar-EG')}
-              </span>
-            </button>
+              {facetCounts.verifiedOnly.toLocaleString('ar-EG')}
+            </span>
+          </button>
 
-            <button
-              type="button"
-              role="tab"
-              aria-selected={filters.rentalSegment === 'vacation'}
-              onClick={() => onRentalSegmentChange('vacation')}
-              className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition sm:text-sm ${
-                filters.rentalSegment === 'vacation'
-                  ? 'bg-[#1E3A5F] text-white shadow-xs'
-                  : 'border border-stone-200/70 bg-[#FAF9F6] text-[#1F2937] hover:border-[#C5A880]'
+          <button
+            type="button"
+            data-testid="instant-availability-toggle"
+            onClick={() =>
+              updateDraft((prev) => ({
+                ...prev,
+                instantAvailability: !prev.instantAvailability,
+              }))
+            }
+            aria-pressed={draft.instantAvailability}
+            className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-bold transition ${
+              draft.instantAvailability
+                ? 'border-[#0B3954] bg-[#0B3954] text-white shadow-xs'
+                : 'border-stone-200/80 bg-[#FAF9F6] text-[#0B3954] hover:border-[#D4A373]'
+            }`}
+          >
+            <Zap className="h-4 w-4 shrink-0 text-[#D4A373]" />
+            <span>{isEn ? 'Available Today' : 'متاح للحجز الفوري'}</span>
+            <span
+              className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                draft.instantAvailability ? 'bg-white/20 text-white' : 'bg-white text-[#0B3954]'
               }`}
             >
-              <Umbrella className="h-4 w-4 text-[#C5A880]" />
-              <span>مصايف وإيجار يومي</span>
-              <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                  filters.rentalSegment === 'vacation'
-                    ? 'bg-white/15 text-white'
-                    : 'bg-white text-[#1E3A5F]'
-                }`}
-              >
-                {facetCounts.rentalSegments.vacation.toLocaleString('ar-EG')}
-              </span>
-            </button>
+              {facetCounts.instantAvailability.toLocaleString('ar-EG')}
+            </span>
+          </button>
+        </div>
+      </div>
 
-            <button
-              type="button"
-              role="tab"
-              aria-selected={filters.rentalSegment === 'monthly'}
-              onClick={() => onRentalSegmentChange('monthly')}
-              className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition sm:text-sm ${
-                filters.rentalSegment === 'monthly'
-                  ? 'bg-[#1E3A5F] text-white shadow-xs'
-                  : 'border border-stone-200/70 bg-[#FAF9F6] text-[#1F2937] hover:border-[#C5A880]'
-              }`}
-            >
-              <Building2 className="h-4 w-4 text-[#C5A880]" />
-              <span>إيجار شهري وسكني</span>
-              <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                  filters.rentalSegment === 'monthly'
-                    ? 'bg-white/15 text-white'
-                    : 'bg-white text-[#1E3A5F]'
+      {/* Row D: Consolidated Amenities Grid (Zero Duplicates) */}
+      <div>
+        <span className="mb-2 block text-xs font-semibold text-[#6B7280]">
+          {isEn ? 'Amenities & Facilities' : 'المرافق والتجهيزات'}
+        </span>
+        <div className="flex flex-wrap gap-2">
+          {AMENITIES.map((amenity) => {
+            const active = draft.amenities.includes(amenity.id);
+            const count = facetCounts.amenities[amenity.id] ?? 0;
+            return (
+              <button
+                key={amenity.id}
+                type="button"
+                onClick={() => toggleAmenity(amenity.id)}
+                aria-pressed={active}
+                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                  active
+                    ? 'border-[#0B3954] bg-[#0B3954] text-white shadow-xs'
+                    : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#D4A373]'
                 }`}
               >
-                {facetCounts.rentalSegments.monthly.toLocaleString('ar-EG')}
-              </span>
-            </button>
+                <span>{amenity.label}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                    active ? 'bg-white/15 text-white' : 'bg-white text-[#0B3954]'
+                  }`}
+                >
+                  {count.toLocaleString('ar-EG')}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <section className="relative overflow-hidden border-b border-stone-200/80 bg-gradient-to-b from-[#0B3954] via-[#0F4666] to-[#FAF9F6] pb-10 pt-10 sm:pb-12 sm:pt-14">
+      {/* Subtle Coastal Sand Glow */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-24 left-1/2 h-72 w-[680px] -translate-x-1/2 rounded-full bg-[#D4A373]/15 blur-3xl"
+      />
+
+      <div className="relative mx-auto max-w-7xl px-4 sm:px-6">
+        {/* Clean Calm Coastal Hero Heading */}
+        <div className="mx-auto max-w-3xl text-center text-white">
+          <h1 className="text-3xl font-extrabold leading-tight tracking-tight sm:text-5xl">
+            {isEn ? 'Your Vacation Starts Here' : 'إجازتك تبدأ من هنا'}
+          </h1>
+          <p className="mt-3.5 text-sm leading-relaxed text-slate-200 sm:text-base">
+            {isEn
+              ? 'Discover the best chalets, apartments, and villas for your holiday across Egypt’s top coastal & city destinations.'
+              : 'اكتشف أفضل الشاليهات والشقق والفيلات لقضاء إجازتك في أجمل مناطق مصر.'}
+          </p>
+        </div>
+
+        {/* ONE Unified Main Search Engine Card */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleApply(false);
+          }}
+          className="mx-auto mt-8 max-w-6xl rounded-3xl border border-stone-200/80 bg-white p-4 shadow-xl sm:p-6"
+        >
+          {/* Rental Period Tabs + Request Link */}
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-4">
+            <div
+              role="tablist"
+              aria-label={isEn ? 'Rental Period' : 'فترة الإيجار'}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={draft.rentalSegment === 'all'}
+                onClick={() => handleSegmentTab('all')}
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold transition sm:text-sm ${
+                  draft.rentalSegment === 'all'
+                    ? 'bg-[#0B3954] text-white shadow-xs'
+                    : 'border border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#D4A373]'
+                }`}
+              >
+                <span>{isEn ? 'All Stays' : 'كل الوحدات'}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                    draft.rentalSegment === 'all' ? 'bg-white/15 text-white' : 'bg-white text-[#0B3954]'
+                  }`}
+                >
+                  {facetCounts.rentalSegments.all.toLocaleString('ar-EG')}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={draft.rentalSegment === 'vacation'}
+                onClick={() => handleSegmentTab('vacation')}
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold transition sm:text-sm ${
+                  draft.rentalSegment === 'vacation'
+                    ? 'bg-[#0B3954] text-white shadow-xs'
+                    : 'border border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#D4A373]'
+                }`}
+              >
+                <Umbrella className="h-3.5 w-3.5 text-[#D4A373]" />
+                <span>{isEn ? 'Daily / Holiday' : 'يومي / مصيفي'}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                    draft.rentalSegment === 'vacation'
+                      ? 'bg-white/15 text-white'
+                      : 'bg-white text-[#0B3954]'
+                  }`}
+                >
+                  {facetCounts.rentalSegments.vacation.toLocaleString('ar-EG')}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={draft.rentalSegment === 'monthly'}
+                onClick={() => handleSegmentTab('monthly')}
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold transition sm:text-sm ${
+                  draft.rentalSegment === 'monthly'
+                    ? 'bg-[#0B3954] text-white shadow-xs'
+                    : 'border border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#D4A373]'
+                }`}
+              >
+                <Building2 className="h-3.5 w-3.5 text-[#D4A373]" />
+                <span>{isEn ? 'Monthly / Residential' : 'إيجار شهري'}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                    draft.rentalSegment === 'monthly'
+                      ? 'bg-white/15 text-white'
+                      : 'bg-white text-[#0B3954]'
+                  }`}
+                >
+                  {facetCounts.rentalSegments.monthly.toLocaleString('ar-EG')}
+                </span>
+              </button>
+            </div>
+
+            {onOpenRentalRequest && (
+              <button
+                type="button"
+                data-testid="open-rental-request-btn"
+                onClick={onOpenRentalRequest}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#D4A373]/70 bg-[#FAF6F0] px-3 py-1.5 text-xs font-bold text-[#0B3954] transition hover:border-[#D4A373] hover:bg-[#F5EFE4]"
+              >
+                <Megaphone className="h-3.5 w-3.5 text-[#D4A373]" />
+                <span>{isEn ? 'Request Custom Match' : 'اطلب وحدتك ونحن نرشحها لك'}</span>
+              </button>
+            )}
           </div>
 
-          {/* Row 1: 3 Cascading Locations + Keyword Search */}
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-            {/* Level 1: Governorate */}
-            <div>
+          {/* Primary Filters Grid: Region/Location, Keyword, Property Type, Price Range, Bedrooms */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
+            {/* 1. Primary Location / Governorate */}
+            <div className="lg:col-span-3">
               <label
                 htmlFor="hero-gov"
                 className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
               >
-                المحافظة
+                {isEn ? 'Region / Governorate' : 'المنطقة / المحافظة'}
               </label>
               <div className="relative">
-                <MapPin className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#C5A880]" />
+                <MapPin className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
                 <select
                   id="hero-gov"
-                  value={filters.governorate}
-                  onChange={(e) => onGovernorateChange(e.target.value)}
-                  className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] pl-3 pr-9 text-xs font-semibold text-[#1F2937] transition focus:border-[#1E3A5F] focus:bg-white focus:outline-none sm:text-sm"
+                  value={draft.governorate}
+                  onChange={(e) =>
+                    updateDraft((prev) => ({
+                      ...prev,
+                      governorate: e.target.value,
+                      city: 'الكل',
+                      areaOrVillage: 'الكل',
+                    }))
+                  }
+                  className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] transition focus:border-[#0B3954] focus:bg-white focus:outline-none sm:text-sm"
                 >
                   <option value="الكل">
-                    كل المحافظات - {formatArabicUnitCount(facetCounts.allGovernorates)}
+                    {isEn ? 'All Locations' : 'كل المناطق'} -{' '}
+                    {formatArabicUnitCount(facetCounts.allGovernorates)}
                   </option>
                   {ALL_GOVERNORATE_NAMES.map((gov) => (
                     <option key={gov} value={gov}>
@@ -412,107 +701,55 @@ export function HeroSearch({
               </div>
             </div>
 
-            {/* Level 2: City */}
-            <div>
-              <label
-                htmlFor="hero-city"
-                className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
-              >
-                المدينة / المركز
-              </label>
-              <div className="relative">
-                <Navigation className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#C5A880]" />
-                <select
-                  id="hero-city"
-                  value={filters.city}
-                  disabled={cities.length === 0}
-                  onChange={(e) => onCityChange(e.target.value)}
-                  className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] pl-3 pr-9 text-xs font-semibold text-[#1F2937] transition focus:border-[#1E3A5F] focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
-                >
-                  <option value="الكل">
-                    كل المدن - {formatArabicUnitCount(facetCounts.allCities)}
-                  </option>
-                  {cities.map((c) => (
-                    <option key={c.name} value={c.name}>
-                      {c.name} - {formatArabicUnitCount(facetCounts.cities[c.name] ?? 0)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Level 3: Area / Village / Resort */}
-            <div>
-              <label
-                htmlFor="hero-area"
-                className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
-              >
-                القرية / المنطقة
-              </label>
-              <div className="relative">
-                <MapPin className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B7280]" />
-                <select
-                  id="hero-area"
-                  value={filters.areaOrVillage}
-                  disabled={areas.length === 0}
-                  onChange={(e) => onAreaChange(e.target.value)}
-                  className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] pl-3 pr-9 text-xs font-semibold text-[#1F2937] transition focus:border-[#1E3A5F] focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
-                >
-                  <option value="الكل">
-                    كل القرى والمناطق - {formatArabicUnitCount(facetCounts.allAreas)}
-                  </option>
-                  {areas.map((a) => (
-                    <option key={a} value={a}>
-                      {a} - {formatArabicUnitCount(facetCounts.areas[a] ?? 0)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Keyword search */}
-            <div>
+            {/* Keyword / Village quick search */}
+            <div className="lg:col-span-3">
               <label
                 htmlFor="hero-search"
                 className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
               >
-                كلمة بحث
+                {isEn ? 'Keyword or Resort' : 'ابحث بالاسم أو القرية'}
               </label>
               <div className="relative">
                 <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B7280]" />
                 <input
                   id="hero-search"
                   type="text"
-                  value={filters.searchQuery}
-                  onChange={(e) => onSearchChange(e.target.value)}
-                  placeholder="مثال: مراسي، السخنة، التجمع..."
-                  className="h-11 w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] pl-3 pr-9 text-xs text-[#1F2937] placeholder:text-[#6B7280]/70 transition focus:border-[#1E3A5F] focus:bg-white focus:outline-none sm:text-sm"
+                  value={draft.searchQuery}
+                  onChange={(e) =>
+                    updateDraft((prev) => ({ ...prev, searchQuery: e.target.value }))
+                  }
+                  placeholder={
+                    isEn ? 'e.g. Marassi, Sokhna, Gouna...' : 'مثال: مراسي، السخنة، الغردقة...'
+                  }
+                  className="h-11 w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs text-[#1F2937] placeholder:text-[#6B7280]/70 transition focus:border-[#0B3954] focus:bg-white focus:outline-none sm:text-sm"
                 />
               </div>
             </div>
-          </div>
 
-          {/* Row 2: Property Type + Advertiser Role + Max Price + Dates */}
-          <div className="mt-4 grid grid-cols-1 gap-3.5 border-t border-stone-100 pt-4 sm:grid-cols-2 lg:grid-cols-5">
-            {/* Property Type */}
-            <div>
+            {/* 2. Property Type */}
+            <div className="lg:col-span-2">
               <label
                 htmlFor="filter-property-type"
                 className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
               >
-                نوع الوحدة
+                {isEn ? 'Property Type' : 'نوع الوحدة'}
               </label>
               <div className="relative">
-                <Building2 className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#C5A880]" />
+                <Building2 className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
                 <select
                   id="filter-property-type"
-                  value={filters.propertyType}
-                  onChange={(e) => onPropertyTypeChange(e.target.value as PropertyType | 'الكل')}
-                  className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] pl-3 pr-9 text-xs font-semibold text-[#1F2937] transition focus:border-[#1E3A5F] focus:bg-white focus:outline-none sm:text-sm"
+                  value={draft.propertyType}
+                  onChange={(e) =>
+                    updateDraft((prev) => ({
+                      ...prev,
+                      propertyType: e.target.value as PropertyType | 'الكل',
+                    }))
+                  }
+                  className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] transition focus:border-[#0B3954] focus:bg-white focus:outline-none sm:text-sm"
                 >
                   {segmentPropertyTypes.map((type) => (
                     <option key={type} value={type}>
-                      {type === 'الكل' ? 'كل أنواع الوحدات' : type} -{' '}
+                      {type === 'الكل' ? (isEn ? 'All Types' : 'كل الأنواع') : type} -{' '}
                       {formatArabicUnitCount(facetCounts.propertyTypes[type] ?? 0)}
                     </option>
                   ))}
@@ -520,524 +757,221 @@ export function HeroSearch({
               </div>
             </div>
 
-            {/* Advertiser Role */}
-            <div>
-              <label
-                htmlFor="filter-advertiser-role"
-                className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
-              >
-                صفة المعلن
-              </label>
-              <div className="relative">
-                <Briefcase className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#C5A880]" />
-                <select
-                  id="filter-advertiser-role"
-                  value={filters.advertiserRole}
-                  onChange={(e) =>
-                    onAdvertiserRoleChange(e.target.value as AdvertiserRoleLabel | 'الكل')
-                  }
-                  className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] pl-3 pr-9 text-xs font-semibold text-[#1F2937] transition focus:border-[#1E3A5F] focus:bg-white focus:outline-none sm:text-sm"
-                >
-                  {ADVERTISER_ROLES.map((role) => (
-                    <option key={role} value={role}>
-                      {role === 'الكل' ? 'كل المعلنين' : role} -{' '}
-                      {formatArabicUnitCount(facetCounts.advertiserRoles[role] ?? 0)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Max Price Slider */}
-            <div>
-              <div className="mb-1.5 flex items-center justify-between text-xs">
-                <label htmlFor="filter-max-price" className="font-semibold text-[#6B7280]">
-                  {filters.rentalSegment === 'monthly'
-                    ? 'الحد الأقصى للإيجار الشهري'
-                    : filters.rentalSegment === 'vacation'
-                    ? 'الحد الأقصى لسعر الليلة'
-                    : 'الحد الأقصى للسعر'}
-                </label>
-                <span className="font-bold text-[#1E3A5F]">
-                  {filters.maxPrice === null ? 'الكل' : formatEGP(sliderVal)}
-                </span>
-              </div>
-              <div className="flex h-11 items-center rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3">
+            {/* 3. Price Range (Min & Max EGP) */}
+            <div className="lg:col-span-2">
+              <span className="mb-1.5 block text-xs font-semibold text-[#6B7280]">
+                {draft.rentalSegment === 'monthly'
+                  ? isEn
+                    ? 'Monthly Budget (EGP)'
+                    : 'الميزانية الشهرية (ج.م)'
+                  : isEn
+                  ? 'Nightly Price (EGP)'
+                  : 'نطاق السعر (ج.م)'}
+              </span>
+              <div className="grid grid-cols-2 gap-1.5">
+                <input
+                  id="filter-min-price"
+                  type="number"
+                  min={0}
+                  step={100}
+                  inputMode="numeric"
+                  aria-label={isEn ? 'Minimum Price' : 'الحد الأدنى للسعر'}
+                  value={draft.minPrice ?? ''}
+                  onChange={(e) => {
+                    const val = e.target.value ? Number(e.target.value) : null;
+                    updateDraft((prev) => ({
+                      ...prev,
+                      minPrice: val !== null && val > 0 ? val : null,
+                    }));
+                  }}
+                  placeholder={isEn ? 'Min' : 'من'}
+                  className="h-11 w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-2.5 text-xs font-semibold text-[#1F2937] placeholder:text-[#6B7280]/70 focus:border-[#0B3954] focus:bg-white focus:outline-none"
+                />
                 <input
                   id="filter-max-price"
-                  type="range"
-                  min={500}
-                  max={MAX_BUDGET_SLIDER}
-                  step={500}
-                  value={sliderVal}
+                  type="number"
+                  min={0}
+                  step={100}
+                  inputMode="numeric"
+                  aria-label={isEn ? 'Maximum Price' : 'الحد الأقصى للسعر'}
+                  value={draft.maxPrice ?? ''}
                   onChange={(e) => {
-                    const val = Number(e.target.value);
-                    onMaxPriceChange(val >= MAX_BUDGET_SLIDER ? null : val);
+                    const val = e.target.value ? Number(e.target.value) : null;
+                    updateDraft((prev) => ({
+                      ...prev,
+                      maxPrice: val !== null && val > 0 ? val : null,
+                    }));
                   }}
-                  className="w-full accent-[#1E3A5F]"
+                  placeholder={isEn ? 'Max' : 'إلى'}
+                  className="h-11 w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-2.5 text-xs font-semibold text-[#1F2937] placeholder:text-[#6B7280]/70 focus:border-[#0B3954] focus:bg-white focus:outline-none"
                 />
               </div>
             </div>
 
-            {/* Visual Calendar Range Picker: Check-in & Check-out */}
-            <div className="sm:col-span-2 lg:col-span-2">
-              {filters.rentalSegment === 'monthly' ? (
-                <div className="flex h-full min-h-[68px] items-center gap-2.5 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#4B5563]">
-                  <Building2 className="h-4 w-4 shrink-0 text-[#C5A880]" />
-                  <span>
-                    وضع الإيجار الشهري والسكني: تُعرض الشقق المتاحة بعقود شهرية أو سنوية — اختر المحافظة والميزانية وحدد موعد المعاينة من صفحة الوحدة.
-                  </span>
-                </div>
-              ) : (
-                <ArabicDateRangeField
-                  checkInDate={filters.checkInDate}
-                  checkOutDate={filters.checkOutDate}
-                  onChange={onDateRangeChange}
-                />
-              )}
-            </div>
-          </div>
-
-          {/* Specialized Egyptian Market Quick Filters Strip */}
-          <div className="mt-4 space-y-3 border-t border-stone-100 pt-4">
-            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-12">
-              {/* Guest Policy Filter */}
-              <div className="lg:col-span-5">
-                <span className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-[#6B7280]">
-                  <Users className="h-3.5 w-3.5 text-[#C5A880]" />
-                  <span>نوع النزلاء</span>
-                </span>
-                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4" role="group" aria-label="نوع النزلاء">
-                  {GUEST_POLICY_OPTIONS.map((opt) => {
-                    const active = filters.guestPolicy === opt.id;
-                    const count = facetCounts.guestPolicies[opt.id] ?? 0;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => onGuestPolicyChange(opt.id)}
-                        aria-pressed={active}
-                        className={`inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl border px-2 py-1.5 text-[11px] font-bold transition sm:text-xs ${
-                          active
-                            ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white shadow-xs'
-                            : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#C5A880]'
-                        }`}
-                      >
-                        <span>{opt.label}</span>
-                        <span
-                          className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                            active ? 'bg-white/15 text-white' : 'bg-white text-[#1E3A5F]'
-                          }`}
-                        >
-                          {count.toLocaleString('ar-EG')}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Unit Location & Proximity */}
-              <div className="lg:col-span-4">
-                <label
-                  htmlFor="filter-proximity"
-                  className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-[#6B7280]"
-                >
-                  <Waves className="h-3.5 w-3.5 text-[#C5A880]" />
-                  <span>موقع وقرب الوحدة</span>
-                </label>
+            {/* 4. Bedrooms */}
+            <div className="lg:col-span-2">
+              <label
+                htmlFor="filter-min-bedrooms"
+                className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
+              >
+                {isEn ? 'Bedrooms' : 'غرف النوم'}
+              </label>
+              <div className="relative">
+                <BedDouble className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
                 <select
-                  id="filter-proximity"
-                  value={filters.proximity}
-                  onChange={(e) => onProximityChange(e.target.value as ProximityFilter)}
-                  className="h-10 w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs font-semibold text-[#1F2937] transition focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                  id="filter-min-bedrooms"
+                  value={draft.minBedrooms ?? ''}
+                  onChange={(e) =>
+                    updateDraft((prev) => ({
+                      ...prev,
+                      minBedrooms: e.target.value ? Number(e.target.value) : null,
+                    }))
+                  }
+                  className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] transition focus:border-[#0B3954] focus:bg-white focus:outline-none sm:text-sm"
                 >
-                  {PROXIMITY_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label} - {formatArabicUnitCount(facetCounts.proximities[opt.id] ?? 0)}
-                    </option>
-                  ))}
+                  <option value="">
+                    {isEn ? 'Any Bedrooms' : 'أي عدد غرف'} -{' '}
+                    {formatArabicUnitCount(facetCounts.minBedrooms.any)}
+                  </option>
+                  <option value="1">
+                    ١+ غرفة - {formatArabicUnitCount(facetCounts.minBedrooms['1'])}
+                  </option>
+                  <option value="2">
+                    ٢+ غرف - {formatArabicUnitCount(facetCounts.minBedrooms['2'])}
+                  </option>
+                  <option value="3">
+                    ٣+ غرف - {formatArabicUnitCount(facetCounts.minBedrooms['3'])}
+                  </option>
+                  <option value="4">
+                    ٤+ غرف - {formatArabicUnitCount(facetCounts.minBedrooms['4'])}
+                  </option>
                 </select>
               </div>
-
-              {/* Verified Hosts & Instant Availability Quick Toggles */}
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:col-span-3">
-                <button
-                  type="button"
-                  onClick={() => onVerifiedOnlyChange(!filters.verifiedOnly)}
-                  aria-pressed={filters.verifiedOnly}
-                  className={`flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border px-2.5 text-[11px] font-bold transition ${
-                    filters.verifiedOnly
-                      ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
-                      : 'border-stone-200/80 bg-[#FAF9F6] text-[#1E3A5F] hover:border-emerald-500'
-                  }`}
-                >
-                  <BadgeCheck className="h-4 w-4 shrink-0" />
-                  <span>موثقة فقط</span>
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                      filters.verifiedOnly ? 'bg-white/20 text-white' : 'bg-white text-emerald-700'
-                    }`}
-                  >
-                    {facetCounts.verifiedOnly.toLocaleString('ar-EG')}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="instant-availability-toggle"
-                  onClick={() => onInstantAvailabilityChange(!filters.instantAvailability)}
-                  aria-pressed={filters.instantAvailability}
-                  title="البحث عن الوحدات المتاحة فوراً اليوم وغداً حسب تقويم blocked_dates دون انتظار حجز مسبق طويل"
-                  className={`flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border px-2.5 text-[11px] font-bold transition ${
-                    filters.instantAvailability
-                      ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white shadow-xs'
-                      : 'border-stone-200/80 bg-[#FAF9F6] text-[#1E3A5F] hover:border-[#C5A880]'
-                  }`}
-                >
-                  <Zap
-                    className={`h-3.5 w-3.5 shrink-0 ${
-                      filters.instantAvailability ? 'text-[#C5A880]' : 'text-[#C5A880]'
-                    }`}
-                  />
-                  <span>حجز فوري</span>
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                      filters.instantAvailability
-                        ? 'bg-white/15 text-white'
-                        : 'bg-white text-[#1E3A5F]'
-                    }`}
-                  >
-                    {facetCounts.instantAvailability.toLocaleString('ar-EG')}
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            {/* Essential Amenities Quick Pills */}
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#6B7280]">
-                <Sparkles className="h-3.5 w-3.5 text-[#C5A880]" />
-                تجهيزات أساسية:
-              </span>
-              {ESSENTIAL_FILTER_AMENITIES.map((item) => {
-                const active = filters.amenities.includes(item.id);
-                const count = facetCounts.amenities[item.id] ?? 0;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onToggleAmenity(item.id)}
-                    aria-pressed={active}
-                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-3 py-1 text-[11px] font-semibold transition sm:text-xs ${
-                      active
-                        ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white shadow-xs'
-                        : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#C5A880]'
-                    }`}
-                  >
-                    <span>{item.label}</span>
-                    <span
-                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                        active ? 'bg-white/15 text-white' : 'bg-white text-[#1E3A5F]'
-                      }`}
-                    >
-                      {count.toLocaleString('ar-EG')}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Infrastructure & Remote-Work Reliability Pills */}
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#6B7280]">
-                <Zap className="h-3.5 w-3.5 text-[#C5A880]" />
-                موثوقية البنية التحتية والعمل:
-              </span>
-              {INFRASTRUCTURE_AMENITIES.map((item) => {
-                const active = filters.amenities.includes(item.id);
-                const count = facetCounts.amenities[item.id] ?? 0;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    title={item.description}
-                    onClick={() => onToggleAmenity(item.id)}
-                    aria-pressed={active}
-                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-3 py-1 text-[11px] font-semibold transition sm:text-xs ${
-                      active
-                        ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs'
-                        : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-emerald-500'
-                    }`}
-                  >
-                    <span>{item.label}</span>
-                    <span
-                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                        active ? 'bg-white/20 text-white' : 'bg-white text-emerald-700'
-                      }`}
-                    >
-                      {count.toLocaleString('ar-EG')}
-                    </span>
-                  </button>
-                );
-              })}
             </div>
           </div>
 
-          {/* Row 3: Quick Property Pills + Result Count + Sort + Reset + View Switch */}
-          <div className="mt-4 flex flex-col gap-3 border-t border-stone-100 pt-4 lg:flex-row lg:items-center lg:justify-between">
-            <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0">
-              {segmentPropertyTypes.map((type) => {
-                const active = filters.propertyType === type;
-                const count = facetCounts.propertyTypes[type] ?? 0;
-                return (
-                  <button
-                    key={type}
-                    type="button"
-                    onClick={() => onPropertyTypeChange(type)}
-                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-                      active
-                        ? 'bg-[#1E3A5F] text-white shadow-xs'
-                        : 'border border-stone-200/70 bg-[#FAF9F6] text-[#1F2937] hover:border-[#C5A880]'
-                    }`}
-                  >
-                    <span>{type}</span>
-                    <span
-                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                        active ? 'bg-white/15 text-white' : 'bg-white text-[#1E3A5F]'
-                      }`}
-                    >
-                      {count.toLocaleString('ar-EG')}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+          {priceValidationMsg && (
+            <p className="mt-2.5 text-xs font-semibold text-amber-700" role="status">
+              {priceValidationMsg}
+            </p>
+          )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2.5 lg:justify-end">
+          {/* Action Bar: ONE Apply Filters Button + ONE Advanced Filters Trigger + Reset */}
+          <div className="mt-4 flex flex-col gap-2.5 border-t border-stone-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setShowAdvanced((prev) => !prev)}
-                aria-expanded={showAdvanced}
-                className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3.5 text-xs font-semibold transition ${
-                  showAdvanced || advancedFiltersCount > 0
-                    ? 'border-[#1E3A5F] bg-[#1E3A5F]/5 text-[#1E3A5F]'
-                    : 'border-stone-200/70 bg-[#FAF9F6] text-[#1F2937] hover:border-[#C5A880]'
+                data-testid="toggle-advanced-filters-btn"
+                onClick={() => {
+                  if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                    setShowAdvancedMobile(true);
+                  } else {
+                    setShowAdvancedDesktop((prev) => !prev);
+                  }
+                }}
+                aria-expanded={showAdvancedDesktop || showAdvancedMobile}
+                className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-4 py-2 text-xs font-bold transition sm:text-sm ${
+                  showAdvancedDesktop || advancedFiltersCount > 0
+                    ? 'border-[#0B3954] bg-[#0B3954]/5 text-[#0B3954]'
+                    : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#D4A373]'
                 }`}
               >
-                <SlidersHorizontal className="h-3.5 w-3.5 text-[#C5A880]" />
-                <span>فلاتر متقدمة</span>
+                <SlidersHorizontal className="h-4 w-4 text-[#D4A373]" />
+                <span>{isEn ? 'Advanced Filters' : 'فلاتر متقدمة'}</span>
                 {advancedFiltersCount > 0 && (
-                  <span className="rounded-full bg-[#1E3A5F] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                  <span className="rounded-full bg-[#0B3954] px-2 py-0.5 text-[10px] font-bold text-white">
                     {advancedFiltersCount}
                   </span>
                 )}
               </button>
 
-              <span className="inline-flex h-10 items-center rounded-xl bg-[#FAF9F6] px-3.5 text-xs font-semibold text-[#6B7280]">
-                النتائج:{' '}
-                <strong className="mx-1 text-[#1E3A5F]">
-                  {totalResults.toLocaleString('ar-EG')}
-                </strong>
-                من {totalAvailable.toLocaleString('ar-EG')}
-              </span>
-
-              <div className="flex h-10 items-center gap-1.5 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3">
-                <ArrowUpDown className="h-3.5 w-3.5 text-[#6B7280]" />
-                <select
-                  aria-label="ترتيب الوحدات"
-                  value={filters.sortBy}
-                  onChange={(e) => onSortChange(e.target.value as SortOption)}
-                  className="bg-transparent text-xs font-semibold text-[#1F2937] focus:outline-none"
-                >
-                  <option value="featured">المميزة أولاً</option>
-                  <option value="rating-desc">الأعلى تقييماً</option>
-                  <option value="price-asc">الأقل سعراً</option>
-                  <option value="price-desc">الأعلى سعراً</option>
-                </select>
-              </div>
-
-              {hasAnyFilter && (
+              {hasDraftFilters && (
                 <button
                   type="button"
-                  onClick={onReset}
-                  className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#C5A880] bg-[#FAF9F6] px-3.5 text-xs font-semibold text-[#1E3A5F] transition hover:bg-[#C5A880]/15"
+                  onClick={handleResetAll}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-stone-200/80 bg-white px-3.5 py-2 text-xs font-semibold text-[#6B7280] transition hover:border-[#D4A373] hover:text-[#0B3954]"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  <span>إعادة ضبط</span>
+                  <span>{isEn ? 'Reset All' : 'إعادة ضبط الكل'}</span>
                 </button>
               )}
-
-              <div
-                className="inline-flex h-10 items-center rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-1"
-                role="group"
-                aria-label="طريقة العرض"
-              >
-                <button
-                  type="button"
-                  onClick={() => onViewModeChange('grid')}
-                  className={`inline-flex h-8 items-center gap-1 rounded-lg px-3 text-xs font-semibold transition ${
-                    viewMode === 'grid'
-                      ? 'bg-white text-[#1E3A5F] shadow-xs'
-                      : 'text-[#6B7280] hover:text-[#1F2937]'
-                  }`}
-                >
-                  <LayoutGrid className="h-3.5 w-3.5" />
-                  <span>شبكة</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onViewModeChange('map')}
-                  className={`inline-flex h-8 items-center gap-1 rounded-lg px-3 text-xs font-semibold transition ${
-                    viewMode === 'map'
-                      ? 'bg-[#1E3A5F] text-white shadow-xs'
-                      : 'text-[#6B7280] hover:text-[#1F2937]'
-                  }`}
-                >
-                  <MapIcon className="h-3.5 w-3.5" />
-                  <span>خريطة</span>
-                </button>
-              </div>
             </div>
+
+            <button
+              type="submit"
+              data-testid="apply-filters-btn"
+              className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[#0B3954] px-6 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-[#082B40]"
+            >
+              <Search className="h-4 w-4 text-[#D4A373]" />
+              <span>{isEn ? 'Find Your Unit' : 'ابحث عن وحدتك'}</span>
+              <span className="rounded-full bg-white/15 px-2 py-0.5 text-xs font-bold text-[#FAF9F6]">
+                {draftPreviewCount.toLocaleString('ar-EG')}
+              </span>
+            </button>
           </div>
 
-          {/* Expandable Advanced Filters Panel */}
-          {showAdvanced && (
-            <div className="mt-4 space-y-4 border-t border-stone-100 pt-4">
-              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-                <div>
-                  <label
-                    htmlFor="filter-min-bedrooms"
-                    className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
-                  >
-                    الحد الأدنى لغرف النوم
-                  </label>
-                  <div className="relative">
-                    <BedDouble className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#C5A880]" />
-                    <select
-                      id="filter-min-bedrooms"
-                      value={filters.minBedrooms ?? ''}
-                      onChange={(e) =>
-                        onMinBedroomsChange(e.target.value ? Number(e.target.value) : null)
-                      }
-                      className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] pl-3 pr-9 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none sm:text-sm"
-                    >
-                      <option value="">
-                        أي عدد غرف - {formatArabicUnitCount(facetCounts.minBedrooms.any)}
-                      </option>
-                      <option value="1">
-                        ١ غرفة فأكثر - {formatArabicUnitCount(facetCounts.minBedrooms['1'])}
-                      </option>
-                      <option value="2">
-                        ٢ غرف فأكثر - {formatArabicUnitCount(facetCounts.minBedrooms['2'])}
-                      </option>
-                      <option value="3">
-                        ٣ غرف فأكثر - {formatArabicUnitCount(facetCounts.minBedrooms['3'])}
-                      </option>
-                      <option value="4">
-                        ٤ غرف فأكثر - {formatArabicUnitCount(facetCounts.minBedrooms['4'])}
-                      </option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="filter-min-guests"
-                    className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
-                  >
-                    سعة الأفراد المطلوبة
-                  </label>
-                  <div className="relative">
-                    <Users className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#C5A880]" />
-                    <select
-                      id="filter-min-guests"
-                      value={filters.minGuests ?? ''}
-                      onChange={(e) =>
-                        onMinGuestsChange(e.target.value ? Number(e.target.value) : null)
-                      }
-                      className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] pl-3 pr-9 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none sm:text-sm"
-                    >
-                      <option value="">
-                        أي عدد أفراد - {formatArabicUnitCount(facetCounts.minGuests.any)}
-                      </option>
-                      <option value="2">
-                        ٢ أفراد فأكثر - {formatArabicUnitCount(facetCounts.minGuests['2'])}
-                      </option>
-                      <option value="4">
-                        ٤ أفراد فأكثر - {formatArabicUnitCount(facetCounts.minGuests['4'])}
-                      </option>
-                      <option value="6">
-                        ٦ أفراد فأكثر - {formatArabicUnitCount(facetCounts.minGuests['6'])}
-                      </option>
-                      <option value="8">
-                        ٨ أفراد فأكثر - {formatArabicUnitCount(facetCounts.minGuests['8'])}
-                      </option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="flex items-end">
-                  <button
-                    type="button"
-                    onClick={() => onVerifiedOnlyChange(!filters.verifiedOnly)}
-                    aria-pressed={filters.verifiedOnly}
-                    className={`flex h-11 w-full items-center justify-center gap-2 rounded-xl border px-4 text-xs font-bold transition sm:text-sm ${
-                      filters.verifiedOnly
-                        ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
-                        : 'border-stone-200/80 bg-[#FAF9F6] text-[#1E3A5F] hover:border-emerald-500'
-                    }`}
-                  >
-                    <BadgeCheck className="h-4 w-4" />
-                    <span>الملاك الموثقون فقط</span>
-                    <span
-                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                        filters.verifiedOnly ? 'bg-white/20 text-white' : 'bg-white text-emerald-700'
-                      }`}
-                    >
-                      {facetCounts.verifiedOnly.toLocaleString('ar-EG')}
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <span className="mb-2 block text-xs font-semibold text-[#6B7280]">
-                  المرافق والمميزات المطلوبة
-                </span>
-                <div className="flex flex-wrap gap-2">
-                  {AMENITIES.map((amenity) => {
-                    const active = filters.amenities.includes(amenity.id);
-                    const count = facetCounts.amenities[amenity.id] ?? 0;
-                    return (
-                      <button
-                        key={amenity.id}
-                        type="button"
-                        onClick={() => onToggleAmenity(amenity.id)}
-                        aria-pressed={active}
-                        className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-                          active
-                            ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white shadow-xs'
-                            : 'border-stone-200/70 bg-[#FAF9F6] text-[#1F2937] hover:border-[#C5A880]'
-                        }`}
-                      >
-                        <span>{amenity.label}</span>
-                        <span
-                          className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                            active ? 'bg-white/15 text-white' : 'bg-white text-[#1E3A5F]'
-                          }`}
-                        >
-                          {count.toLocaleString('ar-EG')}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+          {/* Desktop Expandable Advanced Filters Panel */}
+          {showAdvancedDesktop && (
+            <div className="mt-5 hidden border-t border-stone-100 pt-5 md:block">
+              {renderAdvancedFields()}
             </div>
           )}
-        </div>
+        </form>
       </div>
+
+      {/* Mobile Dedicated Advanced Filters Drawer / Modal */}
+      {showAdvancedMobile && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={isEn ? 'Advanced Filters' : 'فلاتر متقدمة'}
+          className="fixed inset-0 z-50 flex flex-col justify-end bg-black/50 backdrop-blur-xs md:hidden"
+          onClick={() => setShowAdvancedMobile(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[88vh] flex-col rounded-t-3xl bg-white shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-stone-100 px-5 py-4">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal className="h-4 w-4 text-[#D4A373]" />
+                <h2 className="text-base font-bold text-[#0B3954]">
+                  {isEn ? 'Advanced Filters' : 'فلاتر متقدمة'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAdvancedMobile(false)}
+                aria-label={isEn ? 'Close filters' : 'إغلاق الفلاتر'}
+                className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#1F2937]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-5 py-4">{renderAdvancedFields()}</div>
+
+            <div className="flex items-center gap-2.5 border-t border-stone-100 bg-[#FAF9F6] px-5 py-3.5">
+              <button
+                type="button"
+                onClick={handleResetAll}
+                className="min-h-[46px] flex-1 rounded-xl border border-stone-200 bg-white px-4 text-xs font-bold text-[#1F2937]"
+              >
+                {isEn ? 'Reset All' : 'إعادة ضبط'}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleApply(true)}
+                className="min-h-[46px] flex-[2] rounded-xl bg-[#0B3954] px-4 text-sm font-bold text-white shadow-xs"
+              >
+                {isEn
+                  ? `Show ${draftPreviewCount} Units`
+                  : `عرض ${draftPreviewCount.toLocaleString('ar-EG')} وحدة`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
