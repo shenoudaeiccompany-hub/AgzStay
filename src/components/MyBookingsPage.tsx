@@ -31,6 +31,7 @@ import {
   revealListingContact,
   sendPasswordResetEmail,
   signInWithEmailPassword,
+  signInWithGoogleOAuth,
   signOutAuth,
   signUpRenterAccount,
 } from '@/services/agzstayRepository';
@@ -691,6 +692,34 @@ export function MyBookingsPage({
                   : 'تسجيل الدخول'}
               </span>
             </button>
+
+            {authMode !== 'forgot' && (
+              <>
+                <div className="relative flex items-center py-1 text-center text-[11px] font-semibold text-[#6B7280]">
+                  <div className="flex-1 border-t border-stone-200/70" />
+                  <span className="px-3">أو الدخول السريع</span>
+                  <div className="flex-1 border-t border-stone-200/70" />
+                </div>
+                <button
+                  type="button"
+                  data-testid="bookings-google-oauth-btn"
+                  disabled={authLoading}
+                  onClick={async () => {
+                    setAuthError('');
+                    setAuthLoading(true);
+                    const res = await signInWithGoogleOAuth('/bookings');
+                    setAuthLoading(false);
+                    if (res.error) setAuthError(res.error);
+                  }}
+                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-stone-200/80 bg-white px-4 py-2.5 text-xs font-bold text-[#1E3A5F] shadow-2xs transition hover:border-[#C5A880] hover:bg-[#FAF9F6] disabled:opacity-60"
+                >
+                  <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#FAF6F0] text-xs font-extrabold text-[#1E3A5F]">
+                    G
+                  </span>
+                  <span>المتابعة بحساب Google</span>
+                </button>
+              </>
+            )}
 
             {authMode === 'forgot' && (
               <button

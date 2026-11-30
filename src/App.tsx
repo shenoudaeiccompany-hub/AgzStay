@@ -26,6 +26,7 @@ import { getSupabaseConfigStatus, isSupabaseConfigured } from '@/lib/supabase';
 import {
   agzstayStorageKeys,
   fetchAllChaletsFromDb,
+  fetchResortAmbassadorOwnerIds,
   loadLocalJson,
   onAuthStateChange,
   saveLocalJson,
@@ -89,6 +90,9 @@ const ChaletsMapView = lazy(() =>
 const SupportContactModal = lazy(() =>
   import('@/components/SupportContactModal').then((m) => ({ default: m.SupportContactModal }))
 );
+const RentalRequestModal = lazy(() =>
+  import('@/components/RentalRequestModal').then((m) => ({ default: m.RentalRequestModal }))
+);
 
 const CHALETS_PAGE_SIZE = 9;
 const CHALETS_CACHE_TTL_MS = 45_000;
@@ -127,6 +131,8 @@ export function App() {
   const [hideFallbackDemos, setHideFallbackDemos] = useState(false);
   const [isSupportOpen, setIsSupportOpen] = useState(false);
   const [supportInitialBookingId, setSupportInitialBookingId] = useState<string>('');
+  const [isRentalRequestOpen, setIsRentalRequestOpen] = useState(false);
+  const [ambassadorOwnerIds, setAmbassadorOwnerIds] = useState<string[]>([]);
   const [visibleCount, setVisibleCount] = useState(CHALETS_PAGE_SIZE);
   const [chaletRatingOverrides, setChaletRatingOverrides] = useState<
     Record<string, { ratingAvg: number; ratingCount: number }>
@@ -209,6 +215,9 @@ export function App() {
 
   useEffect(() => {
     void loadChalets(true, { force: true });
+    void fetchResortAmbassadorOwnerIds().then((ids) => {
+      setAmbassadorOwnerIds(ids);
+    });
   }, [loadChalets]);
 
   const openSupportModal = useCallback((bookingId?: string) => {
@@ -287,12 +296,26 @@ export function App() {
         }
         return c.ownerName.trim() === selectedHostTarget.ownerName.trim();
       });
+      const pricedUnits = hostUnits.filter((u) => u.pricePerNight > 0);
+      const minPrice =
+        pricedUnits.length > 0
+          ? Math.min(...pricedUnits.map((u) => u.pricePerNight))
+          : undefined;
+      const locations = Array.from(
+        new Set(
+          hostUnits
+            .map((u) => u.city || u.governorate)
+            .filter(Boolean)
+        )
+      );
       applyDynamicBrokerMeta({
         displayName: selectedHostTarget.ownerName,
         slug:
           selectedHostTarget.slug ||
           buildBrokerSlug(selectedHostTarget.ownerName, selectedHostTarget.ownerId),
         unitsCount: hostUnits.length,
+        minPrice,
+        locations,
         previewImage: hostUnits[0]?.images[0],
       });
       return;
@@ -483,6 +506,7 @@ export function App() {
             allChalets={allDisplayChalets}
             comparedChalets={comparedChalets}
             favorites={favorites}
+            ambassadorOwnerIds={ambassadorOwnerIds}
             initialCheckIn={filters.checkInDate}
             initialCheckOut={filters.checkOutDate}
             onBack={closeChaletDetail}
@@ -508,6 +532,7 @@ export function App() {
             allChalets={allDisplayChalets}
             favorites={favorites}
             compareIds={compareIds}
+            ambassadorOwnerIds={ambassadorOwnerIds}
             onBack={closeHostProfile}
             onToggleFavorite={handleToggleFavorite}
             onToggleCompare={handleToggleCompare}
@@ -639,6 +664,7 @@ export function App() {
             }
             onSortChange={(sortBy: SortOption) => setFilters((prev) => ({ ...prev, sortBy }))}
             onViewModeChange={setViewMode}
+            onOpenRentalRequest={() => setIsRentalRequestOpen(true)}
             onReset={resetFilters}
           />
 
@@ -952,6 +978,7 @@ export function App() {
                             property={alt}
                             isFavorite={favorites.includes(alt.id)}
                             isCompared={compareIds.includes(alt.id)}
+                            ambassadorOwnerIds={ambassadorOwnerIds}
                             onToggleFavorite={handleToggleFavorite}
                             onToggleCompare={handleToggleCompare}
                             onOpenHostProfile={handleOpenHostProfileFromChalet}
@@ -982,6 +1009,7 @@ export function App() {
                       property={property}
                       isFavorite={favorites.includes(property.id)}
                       isCompared={compareIds.includes(property.id)}
+                      ambassadorOwnerIds={ambassadorOwnerIds}
                       onToggleFavorite={handleToggleFavorite}
                       onToggleCompare={handleToggleCompare}
                       onOpenHostProfile={handleOpenHostProfileFromChalet}
@@ -1109,6 +1137,15 @@ export function App() {
             }}
             onOpenAddProperty={() => navigateToSection('owner')}
             onNavigate={navigateToSection}
+          />
+        </Suspense>
+      )}
+
+      {isRentalRequestOpen && (
+        <Suspense fallback={null}>
+          <RentalRequestModal
+            initialGovernorate={filters.governorate}
+            onClose={() => setIsRentalRequestOpen(false)}
           />
         </Suspense>
       )}

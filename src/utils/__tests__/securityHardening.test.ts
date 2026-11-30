@@ -8,17 +8,22 @@ import migration009Sql from '../../../supabase/migrations/009_marketplace_enhanc
 import migration010Sql from '../../../supabase/migrations/010_ux_support_audit_and_booking_hardening.sql?raw';
 import migration011Sql from '../../../supabase/migrations/011_broker_suite_and_views.sql?raw';
 import migration012Sql from '../../../supabase/migrations/012_marketplace_pro_suite.sql?raw';
+import migration013Sql from '../../../supabase/migrations/013_marketplace_growth_and_features.sql?raw';
 import pgTapSql from '../../../supabase/tests/006_secure_v2.test.sql?raw';
 import repoSource from '@/services/agzstayRepository.ts?raw';
 
 import adminDashboardSource from '@/components/AdminDashboard.tsx?raw';
+import advertiserProfileSource from '@/components/AdvertiserProfilePage.tsx?raw';
 import heroSearchSource from '@/components/HeroSearch.tsx?raw';
 import myBookingsSource from '@/components/MyBookingsPage.tsx?raw';
 import navbarSource from '@/components/Navbar.tsx?raw';
 import ownerPortalSource from '@/components/OwnerPortal.tsx?raw';
 import pricingPageSource from '@/components/PricingPage.tsx?raw';
+import propertyCardSource from '@/components/PropertyCard.tsx?raw';
 import propertyDetailSource from '@/components/PropertyDetailPage.tsx?raw';
+import rentalRequestModalSource from '@/components/RentalRequestModal.tsx?raw';
 import supportModalSource from '@/components/SupportContactModal.tsx?raw';
+import aiAssistantSource from '../../../api/ai-assistant.ts?raw';
 import chaletMetaSource from '../../../api/chalet-meta.ts?raw';
 import mainActivitySource from '../../../app/src/main/java/com/masayef/app/MainActivity.kt?raw';
 
@@ -390,6 +395,62 @@ describe('006_secure_v2.sql security & concurrency invariants', () => {
     expect(adminDashboardSource).toContain('admin-instant-alerts-banner');
     expect(ownerPortalSource).toContain('ical-sync-box');
     expect(ownerPortalSource).toContain('smart-pricing-insight');
+  });
+
+  it('enforces migration 013 SQL security invariants, server-only Gemini key, and marketplace growth wiring', () => {
+    const secDefHeaders =
+      migration013Sql.match(/create\s+or\s+replace\s+function\s+[\s\S]*?as\s+\$\$/gi) ?? [];
+    expect(secDefHeaders.length).toBeGreaterThanOrEqual(6);
+    for (const header of secDefHeaders) {
+      if (/security\s+definer/i.test(header)) {
+        expect(header).toMatch(/set\s+search_path\s*=\s*''/i);
+      }
+    }
+
+    const codeOnly = migration013Sql.replace(/--.*$/gm, '').toLowerCase();
+    expect(codeOnly).not.toContain('x-forwarded-for');
+    expect(codeOnly).not.toContain('request.headers');
+    expect(migration013Sql).toContain('pg_catalog.inet_client_addr()');
+    expect(migration013Sql).toContain('pg_catalog.pg_advisory_xact_lock');
+    expect(migration013Sql).toContain('public.get_my_chalet_interaction_status(');
+    expect(migration013Sql).toContain('public.submit_rental_request(');
+    expect(migration013Sql).toContain('public.submit_rental_request_offer(');
+    expect(migration013Sql).toContain('public.confirm_chalet_freshness(');
+    expect(migration013Sql).toContain('public.get_resort_ambassador_owner_ids()');
+
+    const policyBlocks = migration013Sql.match(/create\s+policy\s+[\s\S]*?;/gi) ?? [];
+    expect(policyBlocks.length).toBeGreaterThanOrEqual(3);
+    for (const policy of policyBlocks) {
+      if (policy.toLowerCase().includes('auth.uid()')) {
+        expect(policy.toLowerCase()).toContain('(select auth.uid())');
+      }
+    }
+
+    // Server-side /api/ai-assistant endpoint invariants + zero client key exposure
+    expect(aiAssistantSource).toContain('process.env.GEMINI_API_KEY');
+    expect(aiAssistantSource).toContain('gemini-3.5-flash-lite');
+    expect(ownerPortalSource).not.toContain('VITE_GEMINI_API_KEY');
+    expect(adminDashboardSource).not.toContain('VITE_GEMINI_API_KEY');
+    expect(rentalRequestModalSource).not.toContain('VITE_GEMINI_API_KEY');
+    expect(repoSource).not.toMatch(/\.select\(\s*'\*'\s*\)/);
+
+    // Growth & Marketplace UI wiring
+    expect(ownerPortalSource).toContain('owner-google-oauth-btn');
+    expect(ownerPortalSource).toContain('lead-instant-alert-actions');
+    expect(ownerPortalSource).toContain('market-demand-insights-card');
+    expect(ownerPortalSource).toContain('broadcast-requests-board');
+    expect(ownerPortalSource).toContain('stale-listing-indicator');
+    expect(adminDashboardSource).toContain('admin-alert-quick-actions');
+    expect(myBookingsSource).toContain('bookings-google-oauth-btn');
+    expect(pricingPageSource).toContain('pricing-google-oauth-btn');
+    expect(propertyDetailSource).toContain('trip-cost-estimator');
+    expect(propertyDetailSource).toContain('video-tour-request-button');
+    expect(propertyDetailSource).toContain('verified-review-badge');
+    expect(propertyDetailSource).toContain('detail-resort-ambassador-badge');
+    expect(propertyCardSource).toContain('resort-ambassador-badge');
+    expect(advertiserProfileSource).toContain('profile-resort-ambassador-badge');
+    expect(heroSearchSource).toContain('open-rental-request-btn');
+    expect(rentalRequestModalSource).toContain('rental-request-modal');
   });
 });
 

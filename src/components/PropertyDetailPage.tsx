@@ -2,12 +2,16 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Award,
   BadgeCheck,
   Bath,
   BedDouble,
   Briefcase,
+  Bus,
+  Calculator,
   Calendar,
   Camera,
+  Car,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -24,6 +28,7 @@ import {
   Sparkles,
   Star,
   Users,
+  Video,
   X,
   Zap,
 } from 'lucide-react';
@@ -53,7 +58,9 @@ import {
   fetchMyProfile,
   fetchServerBookingQuote,
   getCurrentAuthUser,
+  getMyChaletInteractionStatusRpc,
   isValidEgyptianMobile,
+  markLocalChaletInteraction,
   recordChaletViewRpc,
   revealListingContact,
   submitAiLeadInquiryRpc,
@@ -64,8 +71,10 @@ import type {
   BookingRecord,
   Chalet,
   ChaletReviewRecord,
+  DepartureHubCity,
   RouteSection,
   ServerBookingQuote,
+  TripTransportMode,
 } from '@/types/chalet';
 import {
   buildBookingWhatsAppConfirmationMessage,
@@ -103,12 +112,15 @@ import {
   getLocalReviewsForChalet,
   saveLocalChaletReview,
 } from '@/utils/chaletRatings';
+import { isResortAmbassadorUnit } from '@/utils/pricingInsights';
+import { estimateTripTotalCost } from '@/utils/tripCostEstimator';
 
 interface PropertyDetailPageProps {
   chalet: Chalet;
   allChalets?: Chalet[];
   comparedChalets?: Chalet[];
   favorites?: string[];
+  ambassadorOwnerIds?: string[];
   initialCheckIn?: string;
   initialCheckOut?: string;
   onBack: () => void;
@@ -128,6 +140,7 @@ export function PropertyDetailPage({
   allChalets = [],
   comparedChalets = [],
   favorites = [],
+  ambassadorOwnerIds,
   initialCheckIn = '',
   initialCheckOut = '',
   onBack,
@@ -138,6 +151,7 @@ export function PropertyDetailPage({
   onOpenHostProfile,
   onRatingUpdated,
 }: PropertyDetailPageProps) {
+  const isResortAmbassador = isResortAmbassadorUnit(chalet, ambassadorOwnerIds);
   const [activeImageIndex, setActiveImageIndex] = useState(0);
   const [imageError, setImageError] = useState(false);
   const [isLightboxOpen, setIsLightboxOpen] = useState(false);
@@ -179,6 +193,23 @@ export function PropertyDetailPage({
   const [isHold24hMode, setIsHold24hMode] = useState(false);
   const [groupPollCopied, setGroupPollCopied] = useState(false);
 
+  // Verified interaction status + Trip Cost Estimator + Live Video Tour states
+  const [interactionStatus, setInteractionStatus] = useState<{
+    isVerifiedInteraction: boolean;
+    interactionSource: string;
+  }>({ isVerifiedInteraction: false, interactionSource: '' });
+  const [departureCity, setDepartureCity] = useState<DepartureHubCity>('القاهرة');
+  const [transportMode, setTransportMode] = useState<TripTransportMode>('car');
+  const [includeBeachPasses, setIncludeBeachPasses] = useState(!chalet.includesPasses);
+
+  const [isVideoTourOpen, setIsVideoTourOpen] = useState(false);
+  const [videoTourName, setVideoTourName] = useState('');
+  const [videoTourPhone, setVideoTourPhone] = useState('');
+  const [videoTourSlot, setVideoTourSlot] = useState('اليوم مساءً (٥ - ٨ م)');
+  const [submittingVideoTour, setSubmittingVideoTour] = useState(false);
+  const [videoTourError, setVideoTourError] = useState('');
+  const [videoTourSuccess, setVideoTourSuccess] = useState('');
+
   useEffect(() => {
     setActiveImageIndex(0);
     setImageError(false);
@@ -195,16 +226,26 @@ export function PropertyDetailPage({
     setConfirmedBooking(null);
     setIsHold24hMode(false);
     setGroupPollCopied(false);
+    setIsVideoTourOpen(false);
+    setVideoTourError('');
+    setVideoTourSuccess('');
+    setIncludeBeachPasses(!chalet.includesPasses);
+
+    let active = true;
+    void getMyChaletInteractionStatusRpc(chalet.id).then((status) => {
+      if (active) setInteractionStatus(status);
+    });
 
     if (chalet.isDemo) {
       setReviews(getLocalReviewsForChalet(chalet.id));
       setLoadingReviews(false);
-      return;
+      return () => {
+        active = false;
+      };
     }
 
     void recordChaletViewRpc(chalet.id);
 
-    let active = true;
     setLoadingReviews(true);
     void fetchChaletReviews(chalet.id).then((res) => {
       if (!active) return;
@@ -214,7 +255,7 @@ export function PropertyDetailPage({
     return () => {
       active = false;
     };
-  }, [chalet.id, chalet.isDemo]);
+  }, [chalet.id, chalet.includesPasses, chalet.isDemo]);
 
   useEffect(() => {
     let active = true;
@@ -386,6 +427,28 @@ export function PropertyDetailPage({
     ]
   );
 
+  const tripCostEstimate = useMemo(
+    () =>
+      estimateTripTotalCost({
+        chalet: effectiveChaletForQuote,
+        accommodationSubtotal: quote.subtotal,
+        nights: quote.nights,
+        guests,
+        departureCity,
+        transportMode,
+        includeBeachPasses,
+      }),
+    [
+      departureCity,
+      effectiveChaletForQuote,
+      guests,
+      includeBeachPasses,
+      quote.nights,
+      quote.subtotal,
+      transportMode,
+    ]
+  );
+
   const locationDisplay = [chalet.governorate, chalet.city, chalet.areaOrVillage]
     .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
     .join(' • ');
@@ -521,6 +584,8 @@ export function PropertyDetailPage({
         });
       }
       setConfirmedBooking(res.data);
+      markLocalChaletInteraction(chalet.id, 'booking');
+      setInteractionStatus({ isVerifiedInteraction: true, interactionSource: 'booking' });
       setBookingStep(3);
     } finally {
       setSubmittingBooking(false);
@@ -545,7 +610,15 @@ export function PropertyDetailPage({
   const whatsappHref = hasRevealedPhone ? buildWhatsAppPhoneUrl(effectivePhone, whatsappMessage) : '';
 
   const ensureContactPhone = async (): Promise<string | null> => {
-    if (effectivePhone) return effectivePhone;
+    if (effectivePhone) {
+      markLocalChaletInteraction(chalet.id, 'contact_reveal');
+      setInteractionStatus((prev) =>
+        prev.isVerifiedInteraction
+          ? prev
+          : { isVerifiedInteraction: true, interactionSource: 'contact_reveal' }
+      );
+      return effectivePhone;
+    }
     setRevealingContact(true);
     setContactError(null);
     try {
@@ -555,6 +628,12 @@ export function PropertyDetailPage({
         return null;
       }
       setRevealedPhones((prev) => ({ ...prev, [chalet.id]: res.data }));
+      markLocalChaletInteraction(chalet.id, 'contact_reveal');
+      setInteractionStatus((prev) =>
+        prev.isVerifiedInteraction
+          ? prev
+          : { isVerifiedInteraction: true, interactionSource: 'contact_reveal' }
+      );
       return res.data;
     } finally {
       setRevealingContact(false);
@@ -571,6 +650,60 @@ export function PropertyDetailPage({
 
   const handleRevealPhoneOnly = async () => {
     await ensureContactPhone();
+  };
+
+  const handleSubmitVideoTour = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setVideoTourError('');
+    setVideoTourSuccess('');
+    const cleanName = (videoTourName || guestName).trim();
+    const cleanPhone = (videoTourPhone || guestPhone).trim();
+    if (cleanName.length < 2) {
+      setVideoTourError('يرجى إدخال اسمك الكامل لتأكيد موعد المعاينة.');
+      return;
+    }
+    if (!isValidEgyptianMobile(cleanPhone)) {
+      setVideoTourError('يرجى إدخال رقم موبايل مصري صحيح (١١ رقماً يبدأ بـ 010/011/012/015).');
+      return;
+    }
+    setSubmittingVideoTour(true);
+    try {
+      const summaryText = `طلب معاينة فيديو مباشرة (٥ دقائق) — الموعد المقترح: ${videoTourSlot}`;
+      if (!chalet.isDemo) {
+        const res = await submitAiLeadInquiryRpc({
+          chaletId: chalet.id,
+          visitorName: cleanName,
+          visitorPhone: cleanPhone,
+          checkIn,
+          checkOut,
+          nights,
+          guests,
+          estimatedTotal: quote.estimatedTotalWithFees,
+          summaryText,
+          source: 'video_tour',
+        });
+        if (res.error) {
+          setVideoTourError(res.error);
+          return;
+        }
+        void dispatchWebhookAlert({
+          eventType: 'inquiry',
+          title: 'طلب معاينة فيديو مباشرة (٥ دقائق)',
+          message: `${cleanName} (${cleanPhone}) طلب معاينة فيديو لوحدة ${chalet.title} — ${videoTourSlot}`,
+        });
+      }
+      markLocalChaletInteraction(chalet.id, 'video_tour');
+      setInteractionStatus((prev) =>
+        prev.isVerifiedInteraction
+          ? prev
+          : { isVerifiedInteraction: true, interactionSource: 'video_tour' }
+      );
+      setVideoTourSuccess(
+        `تم تسجيل طلب معاينة الفيديو المباشرة (${videoTourSlot}) بنجاح! يمكنك أيضاً فتح واتساب لتأكيد المكالمة مع المعلن فوراً.`
+      );
+    } finally {
+      setSubmittingVideoTour(false);
+    }
   };
 
   const sortedBlockedDates = useMemo(
@@ -624,6 +757,8 @@ export function PropertyDetailPage({
           reviewerName,
           rating: reviewRating,
           comment: reviewComment,
+          isVerifiedInteraction: interactionStatus.isVerifiedInteraction,
+          interactionSource: interactionStatus.interactionSource,
         });
         setReviews(allForChalet);
         const baseline = getDemoBaselineRating(chalet);
@@ -749,6 +884,16 @@ export function PropertyDetailPage({
                 >
                   <Camera className="h-3.5 w-3.5 text-sky-600" />
                   صور حقيقية موثقة
+                </span>
+              )}
+
+              {isResortAmbassador && (
+                <span
+                  data-testid="detail-resort-ambassador-badge"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#C5A880] bg-[#FAF6F0] px-3 py-1 text-xs font-bold text-[#1E3A5F]"
+                >
+                  <Award className="h-3.5 w-3.5 text-[#C5A880]" />
+                  خبير المنطقة المعتمد
                 </span>
               )}
 
@@ -955,6 +1100,145 @@ export function PropertyDetailPage({
             )}
           </section>
 
+          {/* Interactive Trip Cost Estimator */}
+          <section
+            data-testid="trip-cost-estimator"
+            aria-label="حاسبة تكلفة الرحلة الشاملة"
+            className="rounded-2xl border border-[#C5A880]/70 bg-white p-6 shadow-xs sm:p-7"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-stone-100 pb-4">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#1E3A5F] text-white">
+                  <Calculator className="h-5 w-5 text-[#C5A880]" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-[#1E3A5F]">حاسبة تكلفة الرحلة الشاملة</h2>
+                  <p className="mt-0.5 text-xs text-[#6B7280]">
+                    احسب ميزانية رحلتك الكاملة (الإقامة + النظافة + الانتقال ذهاباً وإياباً + رسوم الشاطئ).
+                  </p>
+                </div>
+              </div>
+              <span className="rounded-full bg-[#FAF6F0] px-3 py-1 text-[11px] font-bold text-[#1E3A5F]">
+                المسافة التقديرية: {tripCostEstimate.distanceKmOneWay.toLocaleString('ar-EG')} كم
+              </span>
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <span className="mb-1.5 block text-[11px] font-bold text-[#6B7280]">مدينة الانطلاق</span>
+                <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-stone-200/80 bg-[#FAF9F6] p-1">
+                  {(['القاهرة', 'الإسكندرية'] as const).map((cityOpt) => (
+                    <button
+                      key={cityOpt}
+                      type="button"
+                      onClick={() => setDepartureCity(cityOpt)}
+                      className={`min-h-[36px] rounded-lg text-xs font-bold transition ${
+                        departureCity === cityOpt
+                          ? 'bg-[#1E3A5F] text-white shadow-2xs'
+                          : 'text-[#6B7280] hover:text-[#1E3A5F]'
+                      }`}
+                    >
+                      {cityOpt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <span className="mb-1.5 block text-[11px] font-bold text-[#6B7280]">وسيلة السفر</span>
+                <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-stone-200/80 bg-[#FAF9F6] p-1">
+                  <button
+                    type="button"
+                    onClick={() => setTransportMode('car')}
+                    className={`inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg text-xs font-bold transition ${
+                      transportMode === 'car'
+                        ? 'bg-[#1E3A5F] text-white shadow-2xs'
+                        : 'text-[#6B7280] hover:text-[#1E3A5F]'
+                    }`}
+                  >
+                    <Car className="h-3.5 w-3.5" />
+                    <span>سيارة</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTransportMode('bus')}
+                    className={`inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg text-xs font-bold transition ${
+                      transportMode === 'bus'
+                        ? 'bg-[#1E3A5F] text-white shadow-2xs'
+                        : 'text-[#6B7280] hover:text-[#1E3A5F]'
+                    }`}
+                  >
+                    <Bus className="h-3.5 w-3.5" />
+                    <span>أتوبيس</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-end">
+                <label className="flex h-[46px] w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs font-bold text-[#1E3A5F]">
+                  <span>
+                    {chalet.includesPasses ? 'تذاكر الشاطئ مشمولة' : 'إضافة تقدير دخول الشاطئ'}
+                  </span>
+                  <input
+                    type="checkbox"
+                    disabled={Boolean(chalet.includesPasses)}
+                    checked={chalet.includesPasses ? false : includeBeachPasses}
+                    onChange={(e) => setIncludeBeachPasses(e.target.checked)}
+                    className="h-4 w-4 accent-[#1E3A5F]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-2.5 rounded-2xl border border-stone-200/70 bg-[#FAF9F6] p-4 text-xs sm:grid-cols-4">
+              <div>
+                <span className="block text-[11px] text-[#6B7280]">الإقامة ({tripCostEstimate.nights} ليالٍ)</span>
+                <strong className="mt-0.5 block text-sm font-bold text-[#1E3A5F]">
+                  {formatEGP(tripCostEstimate.accommodationSubtotal)}
+                </strong>
+              </div>
+              <div>
+                <span className="block text-[11px] text-[#6B7280]">النظافة وتجهيز الوحدة</span>
+                <strong className="mt-0.5 block text-sm font-bold text-[#1F2937]">
+                  {tripCostEstimate.cleaningFee > 0 ? formatEGP(tripCostEstimate.cleaningFee) : '٠ ج.م'}
+                </strong>
+              </div>
+              <div>
+                <span className="block text-[11px] text-[#6B7280]">
+                  {transportMode === 'car' ? 'وقود وبوابات ذهاب وعودة' : `تذاكر باص (${guests} أفراد)`}
+                </span>
+                <strong className="mt-0.5 block text-sm font-bold text-[#1F2937]">
+                  {formatEGP(tripCostEstimate.estimatedTransportFee)}
+                </strong>
+              </div>
+              <div>
+                <span className="block text-[11px] text-[#6B7280]">تقدير رسوم الشاطئ</span>
+                <strong className="mt-0.5 block text-sm font-bold text-[#1F2937]">
+                  {chalet.includesPasses
+                    ? 'شامل مجاناً'
+                    : formatEGP(tripCostEstimate.beachPassesFee)}
+                </strong>
+              </div>
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#1E3A5F] px-4 py-3 text-white">
+              <div>
+                <span className="block text-[11px] text-stone-200">
+                  التكلفة الشاملة التقديرية للرحلة ({guests.toLocaleString('ar-EG')} أفراد)
+                </span>
+                <strong className="text-lg font-extrabold text-[#FAF9F6]">
+                  {formatEGP(tripCostEstimate.totalEstimatedCost)}
+                </strong>
+              </div>
+              <div className="rounded-xl bg-white/10 px-3 py-1.5 text-left">
+                <span className="block text-[10px] text-stone-200">نصيب الفرد الكامل</span>
+                <strong className="text-sm font-extrabold text-[#C5A880]">
+                  {formatEGP(tripCostEstimate.perPersonCost)} / فرد
+                </strong>
+              </div>
+            </div>
+          </section>
+
           {/* Advertiser / Office Quick Card */}
           <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs">
             <div className="flex items-center gap-3.5">
@@ -972,6 +1256,12 @@ export function PropertyDetailPage({
                     <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
                       <BadgeCheck className="h-3.5 w-3.5 text-emerald-600" />
                       {isBroker ? 'مكتب موثّق' : 'مالك موثّق'}
+                    </span>
+                  )}
+                  {isResortAmbassador && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-[#C5A880] bg-[#FAF6F0] px-2.5 py-0.5 text-[11px] font-bold text-[#1E3A5F]">
+                      <Award className="h-3.5 w-3.5 text-[#C5A880]" />
+                      خبير المنطقة المعتمد
                     </span>
                   )}
                 </div>
@@ -1073,8 +1363,17 @@ export function PropertyDetailPage({
                     className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-4"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs font-bold text-[#1E3A5F]">{rev.reviewerName}</span>
+                        {rev.isVerifiedInteraction && (
+                          <span
+                            data-testid="verified-review-badge"
+                            className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800"
+                          >
+                            <BadgeCheck className="h-3 w-3 text-emerald-600" />
+                            <span>تقييم موثق</span>
+                          </span>
+                        )}
                         <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-[#9A7B4F]">
                           {getArabicRatingLabel(rev.rating)}
                         </span>
@@ -1107,11 +1406,23 @@ export function PropertyDetailPage({
             <form onSubmit={handleSubmitReview} className="mt-5 border-t border-stone-100 pt-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-bold text-[#1E3A5F]">أضف تقييمك للوحدة</h3>
-                {chalet.isDemo && (
-                  <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[10px] font-semibold text-[#6B7280]">
-                    معاينة تفاعلية • يُحفظ تقييمك محلياً على جهازك
-                  </span>
-                )}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {interactionStatus.isVerifiedInteraction ? (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                      <BadgeCheck className="h-3 w-3 text-emerald-600" />
+                      <span>سيظهر تقييمك بشارة «تقييم موثق» بعد تواصلك أو حجزك</span>
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[10px] font-semibold text-[#6B7280]">
+                      تُوثَّق التقييمات تلقائياً عند وجود تواصل أو حجز مسبق للوحدة
+                    </span>
+                  )}
+                  {chalet.isDemo && (
+                    <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[10px] font-semibold text-[#6B7280]">
+                      معاينة تفاعلية • يُحفظ محلياً
+                    </span>
+                  )}
+                </div>
               </div>
               <div className="mt-3 space-y-3">
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -2013,6 +2324,92 @@ export function PropertyDetailPage({
                 </>
               )}
 
+              {/* Live Video Tour 5-Minute Request */}
+              <div className="rounded-2xl border border-[#C5A880]/70 bg-[#FAF6F0]/70 p-3">
+                <button
+                  type="button"
+                  data-testid="video-tour-request-button"
+                  onClick={() => {
+                    setVideoTourError('');
+                    setVideoTourSuccess('');
+                    setIsVideoTourOpen((prev) => !prev);
+                  }}
+                  className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[#1E3A5F]/20 bg-white px-4 py-2 text-xs font-bold text-[#1E3A5F] shadow-2xs transition hover:border-[#1E3A5F] hover:bg-[#FAF9F6]"
+                >
+                  <Video className="h-4 w-4 text-[#C5A880]" />
+                  <span>طلب معاينة فيديو مباشرة (5 دقائق)</span>
+                </button>
+
+                {isVideoTourOpen && (
+                  <form onSubmit={handleSubmitVideoTour} className="mt-3 space-y-2.5 text-xs">
+                    <p className="text-[11px] leading-relaxed text-[#4B5563]">
+                      احجز مكالمة فيديو سريعة (٥ دقائق) لمعاينة الوحدة على الطبيعة عبر واتساب قبل التحويل.
+                    </p>
+                    <input
+                      type="text"
+                      required
+                      value={videoTourName || guestName}
+                      onChange={(e) => setVideoTourName(e.target.value)}
+                      placeholder="اسمك الكامل"
+                      className="h-9 w-full rounded-lg border border-stone-200 bg-white px-3 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                    />
+                    <input
+                      type="tel"
+                      required
+                      dir="ltr"
+                      value={videoTourPhone || guestPhone}
+                      onChange={(e) => setVideoTourPhone(e.target.value)}
+                      placeholder="01012345678"
+                      className="h-9 w-full rounded-lg border border-stone-200 bg-white px-3 text-left text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                    />
+                    <select
+                      value={videoTourSlot}
+                      onChange={(e) => setVideoTourSlot(e.target.value)}
+                      className="h-9 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                    >
+                      <option value="اليوم مساءً (٥ - ٨ م)">اليوم مساءً (٥ - ٨ م)</option>
+                      <option value="غداً صباحاً (١١ ص - ٢ م)">غداً صباحاً (١١ ص - ٢ م)</option>
+                      <option value="غداً مساءً (٥ - ٨ م)">غداً مساءً (٥ - ٨ م)</option>
+                      <option value="في أقرب وقت ممكن">في أقرب وقت ممكن</option>
+                    </select>
+
+                    {videoTourError && (
+                      <p className="text-[11px] font-semibold text-red-700" role="alert">
+                        {videoTourError}
+                      </p>
+                    )}
+
+                    {videoTourSuccess ? (
+                      <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-[11px] text-emerald-900">
+                        <p className="font-bold">{videoTourSuccess}</p>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const phone = await ensureContactPhone();
+                            if (!phone) return;
+                            const msg = `مرحباً، أطلب معاينة فيديو مباشرة (٥ دقائق) لوحدة "${chalet.title}" على AgzStay في الموعد المقترح: ${videoTourSlot}.`;
+                            window.open(buildWhatsAppPhoneUrl(phone, msg), '_blank', 'noopener,noreferrer');
+                          }}
+                          className="inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white hover:bg-emerald-700"
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" />
+                          <span>إرسال موعد المعاينة عبر واتساب</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="submit"
+                        disabled={submittingVideoTour}
+                        className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3 py-2 font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+                      >
+                        {submittingVideoTour && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
+                        <span>{submittingVideoTour ? 'جاري إرسال الطلب...' : 'تأكيد طلب معاينة الفيديو'}</span>
+                      </button>
+                    )}
+                  </form>
+                )}
+              </div>
+
               <button
                 type="button"
                 onClick={() => {
@@ -2049,6 +2446,7 @@ export function PropertyDetailPage({
                 key={item.id}
                 property={item}
                 isFavorite={favorites.includes(item.id)}
+                ambassadorOwnerIds={ambassadorOwnerIds}
                 onToggleFavorite={onToggleFavorite ?? (() => {})}
                 onSelect={onSelectChalet}
                 onRatingUpdated={onRatingUpdated}

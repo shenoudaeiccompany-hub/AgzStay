@@ -25,6 +25,7 @@ import {
   onAuthStateChange,
   sendPasswordResetEmail,
   signInWithEmailPassword,
+  signInWithGoogleOAuth,
   signUpOwnerAccount,
   submitSubscriptionRequestRpc,
   uploadSubscriptionReceiptFile,
@@ -398,6 +399,52 @@ export function PricingPage({ onNavigate, onSubscriptionSubmitted }: PricingPage
                   </td>
                 ))}
               </tr>
+              <tr>
+                <td className="px-6 py-3.5 font-semibold text-[#6B7280]">شارة خبير المنطقة المعتمد</td>
+                {plans.map((p) => (
+                  <td key={p.id} className="px-4 py-3.5">
+                    {p.id === 'pro' || p.id === 'enterprise' ? (
+                      <span className="inline-flex items-center gap-1 font-bold text-[#1E3A5F]">
+                        <Check className="h-4 w-4 text-emerald-600" /> بعد توثيق الحساب
+                      </span>
+                    ) : (
+                      <span className="text-[#6B7280]">غير مشمولة</span>
+                    )}
+                  </td>
+                ))}
+              </tr>
+              <tr>
+                <td className="px-6 py-3.5 font-semibold text-[#6B7280]">لوحة الطلبات المفتوحة والترشيح</td>
+                {plans.map((p) => (
+                  <td key={p.id} className="px-4 py-3.5">
+                    {p.id === 'pro' || p.id === 'enterprise' ? (
+                      <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                        <Check className="h-4 w-4" /> وصول مباشر + بث للعملاء
+                      </span>
+                    ) : (
+                      <span className="text-[#6B7280]">مشاهدة أساسية</span>
+                    )}
+                  </td>
+                ))}
+              </tr>
+              <tr>
+                <td className="px-6 py-3.5 font-semibold text-[#6B7280]">كتالوج مستقل + تنبيهات فورية</td>
+                {plans.map((p) => (
+                  <td key={p.id} className="px-4 py-3.5">
+                    {p.id === 'enterprise' ? (
+                      <span className="inline-flex items-center gap-1 font-bold text-emerald-700">
+                        <Check className="h-4 w-4" /> كتالوج + Webhook + Co-Brokering
+                      </span>
+                    ) : p.id === 'pro' ? (
+                      <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                        <Check className="h-4 w-4" /> كتالوج /b/:slug + CRM
+                      </span>
+                    ) : (
+                      <span className="text-[#6B7280]">تنبيهات البوابة الأساسية</span>
+                    )}
+                  </td>
+                ))}
+              </tr>
             </tbody>
           </table>
         </div>
@@ -667,6 +714,27 @@ export function PricingPage({ onNavigate, onSubscriptionSubmitted }: PricingPage
                     </button>
                   )}
                 </div>
+
+                {authMode !== 'forgot' && (
+                  <button
+                    type="button"
+                    data-testid="pricing-google-oauth-btn"
+                    disabled={authLoading}
+                    onClick={async () => {
+                      setErrorMsg('');
+                      setAuthLoading(true);
+                      const res = await signInWithGoogleOAuth('/pricing');
+                      setAuthLoading(false);
+                      if (res.error) setErrorMsg(res.error);
+                    }}
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-stone-200/80 bg-white px-4 py-2 text-xs font-bold text-[#1E3A5F] transition hover:border-[#C5A880] hover:bg-[#FAF9F6] disabled:opacity-60"
+                  >
+                    <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#FAF6F0] text-xs font-extrabold text-[#1E3A5F]">
+                      G
+                    </span>
+                    <span>دخول سريع عبر Google لإرفاق الإيصال</span>
+                  </button>
+                )}
               </form>
             </div>
           ) : (

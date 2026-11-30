@@ -8,6 +8,7 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   Crown,
   Download,
@@ -22,6 +23,7 @@ import {
   LogOut,
   Mail,
   MapPin,
+  Megaphone,
   MessageCircle,
   MessageSquareDot,
   Phone,
@@ -55,9 +57,11 @@ import {
 import { normalizeEgyptianPhone } from '@/data/subscriptions';
 import { isSupabaseConfigured } from '@/lib/supabase';
 import {
+  confirmChaletFreshnessRpc,
   deleteChaletRecord,
   dispatchWebhookAlert,
   ensureOwnerRole,
+  fetchActiveRentalRequests,
   fetchBrokerCatalogProfile,
   fetchCoBrokeringMarketplace,
   fetchMyChaletIcalSettings,
@@ -77,9 +81,11 @@ import {
   saveMyWebhookConfig,
   sendPasswordResetEmail,
   signInWithEmailPassword,
+  signInWithGoogleOAuth,
   signOutAuth,
   signUpOwnerAccount,
   submitOwnerVerificationRpc,
+  submitRentalRequestOfferRpc,
   syncChaletIcalBlockedDatesRpc,
   updateAiLeadInquiryStatus,
   updateChaletWithContact,
@@ -109,6 +115,7 @@ import type {
   OwnerVerificationRecord,
   OwnerViewAnalytics,
   PropertyType,
+  RentalRequestRecord,
   RouteSection,
   UserProfile,
   VerificationDocumentType,
@@ -136,7 +143,15 @@ import {
   getChaletIcalExportUrl,
   parseIcsBlockedDates,
 } from '@/utils/icalSync';
-import { computeSmartPricingInsight } from '@/utils/pricingInsights';
+import {
+  buildLeadAlertSummary,
+  buildTelegramShareUrl,
+} from '@/utils/instantAlerts';
+import { getListingFreshnessInfo } from '@/utils/listingFreshness';
+import {
+  computeMarketDemandInsights,
+  computeSmartPricingInsight,
+} from '@/utils/pricingInsights';
 
 interface OwnerPortalProps {
   onNavigate: (section: RouteSection) => void;
@@ -357,6 +372,16 @@ export function OwnerPortal({
   const [testingOwnerWebhook, setTestingOwnerWebhook] = useState(false);
   const [showOwnerWebhookPanel, setShowOwnerWebhookPanel] = useState(false);
 
+  // Migration 013: Broadcast Rental Requests, Stale Freshness & Lead Alert Copy
+  const [rentalRequests, setRentalRequests] = useState<RentalRequestRecord[]>([]);
+  const [offerChaletByReqId, setOfferChaletByReqId] = useState<Record<string, string>>({});
+  const [offerPriceByReqId, setOfferPriceByReqId] = useState<Record<string, string>>({});
+  const [offerNoteByReqId, setOfferNoteByReqId] = useState<Record<string, string>>({});
+  const [submittingOfferReqId, setSubmittingOfferReqId] = useState<string | null>(null);
+  const [sentOfferReqIds, setSentOfferReqIds] = useState<Record<string, boolean>>({});
+  const [refreshingFreshnessUnitId, setRefreshingFreshnessUnitId] = useState<string | null>(null);
+  const [copiedLeadAlertId, setCopiedLeadAlertId] = useState<string | null>(null);
+
   const loadOwnerData = useCallback(
     async (user: AuthUserSummary | null) => {
       if (!user) return;
@@ -388,6 +413,7 @@ export function OwnerPortal({
           icalRes,
           coBrokerRes,
           webhookRes,
+          rentalRequestsRes,
         ] = await Promise.all([
           fetchOwnerChalets(),
           fetchMySubscriptionSummary(),
@@ -399,6 +425,7 @@ export function OwnerPortal({
           fetchMyChaletIcalSettings(),
           fetchMyCoBrokeringSettings(),
           fetchMyWebhookConfig(),
+          fetchActiveRentalRequests(),
         ]);
 
         const loadedUnits = unitsRes.data ?? [];
@@ -463,6 +490,10 @@ export function OwnerPortal({
         if (webhookRes.data) {
           setOwnerWebhookUrl(webhookRes.data.webhookUrl);
           setOwnerWebhookEnabled(webhookRes.data.isEnabled);
+        }
+
+        if (rentalRequestsRes.data) {
+          setRentalRequests(rentalRequestsRes.data);
         }
 
         const pool = marketUnits.length > 0 ? marketUnits : loadedUnits;
@@ -556,6 +587,15 @@ export function OwnerPortal({
   );
   const myCatalogUrl = useMemo(() => getBrokerCatalogUrl(myCatalogSlug), [myCatalogSlug]);
 
+  const marketDemandInsights = useMemo(
+    () =>
+      computeMarketDemandInsights(
+        marketUnits.length > 0 ? marketUnits : units,
+        units
+      ),
+    [marketUnits, units]
+  );
+
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
@@ -613,6 +653,20 @@ export function OwnerPortal({
         }
         setAuthUser(res.data.user);
         await loadOwnerData(res.data.user);
+      }
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleGoogleOAuthLogin = async () => {
+    setAuthError('');
+    setAuthSuccessNotice('');
+    setAuthSubmitting(true);
+    try {
+      const res = await signInWithGoogleOAuth('/owner');
+      if (res.error) {
+        setAuthError(res.error);
       }
     } finally {
       setAuthSubmitting(false);
@@ -1372,6 +1426,90 @@ export function OwnerPortal({
     }
   };
 
+  const handleCopyLeadAlertSummary = async (inquiry: AiLeadInquiryRecord) => {
+    const summary = buildLeadAlertSummary(inquiry);
+    try {
+      await navigator.clipboard?.writeText(summary);
+    } catch {
+      // ignore
+    }
+    setCopiedLeadAlertId(inquiry.id);
+    window.setTimeout(() => {
+      setCopiedLeadAlertId((prev) => (prev === inquiry.id ? null : prev));
+    }, 2400);
+  };
+
+  const handleConfirmUnitFreshness = async (unit: Chalet) => {
+    if (!authUser) return;
+    setRefreshingFreshnessUnitId(unit.id);
+    setFeedback(null);
+    try {
+      const res = await confirmChaletFreshnessRpc(unit.id);
+      if (res.error) {
+        setFeedback({ type: 'error', text: res.error });
+        return;
+      }
+      const nowIso = res.data ?? new Date().toISOString();
+      setUnits((prev) =>
+        prev.map((item) => (item.id === unit.id ? { ...item, updatedAt: nowIso } : item))
+      );
+      setFeedback({
+        type: 'success',
+        text: `تم تأكيد تحديث التوافر والأسعار لوحدة "${unit.title}" بتاريخ اليوم.`,
+      });
+      onDataChanged?.();
+    } finally {
+      setRefreshingFreshnessUnitId(null);
+    }
+  };
+
+  const handleSubmitBroadcastOffer = async (req: RentalRequestRecord) => {
+    if (!authUser) return;
+    const selectedChaletId =
+      offerChaletByReqId[req.id] ||
+      units.find((u) => u.availabilityStatus === 'active')?.id ||
+      units[0]?.id ||
+      '';
+    if (!selectedChaletId) {
+      setFeedback({
+        type: 'error',
+        text: 'يرجى إضافة وحدة واحدة على الأقل في لوحتك لترشيحها لطلبات المستأجرين.',
+      });
+      return;
+    }
+    const selectedUnit = units.find((u) => u.id === selectedChaletId);
+    const parsedPrice = Number(
+      offerPriceByReqId[req.id] ?? selectedUnit?.pricePerNight ?? req.maxBudget ?? 0
+    );
+    const offerMessage =
+      (offerNoteByReqId[req.id] ?? '').trim() ||
+      (selectedUnit
+        ? `نرشح لك "${selectedUnit.title}" في ${selectedUnit.city || selectedUnit.governorate} بسعر ${Math.round(parsedPrice).toLocaleString('ar-EG')} ج.م/ليلة.`
+        : 'لدينا وحدة مناسبة لمواصفات طلبك، تواصل معنا للتفاصيل.');
+
+    setSubmittingOfferReqId(req.id);
+    setFeedback(null);
+    try {
+      const res = await submitRentalRequestOfferRpc({
+        requestId: req.id,
+        chaletId: selectedChaletId,
+        offeredPrice: Number.isFinite(parsedPrice) && parsedPrice > 0 ? parsedPrice : 0,
+        message: offerMessage,
+      });
+      if (res.error) {
+        setFeedback({ type: 'error', text: res.error });
+        return;
+      }
+      setSentOfferReqIds((prev) => ({ ...prev, [req.id]: true }));
+      setFeedback({
+        type: 'success',
+        text: `تم إرسال ترشيحك لطلب ${req.requesterName} في ${req.governorate} بنجاح.`,
+      });
+    } finally {
+      setSubmittingOfferReqId(null);
+    }
+  };
+
   if (authChecking) {
     return (
       <main className="mx-auto flex w-full max-w-xl flex-1 items-center justify-center px-4 py-16">
@@ -1620,6 +1758,33 @@ export function OwnerPortal({
                 </button>
               )}
             </div>
+
+            {authMode !== 'forgot' && (
+              <div className="pt-2">
+                <div className="relative flex items-center py-2">
+                  <div className="grow border-t border-stone-200/80" />
+                  <span className="mx-3 shrink-0 text-[11px] font-semibold text-[#6B7280]">
+                    أو الدخول السريع
+                  </span>
+                  <div className="grow border-t border-stone-200/80" />
+                </div>
+                <button
+                  type="button"
+                  data-testid="owner-google-oauth-btn"
+                  disabled={authSubmitting}
+                  onClick={() => void handleGoogleOAuthLogin()}
+                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-bold text-[#1F2937] shadow-2xs transition hover:border-[#1E3A5F] hover:bg-[#FAF9F6] disabled:opacity-60"
+                >
+                  <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#EA4335"
+                      d="M12 10.2v3.9h5.4c-.2 1.3-1.5 3.9-5.4 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.4 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.8 9.1-9.2 0-.6-.1-1.1-.2-1.6H12z"
+                    />
+                  </svg>
+                  <span>المتابعة السريعة بحساب Google</span>
+                </button>
+              </div>
+            )}
           </form>
         </div>
       </main>
@@ -3001,6 +3166,8 @@ export function OwnerPortal({
                     <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#1E3A5F]">
                       {inq.source === 'hold_24h'
                         ? 'حجز مبدئي ٢٤ ساعة'
+                        : inq.source === 'video_tour'
+                        ? 'معاينة فيديو ٥ دقائق'
                         : 'استفسار مباشر'}
                     </span>
                     <span
@@ -3027,7 +3194,10 @@ export function OwnerPortal({
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div
+                  data-testid="lead-instant-alert-actions"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
                   {inq.visitorPhone && (
                     <a
                       href={buildWhatsAppPhoneUrl(
@@ -3042,6 +3212,27 @@ export function OwnerPortal({
                       <span>واتساب</span>
                     </a>
                   )}
+                  <a
+                    href={buildTelegramShareUrl(buildLeadAlertSummary(inq))}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-sky-800 hover:bg-sky-100"
+                  >
+                    <Send className="h-3 w-3" />
+                    <span>تليجرام</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyLeadAlertSummary(inq)}
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
+                  >
+                    {copiedLeadAlertId === inq.id ? (
+                      <Check className="h-3 w-3 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3 w-3 text-[#C5A880]" />
+                    )}
+                    <span>{copiedLeadAlertId === inq.id ? 'تم النسخ' : 'نسخ الملخص'}</span>
+                  </button>
                   {inq.status !== 'contacted' && (
                     <button
                       type="button"
@@ -3065,6 +3256,255 @@ export function OwnerPortal({
                 </div>
               </div>
             ))}
+          </div>
+        )}
+      </section>
+
+      {/* Market Demand & Pricing Insights Card */}
+      <section
+        data-testid="market-demand-insights-card"
+        aria-label="مؤشرات العرض والطلب ومتوسط أسعار المناطق"
+        className="mt-6 rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs sm:p-6"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#1E3A5F]">
+              <BarChart3 className="h-4.5 w-4.5 text-[#C5A880]" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-[#1E3A5F]">
+                مؤشرات العرض والطلب وأسعار المناطق في السوق
+              </h2>
+              <p className="text-[11px] text-[#6B7280]">
+                متوسط سعر الليلة في المناطق الأكثر طلباً وتنبيهات تسعير وحداتك مقارنة بالمنافسين.
+              </p>
+            </div>
+          </div>
+
+          {units.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="rounded-xl bg-[#FAF9F6] px-3 py-1.5 font-bold text-[#1E3A5F]">
+                متوسط محفظتك: {formatEGP(marketDemandInsights.portfolioAveragePrice)}
+              </span>
+              {marketDemandInsights.aboveMarketCount > 0 && (
+                <span className="rounded-xl bg-amber-50 px-3 py-1.5 font-bold text-amber-800">
+                  {marketDemandInsights.aboveMarketCount.toLocaleString('ar-EG')} أعلى من السوق
+                </span>
+              )}
+              {marketDemandInsights.belowMarketCount > 0 && (
+                <span className="rounded-xl bg-sky-50 px-3 py-1.5 font-bold text-sky-800">
+                  {marketDemandInsights.belowMarketCount.toLocaleString('ar-EG')} أقل من السوق
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          {marketDemandInsights.topAreas.map((area) => (
+            <div
+              key={`${area.governorate}-${area.cityLabel}`}
+              className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-3.5 text-xs"
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="font-bold text-[#1E3A5F] line-clamp-1">{area.cityLabel}</span>
+                <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                  {area.demandLabel}
+                </span>
+              </div>
+              <p className="mt-1.5 text-sm font-extrabold text-[#1E3A5F]">
+                {formatEGP(area.averageNightlyPrice)}
+                <span className="text-[10px] font-normal text-[#6B7280]"> / متوسط الليلة</span>
+              </p>
+              <p className="mt-1 text-[11px] text-[#6B7280]">
+                {area.unitCount.toLocaleString('ar-EG')} وحدة • النطاق {formatEGP(area.minNightlyPrice)} – {formatEGP(area.maxNightlyPrice)}
+              </p>
+            </div>
+          ))}
+        </div>
+
+        {marketDemandInsights.alerts.length > 0 && (
+          <div className="mt-4 space-y-2 rounded-xl border border-amber-200/80 bg-amber-50/50 p-3.5 text-xs">
+            <p className="font-bold text-[#1E3A5F]">تنبيهات تسعير ذكية لوحداتك:</p>
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+              {marketDemandInsights.alerts.slice(0, 4).map((alert) => (
+                <div
+                  key={alert.chaletId}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-stone-200/70 bg-white px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate font-bold text-[#1F2937]">{alert.title}</p>
+                    <p className="text-[11px] text-[#6B7280]">{alert.adviceAr}</p>
+                  </div>
+                  <span
+                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      alert.direction === 'above_market'
+                        ? 'bg-amber-100 text-amber-900'
+                        : 'bg-sky-100 text-sky-900'
+                    }`}
+                  >
+                    متوسط المنطقة {formatEGP(alert.marketAverage)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Reverse Request / Broadcast Requests Board */}
+      <section
+        data-testid="broadcast-requests-board"
+        aria-label="الطلبات المفتوحة من المستأجرين"
+        className="mt-6 rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs sm:p-6"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#1E3A5F]">
+              <Megaphone className="h-4.5 w-4.5 text-[#C5A880]" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-bold text-[#1E3A5F]">
+                  لوحة الطلبات المفتوحة من المستأجرين (رشّح وحدتك)
+                </h2>
+                {rentalRequests.length > 0 && (
+                  <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                    {rentalRequests.length.toLocaleString('ar-EG')} طلب نشط
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-[#6B7280]">
+                شاهد طلبات المصيفين والباحثين عن إيجار وحدد وحدتك المناسبة أو تواصل معهم مباشرة لإتمام الحجز.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {rentalRequests.length === 0 ? (
+          <div className="mt-4 rounded-xl border border-dashed border-stone-200 bg-[#FAF9F6] px-4 py-5 text-center text-xs text-[#6B7280]">
+            لا توجد طلبات مفتوحة نشطة من المستأجرين حالياً — ستظهر هنا فور بث أي طلب جديد.
+          </div>
+        ) : (
+          <div className="mt-4 space-y-3">
+            {rentalRequests.slice(0, 8).map((req) => {
+              const selectedUnitId =
+                offerChaletByReqId[req.id] ||
+                units.find((u) => u.availabilityStatus === 'active')?.id ||
+                units[0]?.id ||
+                '';
+              const selectedUnit = units.find((u) => u.id === selectedUnitId);
+              const priceVal =
+                offerPriceByReqId[req.id] ??
+                (selectedUnit ? String(selectedUnit.pricePerNight) : req.maxBudget > 0 ? String(req.maxBudget) : '');
+              const isSent = Boolean(sentOfferReqIds[req.id]);
+              return (
+                <div
+                  key={req.id}
+                  className="rounded-xl border border-stone-200/80 bg-[#FAF9F6] p-4 text-xs"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <strong className="text-sm text-[#1E3A5F]">{req.requesterName}</strong>
+                        <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#1E3A5F]">
+                          {req.governorate}
+                          {req.areaOrVillage ? ` • ${req.areaOrVillage}` : ''}
+                        </span>
+                        <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
+                          {req.maxBudget > 0
+                            ? `الميزانية: ${formatEGP(req.maxBudget)}/ليلة`
+                            : 'ميزانية مرنة'}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[#4B5563]">
+                        {req.bedrooms.toLocaleString('ar-EG')} غرف • {req.guests.toLocaleString('ar-EG')} أفراد
+                        {req.checkIn && req.checkOut
+                          ? ` • من ${formatArabicDate(req.checkIn)} إلى ${formatArabicDate(req.checkOut)}`
+                          : ''}
+                      </p>
+                      {req.notes && <p className="mt-1 text-[#6B7280]">«{req.notes}»</p>}
+                    </div>
+
+                    {req.requesterPhone && (
+                      <a
+                        href={buildWhatsAppPhoneUrl(
+                          req.requesterPhone,
+                          `أهلاً بك يا ${req.requesterName}، شاهدت طلبك على AgzStay (${req.governorate}) ولدي وحدة مناسبة لميزانيتك.`
+                        )}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                        <span>واتساب العميل</span>
+                      </a>
+                    )}
+                  </div>
+
+                  <div className="mt-3 grid grid-cols-1 gap-2 border-t border-stone-200/70 pt-3 sm:grid-cols-12">
+                    {units.length > 0 && (
+                      <select
+                        value={selectedUnitId}
+                        onChange={(e) =>
+                          setOfferChaletByReqId((prev) => ({ ...prev, [req.id]: e.target.value }))
+                        }
+                        aria-label="اختر الوحدة للترشيح"
+                        className="h-9 rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-semibold text-[#1F2937] sm:col-span-4"
+                      >
+                        {units.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.title} ({formatEGP(u.pricePerNight)})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <input
+                      type="number"
+                      min={0}
+                      value={priceVal}
+                      onChange={(e) =>
+                        setOfferPriceByReqId((prev) => ({ ...prev, [req.id]: e.target.value }))
+                      }
+                      placeholder="السعر المقترح/ليلة"
+                      className="h-9 rounded-lg border border-stone-200 bg-white px-2.5 text-xs text-[#1F2937] sm:col-span-2"
+                    />
+                    <input
+                      type="text"
+                      value={offerNoteByReqId[req.id] ?? ''}
+                      onChange={(e) =>
+                        setOfferNoteByReqId((prev) => ({ ...prev, [req.id]: e.target.value }))
+                      }
+                      placeholder="رسالة سريعة للعميل..."
+                      className={`h-9 rounded-lg border border-stone-200 bg-white px-2.5 text-xs text-[#1F2937] ${
+                        units.length > 0 ? 'sm:col-span-4' : 'sm:col-span-8'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      disabled={submittingOfferReqId === req.id || isSent}
+                      onClick={() => void handleSubmitBroadcastOffer(req)}
+                      className={`inline-flex h-9 items-center justify-center gap-1 rounded-lg px-3 text-xs font-bold transition sm:col-span-2 ${
+                        isSent
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-[#1E3A5F] text-white hover:bg-[#172E4D] disabled:opacity-60'
+                      }`}
+                    >
+                      {isSent ? (
+                        <>
+                          <Check className="h-3.5 w-3.5" />
+                          <span>تم الترشيح</span>
+                        </>
+                      ) : submittingOfferReqId === req.id ? (
+                        <span>جاري الإرسال...</span>
+                      ) : (
+                        <span>ترشيح وحدة</span>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </section>
@@ -3158,6 +3598,7 @@ export function OwnerPortal({
                 unit,
                 marketUnits.length > 0 ? marketUnits : units
               );
+              const freshness = getListingFreshnessInfo(unit.updatedAt, unit.createdAt);
               const coBrokerSetting = coBrokeringByUnit[unit.id];
               const icalSetting = icalSettingsByUnit[unit.id];
               const isCoBrokerEnabled = Boolean(
@@ -3288,6 +3729,40 @@ export function OwnerPortal({
                               (متوسط السوق: {formatEGP(pricingInsight.marketAverage)})
                             </span>
                           )}
+                        </div>
+
+                        {/* Stale Listing / Freshness Indicator (> 30 days alert + 1-click refresh) */}
+                        <div
+                          data-testid="stale-listing-indicator"
+                          className={`mt-2 flex flex-wrap items-center gap-2 rounded-xl border px-2.5 py-1.5 text-[11px] ${
+                            freshness.isStale
+                              ? 'border-amber-300 bg-amber-50 text-amber-950'
+                              : 'border-stone-200/80 bg-[#FAF9F6] text-[#4B5563]'
+                          }`}
+                        >
+                          {freshness.isStale ? (
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                          ) : (
+                            <Clock className="h-3.5 w-3.5 shrink-0 text-[#C5A880]" />
+                          )}
+                          <span>
+                            آخر تحديث: <strong>{freshness.formattedDate}</strong> •{' '}
+                            {freshness.statusLabel}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={refreshingFreshnessUnitId === unit.id}
+                            onClick={() => void handleConfirmUnitFreshness(unit)}
+                            className={`rounded-lg px-2 py-0.5 text-[10px] font-bold transition ${
+                              freshness.isStale
+                                ? 'bg-[#1E3A5F] text-white hover:bg-[#172E4D]'
+                                : 'border border-stone-200 bg-white text-[#1E3A5F] hover:bg-stone-100'
+                            } disabled:opacity-60`}
+                          >
+                            {refreshingFreshnessUnitId === unit.id
+                              ? 'جاري التأكيد...'
+                              : 'تأكيد التحديث الآن'}
+                          </button>
                         </div>
                       </div>
                     </div>

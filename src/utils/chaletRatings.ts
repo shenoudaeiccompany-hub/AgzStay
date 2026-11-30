@@ -125,6 +125,8 @@ export function readAllLocalReviewsMap(): Record<string, ChaletReviewRecord[]> {
           rating: Math.max(1, Math.min(5, Math.round(Number(item.rating) || 5))),
           comment: String(item.comment ?? ''),
           isApproved: true,
+          isVerifiedInteraction: Boolean(item.isVerifiedInteraction ?? false),
+          interactionSource: item.interactionSource ? String(item.interactionSource) : undefined,
           createdAt: String(item.createdAt ?? new Date().toISOString()),
         }))
         .filter((r) => Boolean(r.id));
@@ -145,6 +147,8 @@ export function saveLocalChaletReview(params: {
   reviewerName: string;
   rating: number;
   comment: string;
+  isVerifiedInteraction?: boolean;
+  interactionSource?: string;
 }): { review: ChaletReviewRecord; allForChalet: ChaletReviewRecord[] } {
   const map = readAllLocalReviewsMap();
   const existing = map[params.chaletId] ?? [];
@@ -155,6 +159,8 @@ export function saveLocalChaletReview(params: {
     rating: Math.max(1, Math.min(5, Math.round(params.rating))),
     comment: params.comment.trim().slice(0, 600),
     isApproved: true,
+    isVerifiedInteraction: Boolean(params.isVerifiedInteraction ?? false),
+    interactionSource: params.interactionSource,
     createdAt: new Date().toISOString(),
   };
   const updated = [review, ...existing];

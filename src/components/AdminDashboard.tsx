@@ -20,6 +20,7 @@ import {
   Lock,
   LogOut,
   Mail,
+  MessageCircle,
   RefreshCw,
   Search,
   Send,
@@ -89,7 +90,15 @@ import type {
   SupportTicketStatus,
   VerificationDocumentType,
 } from '@/types/chalet';
-import { formatArabicDate } from '@/utils/bookingPricing';
+import {
+  buildWhatsAppPhoneUrl,
+  formatArabicDate,
+} from '@/utils/bookingPricing';
+import {
+  buildSubscriptionAlertSummary,
+  buildTelegramShareUrl,
+  buildVerificationAlertSummary,
+} from '@/utils/instantAlerts';
 
 interface AdminDashboardProps {
   onNavigate?: (section: RouteSection) => void;
@@ -202,6 +211,19 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
   // Receipt Preview Modal (Signed URL 3600s)
   const [receiptPreviewUrl, setReceiptPreviewUrl] = useState<string | null>(null);
   const [receiptPreviewTitle, setReceiptPreviewTitle] = useState('');
+  const [copiedAlertKey, setCopiedAlertKey] = useState<string | null>(null);
+
+  const handleCopyAlertSummary = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard?.writeText(text);
+    } catch {
+      // ignore
+    }
+    setCopiedAlertKey(key);
+    window.setTimeout(() => {
+      setCopiedAlertKey((prev) => (prev === key ? null : prev));
+    }, 2200);
+  };
 
   const loadAdminData = useCallback(async () => {
     setLoading(true);
@@ -1164,14 +1186,48 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowWebhookPanel((prev) => !prev)}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
-          >
-            <Send className="h-3.5 w-3.5 text-[#C5A880]" />
-            <span>{showWebhookPanel ? 'إخفاء إعداد Webhook' : 'تنبيهات Webhook الفورية'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {subscriptions.find((s) => s.status === 'pending') && (() => {
+              const latestPendingSub = subscriptions.find((s) => s.status === 'pending')!;
+              const summary = buildSubscriptionAlertSummary(latestPendingSub);
+              return (
+                <div
+                  data-testid="admin-alert-quick-actions"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  <a
+                    href={buildTelegramShareUrl(summary)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-sky-800 hover:bg-sky-100"
+                  >
+                    <Send className="h-3 w-3" />
+                    <span>تليجرام أحدث إيصال</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyAlertSummary('banner-sub', summary)}
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
+                  >
+                    {copiedAlertKey === 'banner-sub' ? (
+                      <Check className="h-3 w-3 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3 w-3 text-[#C5A880]" />
+                    )}
+                    <span>{copiedAlertKey === 'banner-sub' ? 'تم النسخ' : 'نسخ الملخص'}</span>
+                  </button>
+                </div>
+              );
+            })()}
+            <button
+              type="button"
+              onClick={() => setShowWebhookPanel((prev) => !prev)}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
+            >
+              <Send className="h-3.5 w-3.5 text-[#C5A880]" />
+              <span>{showWebhookPanel ? 'إخفاء إعداد Webhook' : 'تنبيهات Webhook الفورية'}</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -1607,6 +1663,46 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                         </button>
                       )}
 
+                      <a
+                        href={buildTelegramShareUrl(buildSubscriptionAlertSummary(sub))}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-800 hover:bg-sky-100"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        <span>تليجرام</span>
+                      </a>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopyAlertSummary(`sub-${sub.id}`, buildSubscriptionAlertSummary(sub))
+                        }
+                        className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/80 bg-white px-3 py-1.5 text-xs font-bold text-[#1E3A5F] hover:bg-stone-50"
+                      >
+                        {copiedAlertKey === `sub-${sub.id}` ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5 text-[#C5A880]" />
+                        )}
+                        <span>{copiedAlertKey === `sub-${sub.id}` ? 'تم النسخ' : 'نسخ الملخص'}</span>
+                      </button>
+
+                      {sub.ownerPhone && (
+                        <a
+                          href={buildWhatsAppPhoneUrl(
+                            sub.ownerPhone,
+                            `أهلاً بك يا ${sub.ownerName} بخصوص اشتراك باقة "${sub.planName}" على AgzStay.`
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" />
+                          <span>واتساب المعلن</span>
+                        </a>
+                      )}
+
                       {sub.status === 'pending' && (
                         <button
                           type="button"
@@ -1759,6 +1855,46 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                           <CheckCircle2 className="h-3.5 w-3.5" />
                           <span>اعتماد وتفعيل «معلن موثق»</span>
                         </button>
+                      )}
+
+                      <a
+                        href={buildTelegramShareUrl(buildVerificationAlertSummary(ver))}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-800 hover:bg-sky-100"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        <span>تليجرام</span>
+                      </a>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopyAlertSummary(`ver-${ver.id}`, buildVerificationAlertSummary(ver))
+                        }
+                        className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/80 bg-white px-3 py-1.5 text-xs font-bold text-[#1E3A5F] hover:bg-stone-50"
+                      >
+                        {copiedAlertKey === `ver-${ver.id}` ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5 text-[#C5A880]" />
+                        )}
+                        <span>{copiedAlertKey === `ver-${ver.id}` ? 'تم النسخ' : 'نسخ الملخص'}</span>
+                      </button>
+
+                      {ver.phone && (
+                        <a
+                          href={buildWhatsAppPhoneUrl(
+                            ver.phone,
+                            `أهلاً بك يا ${ver.ownerName} بخصوص طلب توثيق حسابك على AgzStay.`
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" />
+                          <span>واتساب</span>
+                        </a>
                       )}
 
                       {ver.status !== 'unverified' && (
