@@ -453,6 +453,13 @@ describe('006_secure_v2.sql security & concurrency invariants', () => {
     expect(advertiserProfileSource).toContain('profile-resort-ambassador-badge');
     expect(heroSearchSource).toContain('open-rental-request-btn');
     expect(rentalRequestModalSource).toContain('rental-request-modal');
+    expect(myBookingsSource).toContain('tab-my-rental-requests');
+    expect(myBookingsSource).toContain('my-rental-requests-section');
+    expect(myBookingsSource).toContain('rental-offer-card-');
+    expect(myBookingsSource).toContain('fetchMyRentalRequests');
+    expect(myBookingsSource).toContain('updateMyRentalRequestStatus');
+    expect(repoSource).toContain('export async function fetchMyRentalRequests(');
+    expect(repoSource).toContain('export async function updateMyRentalRequestStatus(');
   });
 });
 

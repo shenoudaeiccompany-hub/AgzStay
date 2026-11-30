@@ -7,14 +7,22 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { formatEGP, getShortPriceUnitLabel } from '@/data/chalets';
 import type { Chalet } from '@/types/chalet';
 import {
   extractChaletFeesFromRules,
-  getGuestPolicyLabel,
   matchesProximity,
   resolveChaletGuestPolicy,
 } from '@/utils/chaletFilters';
+import {
+  formatCurrency,
+  formatNum,
+  localizeCity,
+  localizeGovernorate,
+  localizeGuestPolicy,
+  localizePriceUnit,
+  localizeProximity,
+} from '@/utils/i18nHelpers';
+import { useLanguage, type AppLanguage } from '@/utils/useLanguage';
 
 interface CompareFloatingBarProps {
   chalets: Chalet[];
@@ -29,19 +37,25 @@ export function CompareFloatingBar({
   onClear,
   onOpenModal,
 }: CompareFloatingBarProps) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
   if (chalets.length === 0) return null;
 
   return (
     <div
       className="fixed inset-x-0 bottom-3 z-40 mx-auto max-w-4xl px-3 sm:px-6"
       role="region"
-      aria-label="شريط المقارنة الذكية للوحدات"
+      aria-label={isEn ? 'Smart unit comparison bar' : 'شريط المقارنة الذكية للوحدات'}
     >
       <div className="flex flex-col gap-3 rounded-2xl border border-[#C5A880] bg-[#1E3A5F] p-3.5 text-white shadow-xl sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 px-2.5 py-1 text-xs font-bold text-[#C5A880]">
             <GitCompareArrows className="h-4 w-4" />
-            <span>المقارنة ({chalets.length.toLocaleString('ar-EG')} / ٣)</span>
+            <span>
+              {isEn
+                ? `Compare (${formatNum(chalets.length, lang)} / 3)`
+                : `المقارنة (${formatNum(chalets.length, lang)} / ٣)`}
+            </span>
           </span>
 
           {chalets.map((unit) => (
@@ -53,7 +67,9 @@ export function CompareFloatingBar({
               <button
                 type="button"
                 onClick={() => onRemove(unit.id)}
-                aria-label={`إزالة ${unit.title} من المقارنة`}
+                aria-label={
+                  isEn ? `Remove ${unit.title} from comparison` : `إزالة ${unit.title} من المقارنة`
+                }
                 className="rounded-full p-0.5 text-slate-300 hover:bg-white/20 hover:text-white"
               >
                 <X className="h-3 w-3" />
@@ -69,7 +85,7 @@ export function CompareFloatingBar({
             className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-white/20"
           >
             <Trash2 className="h-3.5 w-3.5" />
-            <span>مسح</span>
+            <span>{isEn ? 'Clear' : 'مسح'}</span>
           </button>
           <button
             type="button"
@@ -77,7 +93,11 @@ export function CompareFloatingBar({
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#C5A880] px-4 py-1.5 text-xs font-extrabold text-[#1F2937] shadow-xs transition hover:bg-[#b5976d]"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            <span>قارن الآن ({chalets.length.toLocaleString('ar-EG')})</span>
+            <span>
+              {isEn
+                ? `Compare Now (${formatNum(chalets.length, lang)})`
+                : `قارن الآن (${formatNum(chalets.length, lang)})`}
+            </span>
           </button>
         </div>
       </div>
@@ -92,11 +112,11 @@ interface CompareChaletsModalProps {
   onSelectChalet: (chalet: Chalet) => void;
 }
 
-function getProximityLabel(chalet: Chalet): string {
-  if (matchesProximity(chalet, 'beachfront')) return 'صف أول على البحر';
-  if (matchesProximity(chalet, 'sea-view')) return 'رؤية بحر';
-  if (matchesProximity(chalet, 'compound-pool')) return 'داخل كمبوند بحمامات سباحة';
-  return chalet.areaOrVillage || chalet.city;
+function getProximityLabel(chalet: Chalet, lang: AppLanguage): string {
+  if (matchesProximity(chalet, 'beachfront')) return localizeProximity('beachfront', lang);
+  if (matchesProximity(chalet, 'sea-view')) return localizeProximity('sea-view', lang);
+  if (matchesProximity(chalet, 'compound-pool')) return localizeProximity('compound-pool', lang);
+  return chalet.areaOrVillage || localizeCity(chalet.city, lang);
 }
 
 export function CompareChaletsModal({
@@ -105,6 +125,8 @@ export function CompareChaletsModal({
   onRemove,
   onSelectChalet,
 }: CompareChaletsModalProps) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
   if (chalets.length === 0) return null;
 
   return (
@@ -112,7 +134,7 @@ export function CompareChaletsModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#1F2937]/60 p-3 backdrop-blur-xs sm:p-6"
       role="dialog"
       aria-modal="true"
-      aria-label="جدول المقارنة الذكية للوحدات"
+      aria-label={isEn ? 'Smart unit comparison table' : 'جدول المقارنة الذكية للوحدات'}
     >
       <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl border border-stone-200 bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-stone-200/80 bg-[#FAF9F6] px-5 py-4 sm:px-7">
@@ -122,10 +144,14 @@ export function CompareChaletsModal({
             </div>
             <div>
               <h2 className="text-base font-extrabold text-[#1E3A5F] sm:text-lg">
-                المقارنة الذكية للوحدات ({chalets.length.toLocaleString('ar-EG')})
+                {isEn
+                  ? `Smart Unit Comparison (${formatNum(chalets.length, lang)})`
+                  : `المقارنة الذكية للوحدات (${formatNum(chalets.length, lang)})`}
               </h2>
               <p className="text-[11px] text-[#6B7280]">
-                مقارنة شاملة للأسعار، الإطلالة، نوع النزلاء، التجهيزات والرسوم الإضافية
+                {isEn
+                  ? 'Side-by-side comparison of rates, view, guest policy, amenities, and extra fees'
+                  : 'مقارنة شاملة للأسعار، الإطلالة، نوع النزلاء، التجهيزات والرسوم الإضافية'}
               </p>
             </div>
           </div>
@@ -133,7 +159,7 @@ export function CompareChaletsModal({
           <button
             type="button"
             onClick={onClose}
-            aria-label="إغلاق جدول المقارنة"
+            aria-label={isEn ? 'Close comparison table' : 'إغلاق جدول المقارنة'}
             className="flex h-10 w-10 items-center justify-center rounded-xl border border-stone-200 bg-white text-[#6B7280] hover:bg-stone-100 hover:text-[#1E3A5F]"
           >
             <X className="h-5 w-5" />
@@ -141,10 +167,12 @@ export function CompareChaletsModal({
         </div>
 
         <div className="overflow-auto p-4 sm:p-6">
-          <table className="w-full min-w-[600px] border-collapse text-right text-xs">
+          <table className="w-full min-w-[600px] border-collapse text-start text-xs">
             <thead>
               <tr className="border-b border-stone-200">
-                <th className="w-36 bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">المواصفات</th>
+                <th className="w-36 bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">
+                  {isEn ? 'Features' : 'المواصفات'}
+                </th>
                 {chalets.map((unit) => (
                   <th key={unit.id} className="min-w-[180px] p-3 align-top">
                     <div className="space-y-2">
@@ -163,7 +191,7 @@ export function CompareChaletsModal({
                         <button
                           type="button"
                           onClick={() => onRemove(unit.id)}
-                          aria-label={`حذف ${unit.title}`}
+                          aria-label={isEn ? `Remove ${unit.title}` : `حذف ${unit.title}`}
                           className="shrink-0 rounded-lg p-1 text-[#6B7280] hover:bg-red-50 hover:text-red-600"
                         >
                           <X className="h-4 w-4" />
@@ -172,7 +200,8 @@ export function CompareChaletsModal({
                       <p className="flex items-center gap-1 text-[11px] font-medium text-[#6B7280]">
                         <MapPin className="h-3 w-3 shrink-0 text-[#C5A880]" />
                         <span className="truncate">
-                          {unit.governorate} • {unit.areaOrVillage || unit.city}
+                          {localizeGovernorate(unit.governorate, lang)} •{' '}
+                          {unit.areaOrVillage || localizeCity(unit.city, lang)}
                         </span>
                       </p>
                     </div>
@@ -182,16 +211,18 @@ export function CompareChaletsModal({
             </thead>
             <tbody className="divide-y divide-stone-100">
               <tr>
-                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">السعر الأساسي</td>
+                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">
+                  {isEn ? 'Base Rate' : 'السعر الأساسي'}
+                </td>
                 {chalets.map((unit) => (
                   <td key={unit.id} className="p-3">
                     <strong className="text-sm text-[#1E3A5F]">
-                      {formatEGP(unit.pricePerNight)}
+                      {formatCurrency(unit.pricePerNight, lang)}
                     </strong>{' '}
-                    <span className="text-[#6B7280]">/ {getShortPriceUnitLabel(unit)}</span>
+                    <span className="text-[#6B7280]">/ {localizePriceUnit(unit, lang, true)}</span>
                     {(unit.weekendPrice ?? 0) > 0 && (
                       <div className="mt-1 text-[11px] font-semibold text-[#9A7B4F]">
-                        الويك إند: {formatEGP(unit.weekendPrice!)}
+                        {isEn ? 'Weekend:' : 'الويك إند:'} {formatCurrency(unit.weekendPrice!, lang)}
                       </div>
                     )}
                   </td>
@@ -199,25 +230,31 @@ export function CompareChaletsModal({
               </tr>
 
               <tr>
-                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">الإطلالة والموقع</td>
+                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">
+                  {isEn ? 'View & Location' : 'الإطلالة والموقع'}
+                </td>
                 {chalets.map((unit) => (
                   <td key={unit.id} className="p-3 font-semibold text-[#1F2937]">
-                    {getProximityLabel(unit)}
+                    {getProximityLabel(unit, lang)}
                   </td>
                 ))}
               </tr>
 
               <tr>
-                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">نوع النزلاء</td>
+                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">
+                  {isEn ? 'Guest Policy' : 'نوع النزلاء'}
+                </td>
                 {chalets.map((unit) => (
                   <td key={unit.id} className="p-3 font-semibold text-[#1F2937]">
-                    {getGuestPolicyLabel(resolveChaletGuestPolicy(unit))}
+                    {localizeGuestPolicy(resolveChaletGuestPolicy(unit), lang)}
                   </td>
                 ))}
               </tr>
 
               <tr>
-                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">التكييف</td>
+                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">
+                  {isEn ? 'Air Conditioning' : 'التكييف'}
+                </td>
                 {chalets.map((unit) => {
                   const hasAc = unit.amenities.includes('ac');
                   return (
@@ -230,7 +267,7 @@ export function CompareChaletsModal({
                         }`}
                       >
                         {hasAc ? <Check className="h-3 w-3" /> : <X className="h-3 w-3" />}
-                        {hasAc ? 'تكييف متوفر' : 'غير مذكور'}
+                        {hasAc ? (isEn ? 'A/C Available' : 'تكييف متوفر') : isEn ? 'Not listed' : 'غير مذكور'}
                       </span>
                     </td>
                   );
@@ -238,7 +275,9 @@ export function CompareChaletsModal({
               </tr>
 
               <tr>
-                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">الواي فاي</td>
+                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">
+                  {isEn ? 'Wi-Fi' : 'الواي فاي'}
+                </td>
                 {chalets.map((unit) => {
                   const hasWifi = unit.amenities.includes('wifi');
                   return (
@@ -251,7 +290,7 @@ export function CompareChaletsModal({
                         }`}
                       >
                         {hasWifi ? <Check className="h-3 w-3" /> : <X className="h-3 w-3" />}
-                        {hasWifi ? 'واي فاي متاح' : 'غير مذكور'}
+                        {hasWifi ? (isEn ? 'Wi-Fi Available' : 'واي فاي متاح') : isEn ? 'Not listed' : 'غير مذكور'}
                       </span>
                     </td>
                   );
@@ -259,49 +298,69 @@ export function CompareChaletsModal({
               </tr>
 
               <tr>
-                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">رسوم النظافة</td>
+                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">
+                  {isEn ? 'Cleaning Fee' : 'رسوم النظافة'}
+                </td>
                 {chalets.map((unit) => {
                   const fees = extractChaletFeesFromRules(unit.rules ?? []);
                   const clean = unit.cleaningFee ?? fees.cleaningFee;
                   return (
                     <td key={unit.id} className="p-3 font-semibold text-[#1F2937]">
-                      {clean > 0 ? formatEGP(clean) : 'غير محددة / مشمولة'}
+                      {clean > 0
+                        ? formatCurrency(clean, lang)
+                        : isEn
+                        ? 'Included / Not specified'
+                        : 'غير محددة / مشمولة'}
                     </td>
                   );
                 })}
               </tr>
 
               <tr>
-                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">التأمين المسترد</td>
+                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">
+                  {isEn ? 'Security Deposit' : 'التأمين المسترد'}
+                </td>
                 {chalets.map((unit) => {
                   const fees = extractChaletFeesFromRules(unit.rules ?? []);
                   const deposit = unit.securityDeposit ?? fees.securityDeposit;
                   return (
                     <td key={unit.id} className="p-3 font-semibold text-emerald-700">
-                      {deposit > 0 ? `${formatEGP(deposit)} (مسترد)` : 'غير محدد'}
+                      {deposit > 0
+                        ? isEn
+                          ? `${formatCurrency(deposit, lang)} (Refundable)`
+                          : `${formatCurrency(deposit, lang)} (مسترد)`
+                        : isEn
+                        ? 'Not specified'
+                        : 'غير محدد'}
                     </td>
                   );
                 })}
               </tr>
 
               <tr>
-                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">الغرف والسعة</td>
+                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">
+                  {isEn ? 'Rooms & Capacity' : 'الغرف والسعة'}
+                </td>
                 {chalets.map((unit) => (
                   <td key={unit.id} className="p-3 text-[#4B5563]">
-                    {unit.bedrooms} غرف • {unit.bathrooms} حمام • حتى {unit.maxGuests} أفراد
+                    {isEn
+                      ? `${unit.bedrooms} Beds • ${unit.bathrooms} Baths • Up to ${unit.maxGuests} guests`
+                      : `${unit.bedrooms} غرف • ${unit.bathrooms} حمام • حتى ${unit.maxGuests} أفراد`}
                   </td>
                 ))}
               </tr>
 
               <tr>
-                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">المعلن والتوثيق</td>
+                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">
+                  {isEn ? 'Advertiser & Verification' : 'المعلن والتوثيق'}
+                </td>
                 {chalets.map((unit) => (
                   <td key={unit.id} className="p-3">
                     <div className="font-bold text-[#1E3A5F]">{unit.ownerName}</div>
                     {unit.ownerVerified && (
                       <span className="mt-1 inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
                         <BadgeCheck className="h-3.5 w-3.5" />
-                        معلن موثّق
+                        {isEn ? 'Verified Advertiser' : 'معلن موثّق'}
                       </span>
                     )}
                   </td>
@@ -309,7 +368,9 @@ export function CompareChaletsModal({
               </tr>
 
               <tr>
-                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">الإجراء</td>
+                <td className="bg-[#FAF9F6] p-3 font-bold text-[#1E3A5F]">
+                  {isEn ? 'Action' : 'الإجراء'}
+                </td>
                 {chalets.map((unit) => (
                   <td key={unit.id} className="p-3">
                     <button
@@ -320,7 +381,7 @@ export function CompareChaletsModal({
                       }}
                       className="min-h-[40px] w-full rounded-xl bg-[#1E3A5F] px-3 py-2 text-xs font-bold text-white transition hover:bg-[#172E4D]"
                     >
-                      عرض تفاصيل الوحدة
+                      {isEn ? 'View Unit Details' : 'عرض تفاصيل الوحدة'}
                     </button>
                   </td>
                 ))}

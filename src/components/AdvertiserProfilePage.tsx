@@ -20,8 +20,10 @@ import {
   getBrokerCatalogUrl,
 } from '@/utils/brokerCatalog';
 import { isAdvertiserMatch } from '@/utils/chaletFilters';
+import { formatNum, localizeGovernorate } from '@/utils/i18nHelpers';
 import { isResortAmbassadorUnit } from '@/utils/pricingInsights';
 import { copyChaletLink } from '@/utils/shareChalet';
+import { useLanguage } from '@/utils/useLanguage';
 
 interface AdvertiserProfilePageProps {
   target: AdvertiserProfileTarget;
@@ -48,6 +50,8 @@ export function AdvertiserProfilePage({
   onToggleCompare,
   onRatingUpdated,
 }: AdvertiserProfilePageProps) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
   const [brokerProfile, setBrokerProfile] = useState<BrokerCatalogProfile | null>(null);
   const [copiedCatalogLink, setCopiedCatalogLink] = useState(false);
 
@@ -117,9 +121,13 @@ export function AdvertiserProfilePage({
       brokerProfile?.slug ||
       target.slug ||
       buildBrokerSlug(displayName, first?.ownerId || target.ownerId);
+
     const bio =
       brokerProfile?.bio ||
-      buildDefaultBrokerBio(displayName, hostUnits, isBroker, isVerified);
+      (isEn
+        ? `${isVerified ? 'Verified ' : ''}${isBroker ? 'property agency & broker' : 'direct host'} (${displayName}) featuring ${hostUnits.length} available coastal & residential stays for direct inquiry without middlemen.`
+        : buildDefaultBrokerBio(displayName, hostUnits, isBroker, isVerified));
+
     const isResortAmbassador = hostUnits.some((unit) =>
       isResortAmbassadorUnit(unit, ambassadorOwnerIds)
     );
@@ -136,7 +144,7 @@ export function AdvertiserProfilePage({
       totalReviews,
       locations,
     };
-  }, [ambassadorOwnerIds, brokerProfile, hostUnits, target.ownerId, target.ownerName, target.slug]);
+  }, [ambassadorOwnerIds, brokerProfile, hostUnits, isEn, target.ownerId, target.ownerName, target.slug]);
 
   const catalogUrl = useMemo(() => getBrokerCatalogUrl(stats.slug), [stats.slug]);
 
@@ -156,8 +164,8 @@ export function AdvertiserProfilePage({
           onClick={onBack}
           className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-stone-200/70 bg-white px-4 py-2 text-xs font-semibold text-[#1E3A5F] shadow-xs transition hover:bg-[#FAF9F6] sm:text-sm"
         >
-          <ArrowRight className="h-4 w-4" />
-          <span>العودة إلى الرئيسية</span>
+          <ArrowRight className={`h-4 w-4 ${isEn ? 'rotate-180' : ''}`} />
+          <span>{isEn ? 'Back to Home' : 'العودة إلى الرئيسية'}</span>
         </button>
 
         <button
@@ -174,7 +182,15 @@ export function AdvertiserProfilePage({
           ) : (
             <Copy className="h-4 w-4 text-[#C5A880]" />
           )}
-          <span>{copiedCatalogLink ? 'تم نسخ رابط الكتالوج!' : 'نسخ رابط الكتالوج'}</span>
+          <span>
+            {copiedCatalogLink
+              ? isEn
+                ? 'Catalog Link Copied!'
+                : 'تم نسخ رابط الكتالوج!'
+              : isEn
+              ? 'Copy Catalog Link'
+              : 'نسخ رابط الكتالوج'}
+          </span>
         </button>
       </div>
 
@@ -203,13 +219,25 @@ export function AdvertiserProfilePage({
                   ) : (
                     <ShieldCheck className="h-3.5 w-3.5" />
                   )}
-                  {stats.isBroker ? 'كتالوج مكتب / شركة إدارة وحدات' : 'كتالوج مالك مباشر'}
+                  {stats.isBroker
+                    ? isEn
+                      ? 'Broker / Property Management Catalog'
+                      : 'كتالوج مكتب / شركة إدارة وحدات'
+                    : isEn
+                    ? 'Direct Owner Catalog'
+                    : 'كتالوج مالك مباشر'}
                 </span>
 
                 {stats.isVerified && (
                   <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-bold text-emerald-800">
                     <BadgeCheck className="h-3.5 w-3.5 text-emerald-600" />
-                    {stats.isBroker ? 'مكتب موثّق' : 'مالك موثّق'}
+                    {stats.isBroker
+                      ? isEn
+                        ? 'Verified Agency'
+                        : 'مكتب موثّق'
+                      : isEn
+                      ? 'Verified Owner'
+                      : 'مالك موثّق'}
                   </span>
                 )}
 
@@ -219,7 +247,7 @@ export function AdvertiserProfilePage({
                     className="inline-flex items-center gap-1 rounded-full border border-[#C5A880] bg-[#FAF6F0] px-3 py-1 text-[11px] font-bold text-[#1E3A5F]"
                   >
                     <Award className="h-3.5 w-3.5 text-[#C5A880]" />
-                    <span>خبير المنطقة / القرية المعتمد</span>
+                    <span>{isEn ? 'Certified Resort Ambassador' : 'خبير المنطقة / القرية المعتمد'}</span>
                   </span>
                 )}
               </div>
@@ -233,7 +261,10 @@ export function AdvertiserProfilePage({
               {stats.locations.length > 0 && (
                 <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-[#6B7280]">
                   <MapPin className="h-3.5 w-3.5 text-[#C5A880]" />
-                  <span>المحافظات المتاح بها وحدات: {stats.locations.join('، ')}</span>
+                  <span>
+                    {isEn ? 'Available Governorates:' : 'المحافظات المتاح بها وحدات:'}{' '}
+                    {stats.locations.map((g) => localizeGovernorate(g, lang)).join(isEn ? ', ' : '، ')}
+                  </span>
                 </p>
               )}
 
@@ -245,24 +276,30 @@ export function AdvertiserProfilePage({
 
           <div className="grid grid-cols-3 gap-3 rounded-2xl border border-stone-200/70 bg-[#FAF9F6] p-4 text-center sm:min-w-[300px]">
             <div>
-              <span className="block text-[11px] font-semibold text-[#6B7280]">الوحدات</span>
+              <span className="block text-[11px] font-semibold text-[#6B7280]">
+                {isEn ? 'Units' : 'الوحدات'}
+              </span>
               <strong className="mt-1 block text-lg font-extrabold text-[#1E3A5F]">
-                {stats.unitCount.toLocaleString('ar-EG')}
+                {formatNum(stats.unitCount, lang)}
               </strong>
             </div>
 
             <div className="border-x border-stone-200/80 px-2">
-              <span className="block text-[11px] font-semibold text-[#6B7280]">التقييم العام</span>
+              <span className="block text-[11px] font-semibold text-[#6B7280]">
+                {isEn ? 'Overall Rating' : 'التقييم العام'}
+              </span>
               <strong className="mt-1 inline-flex items-center justify-center gap-1 text-lg font-extrabold text-[#1E3A5F]">
                 <Star className="h-4 w-4 fill-[#C5A880] text-[#C5A880]" />
-                {stats.overallRating > 0 ? stats.overallRating.toFixed(1) : 'جديد'}
+                {stats.overallRating > 0 ? stats.overallRating.toFixed(1) : isEn ? 'New' : 'جديد'}
               </strong>
             </div>
 
             <div>
-              <span className="block text-[11px] font-semibold text-[#6B7280]">التقييمات</span>
+              <span className="block text-[11px] font-semibold text-[#6B7280]">
+                {isEn ? 'Reviews' : 'التقييمات'}
+              </span>
               <strong className="mt-1 block text-lg font-extrabold text-[#1E3A5F]">
-                {stats.totalReviews.toLocaleString('ar-EG')}
+                {formatNum(stats.totalReviews, lang)}
               </strong>
             </div>
           </div>
@@ -270,21 +307,27 @@ export function AdvertiserProfilePage({
       </section>
 
       {/* Exclusive Broker Units Grid */}
-      <section aria-label="وحدات الكتالوج الحصري" className="mt-8">
+      <section aria-label={isEn ? 'Exclusive catalog units' : 'وحدات الكتالوج الحصري'} className="mt-8">
         <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-lg font-bold text-[#1E3A5F] sm:text-xl">
-              وحدات {stats.displayName} المتاحة ({stats.unitCount.toLocaleString('ar-EG')})
+              {isEn
+                ? `Available Units by ${stats.displayName} (${formatNum(stats.unitCount, lang)})`
+                : `وحدات ${stats.displayName} المتاحة (${formatNum(stats.unitCount, lang)})`}
             </h2>
             <p className="mt-0.5 text-xs text-[#6B7280]">
-              كتالوج خاص بوحدات هذا المعلن فقط — اختر أي وحدة للتفاصيل والتواصل المباشر
+              {isEn
+                ? 'Private catalog featuring only this host’s listings — choose any unit for full details and direct contact'
+                : 'كتالوج خاص بوحدات هذا المعلن فقط — اختر أي وحدة للتفاصيل والتواصل المباشر'}
             </p>
           </div>
         </div>
 
         {hostUnits.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-10 text-center text-sm text-[#6B7280]">
-            لا توجد وحدات متاحة مسجلة لهذا الكتالوج حالياً.
+            {isEn
+              ? 'No active units are currently listed in this catalog.'
+              : 'لا توجد وحدات متاحة مسجلة لهذا الكتالوج حالياً.'}
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">

@@ -1,6 +1,25 @@
 import { useState } from 'react';
 import { Star } from 'lucide-react';
 import { getArabicRatingLabel } from '@/utils/chaletRatings';
+import { formatNum } from '@/utils/i18nHelpers';
+import { useLanguage } from '@/utils/useLanguage';
+
+function getEnglishRatingLabel(rating: number): string {
+  switch (Math.round(rating)) {
+    case 5:
+      return 'Exceptional';
+    case 4:
+      return 'Very Good';
+    case 3:
+      return 'Good';
+    case 2:
+      return 'Fair';
+    case 1:
+      return 'Needs Improvement';
+    default:
+      return 'Not Rated';
+  }
+}
 
 interface StarRatingDisplayProps {
   ratingAvg?: number;
@@ -17,6 +36,8 @@ export function StarRatingDisplay({
   showCountText = true,
   showEmptyLabel = true,
 }: StarRatingDisplayProps) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
   const hasRatings = ratingCount > 0 && ratingAvg > 0;
   const clampedAvg = hasRatings ? Math.max(0, Math.min(5, ratingAvg)) : 0;
 
@@ -28,7 +49,11 @@ export function StarRatingDisplay({
       className="inline-flex flex-wrap items-center gap-1.5"
       aria-label={
         hasRatings
-          ? `متوسط التقييم ${clampedAvg.toFixed(1)} من 5 بناءً على ${ratingCount} تقييم`
+          ? isEn
+            ? `Average rating ${clampedAvg.toFixed(1)} out of 5 based on ${ratingCount} reviews`
+            : `متوسط التقييم ${clampedAvg.toFixed(1)} من 5 بناءً على ${ratingCount} تقييم`
+          : isEn
+          ? 'New listing with no reviews yet'
           : 'وحدة جديدة بدون تقييمات بعد'
       }
     >
@@ -57,13 +82,17 @@ export function StarRatingDisplay({
           <span>{clampedAvg.toFixed(1)}</span>
           {showCountText && (
             <span className="text-[11px] font-medium text-[#6B7280]">
-              ({ratingCount.toLocaleString('ar-EG')} {ratingCount === 1 ? 'تقييم' : 'تقييمات'})
+              {isEn
+                ? `(${formatNum(ratingCount, lang)} ${ratingCount === 1 ? 'review' : 'reviews'})`
+                : `(${formatNum(ratingCount, lang)} ${ratingCount === 1 ? 'تقييم' : 'تقييمات'})`}
             </span>
           )}
         </span>
       ) : (
         showEmptyLabel && (
-          <span className="text-[11px] font-semibold text-[#6B7280]">جديد • بلا تقييمات</span>
+          <span className="text-[11px] font-semibold text-[#6B7280]">
+            {isEn ? 'New • No reviews' : 'جديد • بلا تقييمات'}
+          </span>
         )
       )}
     </div>
@@ -85,6 +114,8 @@ export function StarRatingPicker({
   disabled = false,
   showLabel = true,
 }: StarRatingPickerProps) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
   const [hovered, setHovered] = useState<number | null>(null);
   const activeRating = hovered ?? value;
   const iconClass = size === 'sm' ? 'h-4 w-4' : 'h-6 w-6';
@@ -95,11 +126,12 @@ export function StarRatingPicker({
       <div
         className="inline-flex items-center gap-0.5 rounded-xl border border-stone-200/80 bg-white px-1.5 py-0.5"
         role="group"
-        aria-label="اختيار التقييم بالنجوم"
+        aria-label={isEn ? 'Choose star rating' : 'اختيار التقييم بالنجوم'}
         onMouseLeave={() => setHovered(null)}
       >
         {[1, 2, 3, 4, 5].map((star) => {
           const isFilled = star <= activeRating;
+          const label = isEn ? getEnglishRatingLabel(star) : getArabicRatingLabel(star);
           return (
             <button
               key={star}
@@ -109,7 +141,7 @@ export function StarRatingPicker({
               onFocus={() => setHovered(star)}
               onBlur={() => setHovered(null)}
               onClick={() => onChange(star)}
-              aria-label={`${star} من 5 نجوم - ${getArabicRatingLabel(star)}`}
+              aria-label={isEn ? `${star} out of 5 stars - ${label}` : `${star} من 5 نجوم - ${label}`}
               aria-pressed={star === value}
               className={`inline-flex items-center justify-center rounded-lg transition hover:scale-110 disabled:opacity-60 ${btnPadding}`}
             >
@@ -125,7 +157,9 @@ export function StarRatingPicker({
 
       {showLabel && (
         <span className="inline-flex items-center rounded-full bg-[#FAF6F0] px-2.5 py-1 text-[11px] font-bold text-[#1E3A5F]">
-          {getArabicRatingLabel(activeRating)} ({activeRating.toLocaleString('ar-EG')}/٥)
+          {isEn
+            ? `${getEnglishRatingLabel(activeRating)} (${formatNum(activeRating, lang)}/5)`
+            : `${getArabicRatingLabel(activeRating)} (${formatNum(activeRating, lang)}/٥)`}
         </span>
       )}
     </div>

@@ -25,6 +25,7 @@ import {
   normalizeSlideIndex,
   type PanOffset,
 } from '@/utils/carouselSwipe';
+import { useLanguage } from '@/utils/useLanguage';
 
 interface ImageLightboxModalProps {
   images: string[];
@@ -52,6 +53,8 @@ export function ImageLightboxModal({
   onClose,
   onIndexChange,
 }: ImageLightboxModalProps) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
   const modalRef = useModal<HTMLDivElement>({ onClose });
   const stageRef = useRef<HTMLDivElement | null>(null);
 
@@ -327,17 +330,24 @@ export function ImageLightboxModal({
       className="fixed inset-0 z-[70] flex flex-col bg-slate-950/95 text-white backdrop-blur-md"
       role="dialog"
       aria-modal="true"
-      aria-label={`معرض صور ${title}`}
+      aria-label={isEn ? `${title} photo gallery` : `معرض صور ${title}`}
     >
       {/* Top Bar */}
       <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3 sm:px-6">
         <div className="min-w-0">
           <h3 className="truncate text-sm font-bold text-white sm:text-base">{title}</h3>
           <p className="text-xs text-slate-300">
-            صورة {currentIndex + 1} من {Math.max(1, total)} •{' '}
-            {isZoomed
-              ? `وضع التركيز (${Math.round(zoomScale * 100)}%) — اسحب لتحريك الصورة`
-              : 'اضغط على أي جزء لتكبير تفاصيل الأثاث أو الإطلالة'}
+            {isEn
+              ? `Photo ${currentIndex + 1} of ${Math.max(1, total)} • ${
+                  isZoomed
+                    ? `Zoom (${Math.round(zoomScale * 100)}%) — Drag to pan`
+                    : 'Click or tap to zoom in on details'
+                }`
+              : `صورة ${currentIndex + 1} من ${Math.max(1, total)} • ${
+                  isZoomed
+                    ? `وضع التركيز (${Math.round(zoomScale * 100)}%) — اسحب لتحريك الصورة`
+                    : 'اضغط على أي جزء لتكبير تفاصيل الأثاث أو الإطلالة'
+                }`}
           </p>
         </div>
 
@@ -351,7 +361,7 @@ export function ImageLightboxModal({
                   key={step}
                   type="button"
                   onClick={() => applyZoom(step, step === 1 ? { x: 0, y: 0 } : panOffset)}
-                  aria-label={`تكبير ${step}x`}
+                  aria-label={isEn ? `Zoom ${step}x` : `تكبير ${step}x`}
                   className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${
                     active
                       ? 'bg-[#C5A880] text-[#1F2937]'
@@ -368,7 +378,7 @@ export function ImageLightboxModal({
             type="button"
             onClick={() => applyZoom(zoomScale - 0.75)}
             disabled={zoomScale <= MIN_ZOOM}
-            aria-label="تصغير الصورة"
+            aria-label={isEn ? 'Zoom out' : 'تصغير الصورة'}
             className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-white transition hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <ZoomOut className="h-4 w-4" />
@@ -378,12 +388,12 @@ export function ImageLightboxModal({
             type="button"
             onClick={() => applyZoom(isZoomed ? zoomScale + 0.75 : 2)}
             disabled={zoomScale >= MAX_ZOOM}
-            aria-label="تكبير الصورة"
+            aria-label={isEn ? 'Zoom in' : 'تكبير الصورة'}
             className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3 text-xs font-semibold text-white transition hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <ZoomIn className="h-4 w-4 text-[#C5A880]" />
             <span className="hidden sm:inline">
-              {isZoomed ? `${Math.round(zoomScale * 100)}%` : 'تكبير'}
+              {isZoomed ? `${Math.round(zoomScale * 100)}%` : isEn ? 'Zoom' : 'تكبير'}
             </span>
           </button>
 
@@ -391,9 +401,9 @@ export function ImageLightboxModal({
             <button
               type="button"
               onClick={() => applyZoom(1, { x: 0, y: 0 })}
-              aria-label="إعادة ضبط التكبير"
+              aria-label={isEn ? 'Reset zoom' : 'إعادة ضبط التكبير'}
               className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#C5A880]/40 bg-[#C5A880]/20 text-[#C5A880] transition hover:bg-[#C5A880]/30"
-              title="العودة للحجم الأصلي"
+              title={isEn ? 'Reset to 1x' : 'العودة للحجم الأصلي'}
             >
               <RotateCcw className="h-4 w-4" />
             </button>
@@ -402,7 +412,7 @@ export function ImageLightboxModal({
           <button
             type="button"
             onClick={onClose}
-            aria-label="إغلاق معرض الصور"
+            aria-label={isEn ? 'Close gallery' : 'إغلاق معرض الصور'}
             className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-white transition hover:bg-white/20"
           >
             <X className="h-5 w-5" />
@@ -430,7 +440,7 @@ export function ImageLightboxModal({
               e.stopPropagation();
               goTo(currentIndex - 1);
             }}
-            aria-label="الصورة السابقة"
+            aria-label={isEn ? 'Previous photo' : 'الصورة السابقة'}
             className="absolute right-3 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-slate-900/80 text-white shadow-lg ring-1 ring-white/20 transition hover:bg-slate-800 sm:right-6"
           >
             <ChevronRight className="h-6 w-6" />
@@ -460,7 +470,7 @@ export function ImageLightboxModal({
               src={mainResponsive.src}
               srcSet={mainResponsive.srcSet}
               sizes={mainResponsive.sizes}
-              alt={`${title} - صورة ${currentIndex + 1}`}
+              alt={isEn ? `${title} - photo ${currentIndex + 1}` : `${title} - صورة ${currentIndex + 1}`}
               width={1200}
               height={800}
               draggable={false}
@@ -473,7 +483,9 @@ export function ImageLightboxModal({
           ) : (
             <div className="flex h-72 w-96 max-w-full flex-col items-center justify-center rounded-2xl bg-gradient-to-br from-[#1E3A5F] to-[#172E4D] p-6 text-white">
               <Home className="h-14 w-14 text-[#C5A880]" />
-              <span className="mt-3 text-sm font-semibold">تعذر تحميل الصورة</span>
+              <span className="mt-3 text-sm font-semibold">
+                {isEn ? 'Unable to load image' : 'تعذر تحميل الصورة'}
+              </span>
             </div>
           )}
         </div>
@@ -485,7 +497,7 @@ export function ImageLightboxModal({
               e.stopPropagation();
               goTo(currentIndex + 1);
             }}
-            aria-label="الصورة التالية"
+            aria-label={isEn ? 'Next photo' : 'الصورة التالية'}
             className="absolute left-3 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-slate-900/80 text-white shadow-lg ring-1 ring-white/20 transition hover:bg-slate-800 sm:left-6"
           >
             <ChevronLeft className="h-6 w-6" />
@@ -509,7 +521,7 @@ export function ImageLightboxModal({
                     : 'border border-white/15 bg-white/10 text-white'
                 }`}
               >
-                {step === 1 ? 'حجم عادي 1x' : `تركيز ${step}x`}
+                {step === 1 ? (isEn ? 'Normal 1x' : 'حجم عادي 1x') : isEn ? `Zoom ${step}x` : `تركيز ${step}x`}
               </button>
             );
           })}
@@ -524,7 +536,7 @@ export function ImageLightboxModal({
                   key={`${src}-${idx}`}
                   type="button"
                   onClick={() => goTo(idx)}
-                  aria-label={`عرض صورة ${idx + 1}`}
+                  aria-label={isEn ? `View photo ${idx + 1}` : `عرض صورة ${idx + 1}`}
                   className={`relative h-14 w-20 shrink-0 overflow-hidden rounded-xl border-2 transition ${
                     active
                       ? 'border-[#C5A880] opacity-100 ring-2 ring-[#C5A880]/40'
@@ -533,7 +545,7 @@ export function ImageLightboxModal({
                 >
                   <img
                     src={src}
-                    alt={`مصغرة ${idx + 1}`}
+                    alt={isEn ? `Thumbnail ${idx + 1}` : `مصغرة ${idx + 1}`}
                     width={80}
                     height={56}
                     loading="lazy"

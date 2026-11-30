@@ -7,6 +7,7 @@ import {
   copyChaletLink,
   triggerWebShareOrWhatsApp,
 } from '@/utils/shareChalet';
+import { useLanguage } from '@/utils/useLanguage';
 
 interface ShareChaletButtonProps {
   chalet: Chalet;
@@ -17,8 +18,11 @@ interface ShareChaletButtonProps {
 export function ShareChaletButton({
   chalet,
   variant = 'card',
-  label = 'مشاركة',
+  label,
 }: ShareChaletButtonProps) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
+  const resolvedLabel = label ?? (isEn ? 'Share' : 'مشاركة');
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [sharedFeedback, setSharedFeedback] = useState('');
@@ -61,7 +65,7 @@ export function ShareChaletButton({
     e.stopPropagation();
     await copyChaletLink(shareData.url);
     setCopied(true);
-    setSharedFeedback('تم نسخ الرابط');
+    setSharedFeedback(isEn ? 'Link copied' : 'تم نسخ الرابط');
     window.setTimeout(() => setMenuOpen(false), 750);
   };
 
@@ -69,7 +73,7 @@ export function ShareChaletButton({
     e.stopPropagation();
     const result = await triggerWebShareOrWhatsApp(chalet);
     if (result === 'shared') {
-      setSharedFeedback('تمت المشاركة');
+      setSharedFeedback(isEn ? 'Shared' : 'تمت المشاركة');
     }
     setMenuOpen(false);
   };
@@ -88,7 +92,7 @@ export function ShareChaletButton({
       <button
         type="button"
         onClick={handleButtonClick}
-        aria-label={`مشاركة ${chalet.title}`}
+        aria-label={isEn ? `Share ${chalet.title}` : `مشاركة ${chalet.title}`}
         aria-expanded={menuOpen}
         aria-haspopup="menu"
         className={
@@ -105,7 +109,7 @@ export function ShareChaletButton({
         ) : (
           <>
             <Share2 className="h-3.5 w-3.5 shrink-0" />
-            <span>{label}</span>
+            <span>{resolvedLabel}</span>
           </>
         )}
       </button>
@@ -113,20 +117,26 @@ export function ShareChaletButton({
       {menuOpen && (
         <div
           role="menu"
-          aria-label="خيارات مشاركة الوحدة"
-          className={`absolute left-0 z-40 w-56 rounded-2xl border border-stone-200 bg-white p-1.5 shadow-xl ${
-            variant === 'card' ? 'bottom-[calc(100%+8px)]' : 'top-[calc(100%+8px)]'
-          }`}
+          aria-label={isEn ? 'Share listing options' : 'خيارات مشاركة الوحدة'}
+          className={`absolute z-40 w-56 rounded-2xl border border-stone-200 bg-white p-1.5 shadow-xl ${
+            isEn ? 'right-0' : 'left-0'
+          } ${variant === 'card' ? 'bottom-[calc(100%+8px)]' : 'top-[calc(100%+8px)]'}`}
         >
           <button
             type="button"
             role="menuitem"
             onClick={(e) => void handleWebShare(e)}
-            className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-right text-xs font-bold text-[#1E3A5F] transition hover:bg-[#FAF9F6]"
+            className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-start text-xs font-bold text-[#1E3A5F] transition hover:bg-[#FAF9F6]"
           >
             <Smartphone className="h-4 w-4 shrink-0 text-[#C5A880]" />
             <span>
-              {webShareSupported ? 'مشاركة مباشرة (Web Share)' : 'مشاركة سريعة عبر التطبيق'}
+              {webShareSupported
+                ? isEn
+                  ? 'Direct Share (Web Share)'
+                  : 'مشاركة مباشرة (Web Share)'
+                : isEn
+                ? 'Quick App Share'
+                : 'مشاركة سريعة عبر التطبيق'}
             </span>
           </button>
 
@@ -139,27 +149,27 @@ export function ShareChaletButton({
               e.stopPropagation();
               setMenuOpen(false);
             }}
-            className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-right text-xs font-bold text-emerald-700 transition hover:bg-emerald-50"
+            className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-start text-xs font-bold text-emerald-700 transition hover:bg-emerald-50"
           >
             <MessageCircle className="h-4 w-4 shrink-0 text-emerald-600" />
-            <span>مشاركة عبر واتساب</span>
+            <span>{isEn ? 'Share via WhatsApp' : 'مشاركة عبر واتساب'}</span>
           </a>
 
           <button
             type="button"
             role="menuitem"
             onClick={(e) => void handleCopy(e)}
-            className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-right text-xs font-bold text-[#1F2937] transition hover:bg-stone-50"
+            className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-start text-xs font-bold text-[#1F2937] transition hover:bg-stone-50"
           >
             {copied ? (
               <>
                 <Check className="h-4 w-4 shrink-0 text-emerald-600" />
-                <span className="text-emerald-700">تم نسخ الرابط</span>
+                <span className="text-emerald-700">{isEn ? 'Link copied' : 'تم نسخ الرابط'}</span>
               </>
             ) : (
               <>
                 <Copy className="h-4 w-4 shrink-0 text-[#1E3A5F]" />
-                <span>نسخ رابط الوحدة</span>
+                <span>{isEn ? 'Copy unit link' : 'نسخ رابط الوحدة'}</span>
               </>
             )}
           </button>

@@ -1,29 +1,38 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  BedDouble,
   Calendar,
   CheckCircle2,
   Clock,
   Edit3,
+  ExternalLink,
   Headphones,
   History,
   Home,
   Lock,
   LogOut,
   Mail,
+  MapPin,
+  Megaphone,
   MessageCircle,
+  Plus,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Users,
+  Wallet,
   X,
   XCircle,
 } from 'lucide-react';
 import { ArabicDateRangeField } from '@/components/ArabicCalendarPicker';
+import { RentalRequestModal } from '@/components/RentalRequestModal';
 import { formatEGP } from '@/data/chalets';
 import {
   cancelBookingViaRpc,
   fetchBookingAuditTimeline,
   fetchMyBookingsPage,
+  fetchMyRentalRequests,
   getCurrentAuthUser,
   isValidEgyptianMobile,
   modifyBookingViaRpc,
@@ -34,12 +43,15 @@ import {
   signInWithGoogleOAuth,
   signOutAuth,
   signUpRenterAccount,
+  updateMyRentalRequestStatus,
 } from '@/services/agzstayRepository';
 import type {
   AuthUserSummary,
   BookingAuditEvent,
   BookingRecord,
   BookingStatus,
+  RentalRequestRecord,
+  RentalRequestStatus,
   RouteSection,
 } from '@/types/chalet';
 import {
@@ -57,6 +69,16 @@ import {
   formatIsoDate,
 } from '@/utils/bookingPricing';
 
+import {
+  formatCurrency,
+  formatDateLocale,
+  formatDateTimeLocale,
+  formatNum,
+  localizeBookingStatus,
+  localizeGovernorate,
+} from '@/utils/i18nHelpers';
+import { useLanguage } from '@/utils/useLanguage';
+
 interface MyBookingsPageProps {
   onNavigate: (section: RouteSection) => void;
   onOpenSupport: (bookingId?: string) => void;
@@ -69,55 +91,45 @@ const PAGE_SIZE = 8;
 
 const STATUS_META: Record<
   BookingStatus,
-  { label: string; badgeClass: string; group: Exclude<BookingFilterGroup, 'all'> }
+  { badgeClass: string; group: Exclude<BookingFilterGroup, 'all'> }
 > = {
   pending: {
-    label: 'قيد المراجعة',
     badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
     group: 'active_review',
   },
   pending_verification: {
-    label: 'بانتظار المراجعة',
     badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
     group: 'active_review',
   },
   approved: {
-    label: 'موافقة مبدئية',
     badgeClass: 'bg-sky-50 text-sky-800 border-sky-200',
     group: 'active_review',
   },
   payment_submitted: {
-    label: 'تم رفع الإيصال',
     badgeClass: 'bg-indigo-50 text-indigo-800 border-indigo-200',
     group: 'active_review',
   },
   confirmed: {
-    label: 'مؤكد',
     badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     group: 'confirmed_group',
   },
   modified: {
-    label: 'معدّل',
     badgeClass: 'bg-teal-50 text-teal-800 border-teal-200',
     group: 'confirmed_group',
   },
   completed: {
-    label: 'مكتمل',
     badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
     group: 'completed',
   },
   cancelled: {
-    label: 'ملغى',
     badgeClass: 'bg-red-50 text-red-700 border-red-200',
     group: 'closed_group',
   },
   rejected: {
-    label: 'مرفوض',
     badgeClass: 'bg-red-50 text-red-700 border-red-200',
     group: 'closed_group',
   },
   expired: {
-    label: 'منتهي الصلاحية',
     badgeClass: 'bg-stone-100 text-stone-600 border-stone-200',
     group: 'closed_group',
   },
@@ -133,27 +145,13 @@ function canModifyOrCancel(status: BookingStatus): boolean {
   );
 }
 
-function formatDateTimeAr(isoString: string): string {
-  try {
-    const dt = new Date(isoString);
-    if (Number.isNaN(dt.getTime())) return isoString;
-    return dt.toLocaleString('ar-EG', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  } catch {
-    return isoString;
-  }
-}
-
 export function MyBookingsPage({
   onNavigate,
   onOpenSupport,
   onSelectChaletId,
 }: MyBookingsPageProps) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
   const [authChecking, setAuthChecking] = useState(true);
   const [authUser, setAuthUser] = useState<AuthUserSummary | null>(null);
 
@@ -207,6 +205,14 @@ export function MyBookingsPage({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [confirmingWhatsAppId, setConfirmingWhatsAppId] = useState<string | null>(null);
 
+  // Open Rental Requests & Host Offers state
+  const [activeTab, setActiveTab] = useState<'bookings' | 'requests'>('bookings');
+  const [myRequests, setMyRequests] = useState<RentalRequestRecord[]>([]);
+  const [loadingRequests, setLoadingRequests] = useState(false);
+  const [requestsError, setRequestsError] = useState('');
+  const [updatingRequestId, setUpdatingRequestId] = useState<string | null>(null);
+  const [isNewRequestModalOpen, setIsNewRequestModalOpen] = useState(false);
+
   const todayIso = useMemo(() => formatIsoDate(new Date()), []);
 
   const loadBookings = useCallback(async (targetPage: number, append: boolean) => {
@@ -216,7 +222,9 @@ export function MyBookingsPage({
     try {
       const res = await fetchMyBookingsPage(targetPage, PAGE_SIZE);
       if (res.error || !res.data) {
-        setListError(res.error ?? 'تعذر تحميل الحجوزات الآن.');
+        setListError(
+          res.error ?? (isEn ? 'Could not load bookings right now.' : 'تعذر تحميل الحجوزات الآن.')
+        );
         return;
       }
       setBookings((prev) => (append ? [...prev, ...res.data!.items] : res.data!.items));
@@ -226,7 +234,54 @@ export function MyBookingsPage({
       setLoadingBookings(false);
       setLoadingMore(false);
     }
+  }, [isEn]);
+
+  const loadMyRequests = useCallback(async () => {
+    setLoadingRequests(true);
+    setRequestsError('');
+    try {
+      const res = await fetchMyRentalRequests();
+      if (res.error) {
+        setRequestsError(res.error);
+      }
+      setMyRequests(res.data ?? []);
+    } finally {
+      setLoadingRequests(false);
+    }
   }, []);
+
+  const handleUpdateRentalRequestStatus = async (
+    requestId: string,
+    nextStatus: RentalRequestStatus
+  ) => {
+    setUpdatingRequestId(requestId);
+    const res = await updateMyRentalRequestStatus(requestId, nextStatus);
+    setUpdatingRequestId(null);
+    if (res.error) {
+      setActionBanner({
+        type: 'error',
+        text: res.error,
+      });
+      return;
+    }
+    setMyRequests((prev) =>
+      prev.map((item) => (item.id === requestId ? { ...item, status: nextStatus } : item))
+    );
+    setActionBanner({
+      type: 'success',
+      text: isEn
+        ? nextStatus === 'fulfilled'
+          ? 'Request marked as fulfilled successfully.'
+          : nextStatus === 'closed'
+          ? 'Open request closed successfully.'
+          : 'Request reopened to receive new offers.'
+        : nextStatus === 'fulfilled'
+        ? 'تم إغلاق الطلب كطلب ملبّى بنجاح.'
+        : nextStatus === 'closed'
+        ? 'تم إغلاق الطلب المفتوح بنجاح.'
+        : 'تم إعادة فتح الطلب لاستقبال العروض.',
+    });
+  };
 
   useEffect(() => {
     let active = true;
@@ -237,7 +292,7 @@ export function MyBookingsPage({
         if (!active) return;
         setAuthUser(user);
         if (user) {
-          await loadBookings(0, false);
+          await Promise.all([loadBookings(0, false), loadMyRequests()]);
         }
       } finally {
         if (active) setAuthChecking(false);
@@ -248,9 +303,10 @@ export function MyBookingsPage({
     const unsubscribe = onAuthStateChange((user) => {
       setAuthUser(user);
       if (user) {
-        void loadBookings(0, false);
+        void Promise.all([loadBookings(0, false), loadMyRequests()]);
       } else {
         setBookings([]);
+        setMyRequests([]);
         setHasMore(false);
         setPage(0);
       }
@@ -260,7 +316,7 @@ export function MyBookingsPage({
       active = false;
       unsubscribe();
     };
-  }, [loadBookings]);
+  }, [loadBookings, loadMyRequests]);
 
   useEffect(() => {
     setExpirationMap(syncPendingBookingsExpiration(bookings));
@@ -321,7 +377,11 @@ export function MyBookingsPage({
       if (res.error || !res.data) {
         setActionBanner({
           type: 'error',
-          text: res.error ?? 'تعذر الحصول على رقم المعلن لتأكيد الحجز عبر واتساب الآن.',
+          text:
+            res.error ??
+            (isEn
+              ? 'Could not retrieve advertiser phone to confirm via WhatsApp right now.'
+              : 'تعذر الحصول على رقم المعلن لتأكيد الحجز عبر واتساب الآن.'),
         });
         return;
       }
@@ -331,7 +391,9 @@ export function MyBookingsPage({
       window.open(buildWhatsAppPhoneUrl(res.data, msg), '_blank', 'noopener,noreferrer');
       setActionBanner({
         type: 'success',
-        text: `تم فتح واتساب وتوثيق إرسال تأكيد الحجز رقم #${booking.id.slice(0, 8).toUpperCase()} بنجاح.`,
+        text: isEn
+          ? `WhatsApp opened and booking #${booking.id.slice(0, 8).toUpperCase()} confirmation recorded.`
+          : `تم فتح واتساب وتوثيق إرسال تأكيد الحجز رقم #${booking.id.slice(0, 8).toUpperCase()} بنجاح.`,
       });
     } finally {
       setConfirmingWhatsAppId(null);
@@ -350,7 +412,7 @@ export function MyBookingsPage({
 
     const cleanEmail = email.trim();
     if (!cleanEmail || !cleanEmail.includes('@')) {
-      setAuthError('يرجى إدخال بريد إلكتروني صحيح.');
+      setAuthError(isEn ? 'Please enter a valid email address.' : 'يرجى إدخال بريد إلكتروني صحيح.');
       return;
     }
 
@@ -362,7 +424,11 @@ export function MyBookingsPage({
           setAuthError(res.error);
           return;
         }
-        setAuthNotice('تم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني.');
+        setAuthNotice(
+          isEn
+            ? 'A password reset link has been sent to your email.'
+            : 'تم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني.'
+        );
       } finally {
         setAuthLoading(false);
       }
@@ -370,17 +436,29 @@ export function MyBookingsPage({
     }
 
     if (password.length < 6) {
-      setAuthError('كلمة المرور يجب أن تتكون من ٦ أحرف على الأقل.');
+      setAuthError(
+        isEn
+          ? 'Password must be at least 6 characters.'
+          : 'كلمة المرور يجب أن تتكون من ٦ أحرف على الأقل.'
+      );
       return;
     }
 
     if (authMode === 'signup') {
       if (fullName.trim().length < 2) {
-        setAuthError('يرجى كتابة الاسم الكامل (حرفين على الأقل).');
+        setAuthError(
+          isEn
+            ? 'Please enter your full name (at least 2 characters).'
+            : 'يرجى كتابة الاسم الكامل (حرفين على الأقل).'
+        );
         return;
       }
       if (!isValidEgyptianMobile(phone)) {
-        setAuthError('يرجى إدخال رقم هاتف مصري صحيح يبدأ بـ 010 أو 011 أو 012 أو 015.');
+        setAuthError(
+          isEn
+            ? 'Please enter a valid Egyptian mobile starting with 010, 011, 012, or 015.'
+            : 'يرجى إدخال رقم هاتف مصري صحيح يبدأ بـ 010 أو 011 أو 012 أو 015.'
+        );
         return;
       }
     }
@@ -390,7 +468,7 @@ export function MyBookingsPage({
       if (authMode === 'login') {
         const res = await signInWithEmailPassword(cleanEmail, password);
         if (res.error || !res.data) {
-          setAuthError(res.error ?? 'تعذر تسجيل الدخول.');
+          setAuthError(res.error ?? (isEn ? 'Could not sign in.' : 'تعذر تسجيل الدخول.'));
           return;
         }
         setAuthUser(res.data);
@@ -403,11 +481,15 @@ export function MyBookingsPage({
           phone,
         });
         if (res.error || !res.data) {
-          setAuthError(res.error ?? 'تعذر إنشاء الحساب الجديد.');
+          setAuthError(res.error ?? (isEn ? 'Could not create account.' : 'تعذر إنشاء الحساب الجديد.'));
           return;
         }
         if (res.data.needsEmailConfirmation) {
-          setAuthNotice('تم إنشاء الحساب! يرجى تأكيد بريدك الإلكتروني ثم تسجيل الدخول.');
+          setAuthNotice(
+            isEn
+              ? 'Account created! Please confirm your email then sign in.'
+              : 'تم إنشاء الحساب! يرجى تأكيد بريدك الإلكتروني ثم تسجيل الدخول.'
+          );
           setAuthMode('login');
         } else {
           setAuthUser(res.data.user);
@@ -452,15 +534,21 @@ export function MyBookingsPage({
 
     const nights = calculateNightsBetween(editCheckIn, editCheckOut);
     if (!editCheckIn || !editCheckOut || nights < 1) {
-      setEditError('يرجى اختيار تاريخ وصول ومغادرة صحيحين (ليلة واحدة على الأقل).');
+      setEditError(
+        isEn
+          ? 'Please select valid check-in and check-out dates (at least 1 night).'
+          : 'يرجى اختيار تاريخ وصول ومغادرة صحيحين (ليلة واحدة على الأقل).'
+      );
       return;
     }
     if (editCheckIn < todayIso) {
-      setEditError('لا يمكن تحديد تاريخ وصول في الماضي.');
+      setEditError(
+        isEn ? 'Check-in date cannot be in the past.' : 'لا يمكن تحديد تاريخ وصول في الماضي.'
+      );
       return;
     }
     if (editGuests < 1 || editGuests > 25) {
-      setEditError('يرجى تحديد عدد ضيوف صحيح.');
+      setEditError(isEn ? 'Please enter a valid number of guests.' : 'يرجى تحديد عدد ضيوف صحيح.');
       return;
     }
 
@@ -475,7 +563,7 @@ export function MyBookingsPage({
       });
 
       if (res.error || !res.data) {
-        setEditError(res.error ?? 'تعذر حفظ تعديل الحجز.');
+        setEditError(res.error ?? (isEn ? 'Could not save booking update.' : 'تعذر حفظ تعديل الحجز.'));
         return;
       }
 
@@ -490,7 +578,9 @@ export function MyBookingsPage({
       setEditingBooking(null);
       setActionBanner({
         type: 'success',
-        text: `تم تعديل الحجز وإعادة احتساب السعر من الخادم بنجاح (${formatEGP(updated.totalPrice)}).`,
+        text: isEn
+          ? `Booking modified and server price recalculated (${formatCurrency(updated.totalPrice, lang)}).`
+          : `تم تعديل الحجز وإعادة احتساب السعر من الخادم بنجاح (${formatCurrency(updated.totalPrice, lang)}).`,
       });
     } finally {
       setSubmittingEdit(false);
@@ -505,7 +595,7 @@ export function MyBookingsPage({
     try {
       const res = await cancelBookingViaRpc(cancellingBooking.id, cancelReason);
       if (res.error || !res.data) {
-        setCancelError(res.error ?? 'تعذر إلغاء الحجز الآن.');
+        setCancelError(res.error ?? (isEn ? 'Could not cancel booking right now.' : 'تعذر إلغاء الحجز الآن.'));
         return;
       }
 
@@ -520,7 +610,9 @@ export function MyBookingsPage({
       setCancelReason('');
       setActionBanner({
         type: 'success',
-        text: 'تم إلغاء الحجز وتسجيل التحديث في سجل العمليات بنجاح.',
+        text: isEn
+          ? 'Booking cancelled and logged in your activity timeline.'
+          : 'تم إلغاء الحجز وتسجيل التحديث في سجل العمليات بنجاح.',
       });
     } finally {
       setSubmittingCancel(false);
@@ -546,9 +638,13 @@ export function MyBookingsPage({
           <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#1E3A5F] text-white">
             <Lock className="h-6 w-6 text-[#C5A880]" />
           </div>
-          <h1 className="mt-4 text-2xl font-bold text-[#1E3A5F]">حجوزاتي ومتابعة الطلبات</h1>
+          <h1 className="mt-4 text-2xl font-bold text-[#1E3A5F]">
+            {isEn ? 'My Bookings & Open Requests' : 'حجوزاتي ومتابعة الطلبات'}
+          </h1>
           <p className="mt-1.5 text-xs leading-relaxed text-[#6B7280] sm:text-sm">
-            سجّل دخولك لمتابعة حالة حجوزاتك، الاطلاع على سجل التحديثات، تعديل المواعيد، أو التواصل مع خدمة العملاء.
+            {isEn
+              ? 'Sign in to track your bookings, view activity history, modify dates, or contact customer support.'
+              : 'سجّل دخولك لمتابعة حالة حجوزاتك، الاطلاع على سجل التحديثات، تعديل المواعيد، أو التواصل مع خدمة العملاء.'}
           </p>
 
           <div className="mt-5 grid grid-cols-2 gap-2 rounded-xl bg-[#FAF9F6] p-1">
@@ -563,7 +659,7 @@ export function MyBookingsPage({
                 authMode === 'login' ? 'bg-[#1E3A5F] text-white' : 'text-[#6B7280]'
               }`}
             >
-              تسجيل الدخول
+              {isEn ? 'Sign In' : 'تسجيل الدخول'}
             </button>
             <button
               type="button"
@@ -576,7 +672,7 @@ export function MyBookingsPage({
                 authMode === 'signup' ? 'bg-[#1E3A5F] text-white' : 'text-[#6B7280]'
               }`}
             >
-              إنشاء حساب مستأجر
+              {isEn ? 'Create Renter Account' : 'إنشاء حساب مستأجر'}
             </button>
           </div>
 
@@ -585,20 +681,20 @@ export function MyBookingsPage({
               <>
                 <div>
                   <label className="mb-1.5 block text-xs font-semibold text-[#1F2937]">
-                    الاسم الكامل
+                    {isEn ? 'Full Name' : 'الاسم الكامل'}
                   </label>
                   <input
                     type="text"
                     required
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    placeholder="أحمد محمود"
+                    placeholder={isEn ? 'Ahmed Mahmoud' : 'أحمد محمود'}
                     className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
                   />
                 </div>
                 <div>
                   <label className="mb-1.5 block text-xs font-semibold text-[#1F2937]">
-                    رقم الموبايل المصري
+                    {isEn ? 'Egyptian Mobile Number' : 'رقم الموبايل المصري'}
                   </label>
                   <input
                     type="tel"
@@ -607,7 +703,7 @@ export function MyBookingsPage({
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="01012345678"
-                    className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-right text-sm focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                    className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-start text-sm focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
                   />
                 </div>
               </>
@@ -615,10 +711,10 @@ export function MyBookingsPage({
 
             <div>
               <label className="mb-1.5 block text-xs font-semibold text-[#1F2937]">
-                البريد الإلكتروني
+                {isEn ? 'Email Address' : 'البريد الإلكتروني'}
               </label>
               <div className="relative">
-                <Mail className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <Mail className="pointer-events-none absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
                   type="email"
                   required
@@ -626,7 +722,7 @@ export function MyBookingsPage({
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@example.com"
-                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] pl-3 pr-10 text-left text-sm focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] pe-10 ps-3 text-left text-sm focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
                 />
               </div>
             </div>
@@ -634,7 +730,9 @@ export function MyBookingsPage({
             {authMode !== 'forgot' && (
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
-                  <label className="text-xs font-semibold text-[#1F2937]">كلمة المرور</label>
+                  <label className="text-xs font-semibold text-[#1F2937]">
+                    {isEn ? 'Password' : 'كلمة المرور'}
+                  </label>
                   {authMode === 'login' && (
                     <button
                       type="button"
@@ -644,7 +742,7 @@ export function MyBookingsPage({
                       }}
                       className="text-[11px] font-semibold text-[#1E3A5F] hover:underline"
                     >
-                      نسيت كلمة المرور؟
+                      {isEn ? 'Forgot password?' : 'نسيت كلمة المرور؟'}
                     </button>
                   )}
                 </div>
@@ -686,9 +784,15 @@ export function MyBookingsPage({
               {authLoading && <RefreshCw className="h-4 w-4 animate-spin" />}
               <span>
                 {authMode === 'forgot'
-                  ? 'إرسال رابط الاستعادة'
+                  ? isEn
+                    ? 'Send Reset Link'
+                    : 'إرسال رابط الاستعادة'
                   : authMode === 'signup'
-                  ? 'إنشاء حساب وعرض حجوزاتي'
+                  ? isEn
+                    ? 'Create Account & View Bookings'
+                    : 'إنشاء حساب وعرض حجوزاتي'
+                  : isEn
+                  ? 'Sign In'
                   : 'تسجيل الدخول'}
               </span>
             </button>
@@ -697,7 +801,7 @@ export function MyBookingsPage({
               <>
                 <div className="relative flex items-center py-1 text-center text-[11px] font-semibold text-[#6B7280]">
                   <div className="flex-1 border-t border-stone-200/70" />
-                  <span className="px-3">أو الدخول السريع</span>
+                  <span className="px-3">{isEn ? 'Or Quick Sign In' : 'أو الدخول السريع'}</span>
                   <div className="flex-1 border-t border-stone-200/70" />
                 </div>
                 <button
@@ -716,7 +820,7 @@ export function MyBookingsPage({
                   <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#FAF6F0] text-xs font-extrabold text-[#1E3A5F]">
                     G
                   </span>
-                  <span>المتابعة بحساب Google</span>
+                  <span>{isEn ? 'Continue with Google' : 'المتابعة بحساب Google'}</span>
                 </button>
               </>
             )}
@@ -727,7 +831,7 @@ export function MyBookingsPage({
                 onClick={() => setAuthMode('login')}
                 className="min-h-[40px] w-full text-xs font-bold text-[#6B7280] hover:text-[#1E3A5F]"
               >
-                العودة لتسجيل الدخول
+                {isEn ? 'Back to Sign In' : 'العودة لتسجيل الدخول'}
               </button>
             )}
           </form>
@@ -743,23 +847,30 @@ export function MyBookingsPage({
         <div>
           <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FAF9F6] px-3 py-1 text-xs font-bold text-[#1E3A5F]">
             <ShieldCheck className="h-3.5 w-3.5 text-[#C5A880]" />
-            <span>حساب موثّق للوصول لحجوزاتك فقط</span>
+            <span>
+              {isEn
+                ? 'Verified account — private access to your bookings'
+                : 'حساب موثّق للوصول لحجوزاتك فقط'}
+            </span>
           </span>
-          <h1 className="mt-2.5 text-2xl font-bold text-[#1E3A5F]">حجوزاتي</h1>
+          <h1 className="mt-2.5 text-2xl font-bold text-[#1E3A5F]">
+            {isEn ? 'My Bookings' : 'حجوزاتي'}
+          </h1>
           <p className="mt-1 text-xs text-[#6B7280]">
-            مسجّل باسم: <span dir="ltr" className="font-semibold text-[#1F2937]">{authUser.email}</span>
+            {isEn ? 'Signed in as:' : 'مسجّل باسم:'}{' '}
+            <span dir="ltr" className="font-semibold text-[#1F2937]">{authUser.email}</span>
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => void loadBookings(0, false)}
-            disabled={loadingBookings}
+            onClick={() => void Promise.all([loadBookings(0, false), loadMyRequests()])}
+            disabled={loadingBookings || loadingRequests}
             className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-4 py-2 text-xs font-bold text-[#1E3A5F] hover:bg-stone-100 disabled:opacity-60"
           >
-            <RefreshCw className={`h-4 w-4 ${loadingBookings ? 'animate-spin' : ''}`} />
-            <span>تحديث</span>
+            <RefreshCw className={`h-4 w-4 ${loadingBookings || loadingRequests ? 'animate-spin' : ''}`} />
+            <span>{isEn ? 'Refresh' : 'تحديث'}</span>
           </button>
 
           <button
@@ -768,7 +879,7 @@ export function MyBookingsPage({
             className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#C5A880] px-4 py-2 text-xs font-bold text-[#1F2937] hover:bg-[#b5976d]"
           >
             <Headphones className="h-4 w-4" />
-            <span>خدمة العملاء</span>
+            <span>{isEn ? 'Customer Support' : 'خدمة العملاء'}</span>
           </button>
 
           <button
@@ -777,7 +888,7 @@ export function MyBookingsPage({
             className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs font-bold text-red-700 hover:bg-red-100"
           >
             <LogOut className="h-4 w-4" />
-            <span>خروج</span>
+            <span>{isEn ? 'Sign Out' : 'خروج'}</span>
           </button>
         </div>
       </div>
@@ -802,7 +913,7 @@ export function MyBookingsPage({
           <button
             type="button"
             onClick={() => setActionBanner(null)}
-            aria-label="إغلاق التنبيه"
+            aria-label={isEn ? 'Dismiss alert' : 'إغلاق التنبيه'}
             className="p-1"
           >
             <X className="h-4 w-4" />
@@ -829,12 +940,20 @@ export function MyBookingsPage({
             <div>
               <p className="font-extrabold">
                 {pendingExpirationSummary.expiredCount > 0
-                  ? `تنبيه انتهاء المهلة: لديك ${pendingExpirationSummary.expiredCount.toLocaleString('ar-EG')} طلب حجز تجاوز مهلة التأكيد عبر واتساب`
-                  : `تنبيه تأكيد الحجز: لديك ${pendingExpirationSummary.unconfirmedCount.toLocaleString('ar-EG')} طلب قيد المراجعة بانتظار التأكيد عبر واتساب`}
+                  ? isEn
+                    ? `Timeout Alert: ${formatNum(pendingExpirationSummary.expiredCount, lang)} booking request(s) exceeded the WhatsApp confirmation window`
+                    : `تنبيه انتهاء المهلة: لديك ${formatNum(pendingExpirationSummary.expiredCount, lang)} طلب حجز تجاوز مهلة التأكيد عبر واتساب`
+                  : isEn
+                  ? `Confirmation Alert: ${formatNum(pendingExpirationSummary.unconfirmedCount, lang)} pending request(s) awaiting WhatsApp confirmation`
+                  : `تنبيه تأكيد الحجز: لديك ${formatNum(pendingExpirationSummary.unconfirmedCount, lang)} طلب قيد المراجعة بانتظار التأكيد عبر واتساب`}
               </p>
               <p className="mt-0.5 text-[11px] leading-relaxed opacity-90">
                 {pendingExpirationSummary.expiredCount > 0
-                  ? 'أرسل رسالة التأكيد للمعلن عبر واتساب فوراً حتى لا تنتهي صلاحية طلبك أو تذهب التواريخ لحجز آخر.'
+                  ? isEn
+                    ? 'Send your WhatsApp confirmation to the advertiser immediately so your request does not expire or lose priority.'
+                    : 'أرسل رسالة التأكيد للمعلن عبر واتساب فوراً حتى لا تنتهي صلاحية طلبك أو تذهب التواريخ لحجز آخر.'
+                  : isEn
+                  ? 'Send your WhatsApp confirmation before the countdown ends to keep your selected dates prioritized.'
                   : 'أرسل تأكيد الحجز عبر واتساب قبل انتهاء العداد التنازلي للحفاظ على أولوية التواريخ المختارة.'}
               </p>
             </div>
@@ -843,7 +962,7 @@ export function MyBookingsPage({
           {pendingExpirationSummary.shortestFormatted && (
             <div className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 font-bold text-[#1E3A5F] shadow-2xs">
               <Clock className="h-3.5 w-3.5 text-amber-600" />
-              <span>المتبقي:</span>
+              <span>{isEn ? 'Remaining:' : 'المتبقي:'}</span>
               <span dir="ltr" className="font-mono text-sm font-extrabold">
                 {pendingExpirationSummary.shortestFormatted}
               </span>
@@ -852,34 +971,402 @@ export function MyBookingsPage({
         </div>
       )}
 
-      {/* Status Filters */}
-      <div className="mt-6 flex flex-wrap gap-2">
-        {(
-          [
-            { id: 'all', label: `الكل (${bookings.length})` },
-            { id: 'active_review', label: 'قيد المراجعة' },
-            { id: 'confirmed_group', label: 'مؤكد / معدّل' },
-            { id: 'completed', label: 'مكتمل' },
-            { id: 'closed_group', label: 'ملغى / منتهٍ' },
-          ] as const
-        ).map((tab) => (
+      {/* Top-Level Page Section Switcher: Bookings vs Open Rental Requests */}
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200/70 bg-white p-2 shadow-2xs">
+        <div className="flex flex-wrap gap-2">
           <button
-            key={tab.id}
             type="button"
-            onClick={() => setFilterGroup(tab.id)}
-            className={`min-h-[42px] rounded-xl px-4 py-2 text-xs font-bold transition ${
-              filterGroup === tab.id
+            data-testid="tab-my-bookings"
+            onClick={() => setActiveTab('bookings')}
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition sm:text-sm ${
+              activeTab === 'bookings'
                 ? 'bg-[#1E3A5F] text-white shadow-xs'
-                : 'border border-stone-200/70 bg-white text-[#1F2937] hover:bg-stone-50'
+                : 'text-[#6B7280] hover:bg-[#FAF9F6] hover:text-[#1E3A5F]'
             }`}
           >
-            {tab.label}
+            <Calendar className="h-4 w-4 text-[#C5A880]" />
+            <span>{isEn ? 'My Bookings' : 'حجوزاتي'}</span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${
+                activeTab === 'bookings' ? 'bg-white/15 text-white' : 'bg-stone-100 text-[#1E3A5F]'
+              }`}
+            >
+              {formatNum(bookings.length, lang)}
+            </span>
           </button>
-        ))}
+
+          <button
+            type="button"
+            data-testid="tab-my-rental-requests"
+            onClick={() => setActiveTab('requests')}
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition sm:text-sm ${
+              activeTab === 'requests'
+                ? 'bg-[#1E3A5F] text-white shadow-xs'
+                : 'text-[#6B7280] hover:bg-[#FAF9F6] hover:text-[#1E3A5F]'
+            }`}
+          >
+            <Megaphone className="h-4 w-4 text-[#C5A880]" />
+            <span>
+              {isEn ? 'My Open Requests & Host Offers' : 'طلباتي المفتوحة وعروض السماسرة'}
+            </span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${
+                activeTab === 'requests' ? 'bg-white/15 text-white' : 'bg-stone-100 text-[#1E3A5F]'
+              }`}
+            >
+              {formatNum(myRequests.length, lang)}
+            </span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          data-testid="new-rental-request-from-bookings-btn"
+          onClick={() => setIsNewRequestModalOpen(true)}
+          className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#C5A880]/60 bg-[#FAF6F0] px-4 py-2 text-xs font-bold text-[#1E3A5F] transition hover:bg-[#C5A880]/20"
+        >
+          <Plus className="h-4 w-4 text-[#C5A880]" />
+          <span>{isEn ? 'New Stay Request' : 'طلب وحدة جديد'}</span>
+        </button>
       </div>
 
-      {/* Bookings Content */}
-      <div className="mt-5">
+      {activeTab === 'requests' ? (
+        <section data-testid="my-rental-requests-section" className="mt-5 space-y-4">
+          {loadingRequests && myRequests.length === 0 ? (
+            <div className="space-y-4" aria-busy="true">
+              {Array.from({ length: 2 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="h-44 animate-pulse rounded-2xl border border-stone-200/70 bg-white p-5"
+                />
+              ))}
+            </div>
+          ) : requestsError && myRequests.length === 0 ? (
+            <div
+              role="alert"
+              className="rounded-2xl border border-red-200 bg-red-50 p-6 text-center text-sm font-semibold text-red-800"
+            >
+              <p>{requestsError}</p>
+              <button
+                type="button"
+                onClick={() => void loadMyRequests()}
+                className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-white px-5 py-2 text-xs font-bold text-red-700 shadow-xs"
+              >
+                <RefreshCw className="h-4 w-4" />
+                <span>{isEn ? 'Try Again' : 'إعادة المحاولة'}</span>
+              </button>
+            </div>
+          ) : myRequests.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-10 text-center shadow-xs">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#FAF9F6] text-[#1E3A5F]">
+                <Megaphone className="h-6 w-6 text-[#C5A880]" />
+              </div>
+              <h2 className="mt-3 text-base font-bold text-[#1F2937]">
+                {isEn
+                  ? 'You haven’t submitted any open requests yet'
+                  : 'لم تُرسل أي طلبات مفتوحة بعد'}
+              </h2>
+              <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-[#6B7280]">
+                {isEn
+                  ? 'Choose your destination, dates, and budget to notify verified owners and brokers instantly. Their matching unit offers will appear right here for you to compare.'
+                  : 'حدد المنطقة والتواريخ والميزانية ليصل طلبك فوراً للمُلاك والبروكرز الموثقين، وستظهر لك جميع الوحدات التي يرشحونها لك هنا لمقارنتها والتواصل معهم.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => setIsNewRequestModalOpen(true)}
+                className="mt-5 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#1E3A5F] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#172E4D]"
+              >
+                <Megaphone className="h-4 w-4 text-[#C5A880]" />
+                <span>{isEn ? 'Request Your Unit Now' : 'اطلب وحدتك الآن'}</span>
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {myRequests.map((req) => {
+                const offers = req.offers ?? [];
+                const statusBadge =
+                  req.status === 'fulfilled'
+                    ? {
+                        label: isEn ? 'Fulfilled' : 'تم تلبية الطلب',
+                        cls: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+                      }
+                    : req.status === 'closed'
+                    ? {
+                        label: isEn ? 'Closed' : 'طلب مغلق',
+                        cls: 'border-stone-200 bg-stone-100 text-stone-600',
+                      }
+                    : {
+                        label: isEn ? 'Active • Receiving Offers' : 'نشط • يستقبل ترشيحات',
+                        cls: 'border-sky-200 bg-sky-50 text-sky-800',
+                      };
+                const isUpdating = updatingRequestId === req.id;
+
+                return (
+                  <article
+                    key={req.id}
+                    data-testid={`my-rental-request-card-${req.id}`}
+                    className="rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs sm:p-6"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-stone-100 pb-4">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`inline-flex items-center rounded-full border px-3 py-1 text-[11px] font-bold ${statusBadge.cls}`}
+                          >
+                            {statusBadge.label}
+                          </span>
+                          <span className="text-[11px] text-[#6B7280]">
+                            {formatDateTimeLocale(req.createdAt, lang)}
+                          </span>
+                        </div>
+                        <h3 className="mt-2 flex flex-wrap items-center gap-1.5 text-base font-bold text-[#1E3A5F]">
+                          <MapPin className="h-4 w-4 text-[#C5A880]" />
+                          <span>{localizeGovernorate(req.governorate, lang)}</span>
+                          {req.areaOrVillage && (
+                            <span className="text-sm font-semibold text-[#6B7280]">
+                              — {req.areaOrVillage}
+                            </span>
+                          )}
+                        </h3>
+                      </div>
+
+                      <div className="rounded-xl bg-[#FAF9F6] px-3.5 py-2 text-end">
+                        <div className="flex items-center gap-1 text-[11px] text-[#6B7280]">
+                          <Wallet className="h-3.5 w-3.5 text-[#C5A880]" />
+                          <span>{isEn ? 'Target Budget' : 'الميزانية المستهدفة'}</span>
+                        </div>
+                        <div className="text-sm font-extrabold text-[#1E3A5F]">
+                          {req.maxBudget > 0
+                            ? isEn
+                              ? `${formatCurrency(req.maxBudget, lang)} / night`
+                              : `${formatCurrency(req.maxBudget, lang)} / ليلة`
+                            : isEn
+                            ? 'Flexible'
+                            : 'مرنة'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="mt-4 flex flex-wrap gap-3 text-xs text-[#4B5563]">
+                      <span className="inline-flex items-center gap-1.5 rounded-xl bg-[#FAF9F6] px-3 py-1.5 font-semibold">
+                        <BedDouble className="h-3.5 w-3.5 text-[#C5A880]" />
+                        {isEn
+                          ? `${formatNum(req.bedrooms, lang)} bedrooms`
+                          : `${formatNum(req.bedrooms, lang)} غرف`}
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 rounded-xl bg-[#FAF9F6] px-3 py-1.5 font-semibold">
+                        <Users className="h-3.5 w-3.5 text-[#C5A880]" />
+                        {isEn
+                          ? `${formatNum(req.guests, lang)} guests`
+                          : `${formatNum(req.guests, lang)} أفراد`}
+                      </span>
+                      {req.checkIn && req.checkOut && (
+                        <span className="inline-flex items-center gap-1.5 rounded-xl bg-[#FAF9F6] px-3 py-1.5 font-semibold">
+                          <Calendar className="h-3.5 w-3.5 text-[#C5A880]" />
+                          {formatDateLocale(req.checkIn, lang)} {isEn ? '→' : '←'}{' '}
+                          {formatDateLocale(req.checkOut, lang)}
+                        </span>
+                      )}
+                    </div>
+
+                    {req.notes && (
+                      <p className="mt-3 rounded-xl bg-[#FAF9F6] px-3.5 py-2.5 text-xs text-[#4B5563]">
+                        {req.notes}
+                      </p>
+                    )}
+
+                    {/* Incoming Host / Broker Offers */}
+                    <div className="mt-5 border-t border-stone-100 pt-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="flex items-center gap-1.5 text-xs font-extrabold text-[#1E3A5F] sm:text-sm">
+                          <Sparkles className="h-4 w-4 text-[#C5A880]" />
+                          <span>
+                            {isEn
+                              ? `Owner & Broker Offers (${formatNum(offers.length, lang)})`
+                              : `ترشيحات المُلاك والبروكرز (${formatNum(offers.length, lang)})`}
+                          </span>
+                        </h4>
+
+                        {req.status === 'active' ? (
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={isUpdating}
+                              onClick={() =>
+                                void handleUpdateRentalRequestStatus(req.id, 'fulfilled')
+                              }
+                              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              <span>{isEn ? 'Unit Chosen' : 'تم اختيار وحدة'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isUpdating}
+                              onClick={() =>
+                                void handleUpdateRentalRequestStatus(req.id, 'closed')
+                              }
+                              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-[11px] font-bold text-[#6B7280] hover:bg-stone-50 disabled:opacity-60"
+                            >
+                              <XCircle className="h-3.5 w-3.5" />
+                              <span>{isEn ? 'Close Request' : 'إغلاق الطلب'}</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isUpdating}
+                            onClick={() => void handleUpdateRentalRequestStatus(req.id, 'active')}
+                            className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-sky-200 bg-sky-50 px-3 py-1.5 text-[11px] font-bold text-sky-800 hover:bg-sky-100 disabled:opacity-60"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                            <span>{isEn ? 'Reopen Request' : 'إعادة فتح الطلب'}</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {offers.length === 0 ? (
+                        <div className="mt-3 rounded-xl border border-dashed border-stone-200 bg-[#FAF9F6] px-4 py-4 text-center text-xs text-[#6B7280]">
+                          {isEn
+                            ? 'No advertiser has sent an offer for this request yet. Verified owners & brokers can see your request and their offers will appear right here.'
+                            : 'لم يرشّح أي معلن وحدة لهذا الطلب بعد. يظهر طلبك الآن للمُلاك والبروكرز الموثقين وستظهر عروضهم هنا فور إرسالها.'}
+                        </div>
+                      ) : (
+                        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                          {offers.map((offer) => {
+                            const waMsg = (
+                              isEn
+                                ? [
+                                    `Hello ${offer.hostName},`,
+                                    `Regarding your offer for "${offer.chaletTitle}" on my AgzStay stay request (${localizeGovernorate(req.governorate, lang)}).`,
+                                    offer.offeredPrice > 0
+                                      ? `Proposed rate: ${offer.offeredPrice.toLocaleString('en-US')} EGP / night`
+                                      : '',
+                                    'I would like to know availability and full details.',
+                                  ]
+                                : [
+                                    `السلام عليكم ${offer.hostName}،`,
+                                    `بخصوص ترشيحك لوحدة "${offer.chaletTitle}" على طلبي المفتوح في AgzStay (${req.governorate}).`,
+                                    offer.offeredPrice > 0
+                                      ? `السعر المقترح: ${offer.offeredPrice.toLocaleString('ar-EG')} ج.م / ليلة`
+                                      : '',
+                                    'أرغب في معرفة التفاصيل والتوافر.',
+                                  ]
+                            )
+                              .filter(Boolean)
+                              .join('\n');
+                            const waUrl = offer.hostPhone
+                              ? buildWhatsAppPhoneUrl(offer.hostPhone, waMsg)
+                              : '';
+
+                            return (
+                              <div
+                                key={offer.id}
+                                data-testid={`rental-offer-card-${offer.id}`}
+                                className="flex flex-col justify-between rounded-xl border border-stone-200/80 bg-[#FAF9F6] p-4"
+                              >
+                                <div>
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div>
+                                      <h5 className="text-sm font-bold text-[#1E3A5F]">
+                                        {offer.chaletTitle || (isEn ? 'Suggested Unit' : 'وحدة مرشحة')}
+                                      </h5>
+                                      <p className="mt-0.5 text-[11px] font-semibold text-[#6B7280]">
+                                        {isEn ? 'By:' : 'بواسطة:'} {offer.hostName}
+                                      </p>
+                                    </div>
+                                    <span className="shrink-0 rounded-lg bg-white px-2.5 py-1 text-xs font-extrabold text-[#1E3A5F] shadow-2xs">
+                                      {offer.offeredPrice > 0
+                                        ? isEn
+                                          ? `${formatCurrency(offer.offeredPrice, lang)} / night`
+                                          : `${formatCurrency(offer.offeredPrice, lang)} / ليلة`
+                                        : isEn
+                                        ? 'Negotiable'
+                                        : 'حسب الاتفاق'}
+                                    </span>
+                                  </div>
+
+                                  {offer.message && (
+                                    <p className="mt-2.5 rounded-lg bg-white px-3 py-2 text-xs leading-relaxed text-[#4B5563]">
+                                      {offer.message}
+                                    </p>
+                                  )}
+                                  <p className="mt-2 text-[10px] text-[#6B7280]">
+                                    {isEn ? 'Sent at' : 'أُرسل في'}{' '}
+                                    {formatDateTimeLocale(offer.createdAt, lang)}
+                                  </p>
+                                </div>
+
+                                <div className="mt-3 flex flex-wrap gap-2">
+                                  {offer.chaletId && onSelectChaletId && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onSelectChaletId(offer.chaletId!)}
+                                      className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#1E3A5F] px-3 py-2 text-xs font-bold text-white hover:bg-[#172E4D]"
+                                    >
+                                      <ExternalLink className="h-3.5 w-3.5 text-[#C5A880]" />
+                                      <span>{isEn ? 'View Unit' : 'معاينة الوحدة'}</span>
+                                    </button>
+                                  )}
+                                  {waUrl && (
+                                    <a
+                                      href={waUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#25D366] px-3 py-2 text-xs font-bold text-white hover:bg-[#1FB858]"
+                                    >
+                                      <MessageCircle className="h-3.5 w-3.5" />
+                                      <span>{isEn ? 'Host WhatsApp' : 'واتساب المعلن'}</span>
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      ) : (
+        <>
+          {/* Status Filters */}
+          <div className="mt-5 flex flex-wrap gap-2">
+            {(
+              [
+                {
+                  id: 'all',
+                  label: isEn
+                    ? `All (${formatNum(bookings.length, lang)})`
+                    : `الكل (${formatNum(bookings.length, lang)})`,
+                },
+                { id: 'active_review', label: isEn ? 'Under Review' : 'قيد المراجعة' },
+                { id: 'confirmed_group', label: isEn ? 'Confirmed / Modified' : 'مؤكد / معدّل' },
+                { id: 'completed', label: isEn ? 'Completed' : 'مكتمل' },
+                { id: 'closed_group', label: isEn ? 'Cancelled / Expired' : 'ملغى / منتهٍ' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilterGroup(tab.id)}
+                className={`min-h-[42px] rounded-xl px-4 py-2 text-xs font-bold transition ${
+                  filterGroup === tab.id
+                    ? 'bg-[#1E3A5F] text-white shadow-xs'
+                    : 'border border-stone-200/70 bg-white text-[#1F2937] hover:bg-stone-50'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Bookings Content */}
+          <div className="mt-5">
         {loadingBookings && bookings.length === 0 ? (
           <div className="space-y-4" aria-busy="true">
             {Array.from({ length: 3 }).map((_, idx) => (
@@ -901,7 +1388,7 @@ export function MyBookingsPage({
               className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-white px-5 py-2 text-xs font-bold text-red-700 shadow-xs"
             >
               <RefreshCw className="h-4 w-4" />
-              <span>إعادة المحاولة</span>
+              <span>{isEn ? 'Try Again' : 'إعادة المحاولة'}</span>
             </button>
           </div>
         ) : filteredBookings.length === 0 ? (
@@ -911,18 +1398,24 @@ export function MyBookingsPage({
             </div>
             <h2 className="mt-3 text-base font-bold text-[#1F2937]">
               {bookings.length === 0
-                ? 'لا توجد حجوزات مسجلة في حسابك بعد'
+                ? isEn
+                  ? 'No bookings recorded in your account yet'
+                  : 'لا توجد حجوزات مسجلة في حسابك بعد'
+                : isEn
+                ? 'No bookings under this filter'
                 : 'لا توجد حجوزات في هذا التصنيف'}
             </h2>
             <p className="mt-1 text-xs text-[#6B7280]">
-              تصفّح الوحدات المتاحة واختر موعدك المناسب لإرسال طلب حجز موثّق.
+              {isEn
+                ? 'Browse available units and choose your preferred dates to send a verified booking request.'
+                : 'تصفّح الوحدات المتاحة واختر موعدك المناسب لإرسال طلب حجز موثّق.'}
             </p>
             <button
               type="button"
               onClick={() => onNavigate('home')}
               className="mt-5 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#1E3A5F] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#172E4D]"
             >
-              <span>تصفح الوحدات المتاحة</span>
+              <span>{isEn ? 'Browse Available Units' : 'تصفح الوحدات المتاحة'}</span>
             </button>
           </div>
         ) : (
@@ -945,13 +1438,14 @@ export function MyBookingsPage({
                         <span
                           className={`rounded-full border px-3 py-0.5 text-xs font-bold ${statusInfo.badgeClass}`}
                         >
-                          {statusInfo.label}
+                          {localizeBookingStatus(booking.status, lang)}
                         </span>
                         <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#6B7280]" dir="ltr">
                           #{booking.id.slice(0, 8).toUpperCase()}
                         </span>
                         <span className="text-[11px] text-[#6B7280]">
-                          أُنشئ في {formatArabicDate(booking.createdAt.slice(0, 10))}
+                          {isEn ? 'Created on' : 'أُنشئ في'}{' '}
+                          {formatDateLocale(booking.createdAt.slice(0, 10), lang)}
                         </span>
                       </div>
 
@@ -960,7 +1454,7 @@ export function MyBookingsPage({
                           <button
                             type="button"
                             onClick={() => onSelectChaletId(booking.chaletId)}
-                            className="text-right hover:underline"
+                            className="text-start hover:underline"
                           >
                             {booking.chaletTitle}
                           </button>
@@ -970,20 +1464,22 @@ export function MyBookingsPage({
                       </h2>
 
                       <p className="text-xs text-[#6B7280]">
-                        {booking.destinationLabel || booking.resort} • المعلن: {booking.ownerName}
+                        {booking.destinationLabel || booking.resort} •{' '}
+                        {isEn ? 'Host:' : 'المعلن:'} {booking.ownerName}
                       </p>
                     </div>
 
-                    <div className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-4 py-2.5 text-right sm:min-w-[190px]">
+                    <div className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-4 py-2.5 text-start sm:min-w-[190px]">
                       <div className="text-[11px] font-semibold text-[#6B7280]">
-                        الإجمالي المعتمد من النظام
+                        {isEn ? 'System-Verified Total' : 'الإجمالي المعتمد من النظام'}
                       </div>
                       <div className="mt-0.5 text-lg font-extrabold text-[#1E3A5F]">
-                        {formatEGP(booking.totalPrice)}
+                        {formatCurrency(booking.totalPrice, lang)}
                       </div>
                       {booking.depositAmount > 0 && (
                         <div className="mt-0.5 text-[11px] text-[#6B7280]">
-                          المقدم/الجدية: {formatEGP(booking.depositAmount)}
+                          {isEn ? 'Deposit:' : 'المقدم/الجدية:'}{' '}
+                          {formatCurrency(booking.depositAmount, lang)}
                         </div>
                       )}
                     </div>
@@ -994,9 +1490,12 @@ export function MyBookingsPage({
                     <div className="flex items-center gap-2 rounded-xl bg-[#FAF9F6] px-3.5 py-2.5">
                       <Calendar className="h-4 w-4 shrink-0 text-[#C5A880]" />
                       <div>
-                        <div className="text-[11px] text-[#6B7280]">الوصول والمغادرة</div>
+                        <div className="text-[11px] text-[#6B7280]">
+                          {isEn ? 'Check-in & Check-out' : 'الوصول والمغادرة'}
+                        </div>
                         <div className="font-bold text-[#1F2937]">
-                          {formatArabicDate(booking.checkIn)} ← {formatArabicDate(booking.checkOut)}
+                          {formatDateLocale(booking.checkIn, lang)} {isEn ? '→' : '←'}{' '}
+                          {formatDateLocale(booking.checkOut, lang)}
                         </div>
                       </div>
                     </div>
@@ -1004,9 +1503,13 @@ export function MyBookingsPage({
                     <div className="flex items-center gap-2 rounded-xl bg-[#FAF9F6] px-3.5 py-2.5">
                       <Clock className="h-4 w-4 shrink-0 text-[#C5A880]" />
                       <div>
-                        <div className="text-[11px] text-[#6B7280]">المدة وعدد الليالي</div>
+                        <div className="text-[11px] text-[#6B7280]">
+                          {isEn ? 'Duration' : 'المدة وعدد الليالي'}
+                        </div>
                         <div className="font-bold text-[#1F2937]">
-                          {booking.nights.toLocaleString('ar-EG')} ليلة
+                          {isEn
+                            ? `${formatNum(booking.nights, lang)} ${booking.nights === 1 ? 'night' : 'nights'}`
+                            : `${formatNum(booking.nights, lang)} ليلة`}
                         </div>
                       </div>
                     </div>
@@ -1014,9 +1517,13 @@ export function MyBookingsPage({
                     <div className="flex items-center gap-2 rounded-xl bg-[#FAF9F6] px-3.5 py-2.5">
                       <Users className="h-4 w-4 shrink-0 text-[#C5A880]" />
                       <div>
-                        <div className="text-[11px] text-[#6B7280]">الضيوف</div>
+                        <div className="text-[11px] text-[#6B7280]">
+                          {isEn ? 'Guests' : 'الضيوف'}
+                        </div>
                         <div className="font-bold text-[#1F2937]">
-                          {booking.guests.toLocaleString('ar-EG')} أفراد ({booking.guestName})
+                          {isEn
+                            ? `${formatNum(booking.guests, lang)} guests (${booking.guestName})`
+                            : `${formatNum(booking.guests, lang)} أفراد (${booking.guestName})`}
                         </div>
                       </div>
                     </div>
@@ -1038,9 +1545,11 @@ export function MyBookingsPage({
                             <span className="inline-flex items-center gap-1.5 font-bold text-emerald-800">
                               <CheckCircle2 className="h-4 w-4 text-emerald-600" />
                               <span>
-                                تم تأكيد الطلب عبر واتساب{' '}
+                                {isEn
+                                  ? 'Confirmed via WhatsApp'
+                                  : 'تم تأكيد الطلب عبر واتساب'}{' '}
                                 {entry.whatsappConfirmedAt
-                                  ? `(${formatDateTimeAr(new Date(entry.whatsappConfirmedAt).toISOString())})`
+                                  ? `(${formatDateTimeLocale(new Date(entry.whatsappConfirmedAt).toISOString(), lang)})`
                                   : ''}
                               </span>
                             </span>
@@ -1051,7 +1560,9 @@ export function MyBookingsPage({
                               className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:underline disabled:opacity-60"
                             >
                               <MessageCircle className="h-3.5 w-3.5" />
-                              <span>إعادة فتح محادثة واتساب</span>
+                              <span>
+                                {isEn ? 'Reopen WhatsApp Chat' : 'إعادة فتح محادثة واتساب'}
+                              </span>
                             </button>
                           </div>
                         );
@@ -1082,12 +1593,20 @@ export function MyBookingsPage({
                               <div>
                                 <div className="font-extrabold">
                                   {countdown.isExpired
-                                    ? 'انتهت مهلة تأكيد الحجز عبر واتساب'
+                                    ? isEn
+                                      ? 'WhatsApp confirmation window expired'
+                                      : 'انتهت مهلة تأكيد الحجز عبر واتساب'
+                                    : isEn
+                                    ? 'Time remaining to confirm via WhatsApp'
                                     : 'الوقت المتبقي لتأكيد الحجز عبر واتساب'}
                                 </div>
                                 <p className="mt-0.5 text-[11px] opacity-90">
                                   {countdown.isExpired
-                                    ? 'لم يتم تأكيد هذا الطلب عبر واتساب في الوقت المحدد — تواصل الآن مع المعلن عبر واتساب للحفاظ على حجزك.'
+                                    ? isEn
+                                      ? 'This request was not confirmed via WhatsApp in time — contact the host on WhatsApp now to keep your dates.'
+                                      : 'لم يتم تأكيد هذا الطلب عبر واتساب في الوقت المحدد — تواصل الآن مع المعلن عبر واتساب للحفاظ على حجزك.'
+                                    : isEn
+                                    ? 'Confirm your booking with the host via WhatsApp before the timer expires to keep your request active.'
                                     : 'يرجى تأكيد الطلب مع المعلن عبر واتساب قبل انتهاء المؤقت لتفادي انتهاء صلاحية الطلب.'}
                                 </p>
                               </div>
@@ -1115,9 +1634,15 @@ export function MyBookingsPage({
                                 <MessageCircle className="h-4 w-4" />
                                 <span>
                                   {isConfirming
-                                    ? 'جاري الفتح...'
+                                    ? isEn
+                                      ? 'Opening...'
+                                      : 'جاري الفتح...'
                                     : countdown.isExpired
-                                    ? 'تأكيد فوري عبر واتساب'
+                                    ? isEn
+                                      ? 'Confirm Now on WhatsApp'
+                                      : 'تأكيد فوري عبر واتساب'
+                                    : isEn
+                                    ? 'Confirm on WhatsApp'
                                     : 'تأكيد عبر واتساب'}
                                 </span>
                               </button>
@@ -1142,17 +1667,20 @@ export function MyBookingsPage({
                     <div className="mt-3 space-y-1.5 rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-3 text-xs">
                       {booking.modificationNote && (
                         <p className="text-[#1E3A5F]">
-                          <strong>ملاحظة التعديل:</strong> {booking.modificationNote}
+                          <strong>{isEn ? 'Modification note:' : 'ملاحظة التعديل:'}</strong>{' '}
+                          {booking.modificationNote}
                         </p>
                       )}
                       {booking.cancellationReason && (
                         <p className="text-red-700">
-                          <strong>سبب الإلغاء:</strong> {booking.cancellationReason}
+                          <strong>{isEn ? 'Cancellation reason:' : 'سبب الإلغاء:'}</strong>{' '}
+                          {booking.cancellationReason}
                         </p>
                       )}
                       {booking.rejectionReason && (
                         <p className="text-red-700">
-                          <strong>سبب الرفض:</strong> {booking.rejectionReason}
+                          <strong>{isEn ? 'Rejection reason:' : 'سبب الرفض:'}</strong>{' '}
+                          {booking.rejectionReason}
                         </p>
                       )}
                     </div>
@@ -1169,7 +1697,7 @@ export function MyBookingsPage({
                             className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#1E3A5F]/20 bg-[#FAF9F6] px-4 py-2 text-xs font-bold text-[#1E3A5F] hover:bg-stone-100"
                           >
                             <Edit3 className="h-4 w-4" />
-                            <span>تعديل الموعد / الضيوف</span>
+                            <span>{isEn ? 'Edit Dates / Guests' : 'تعديل الموعد / الضيوف'}</span>
                           </button>
                           <button
                             type="button"
@@ -1181,7 +1709,7 @@ export function MyBookingsPage({
                             className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs font-bold text-red-700 hover:bg-red-100"
                           >
                             <XCircle className="h-4 w-4" />
-                            <span>إلغاء الحجز</span>
+                            <span>{isEn ? 'Cancel Booking' : 'إلغاء الحجز'}</span>
                           </button>
                         </>
                       )}
@@ -1192,7 +1720,7 @@ export function MyBookingsPage({
                         className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#C5A880]/70 bg-[#FAF6F0] px-4 py-2 text-xs font-bold text-[#1E3A5F] hover:bg-[#F3EBDE]"
                       >
                         <Headphones className="h-4 w-4 text-[#C5A880]" />
-                        <span>طلب دعم لهذا الحجز</span>
+                        <span>{isEn ? 'Support for Booking' : 'طلب دعم لهذا الحجز'}</span>
                       </button>
                     </div>
 
@@ -1203,14 +1731,24 @@ export function MyBookingsPage({
                       className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-stone-200/70 bg-white px-4 py-2 text-xs font-bold text-[#1F2937] hover:bg-stone-50"
                     >
                       <History className="h-4 w-4 text-[#C5A880]" />
-                      <span>{isTimelineOpen ? 'إخفاء سجل التحديثات' : 'سجل التحديثات'}</span>
+                      <span>
+                        {isTimelineOpen
+                          ? isEn
+                            ? 'Hide Activity Log'
+                            : 'إخفاء سجل التحديثات'
+                          : isEn
+                          ? 'Activity Log'
+                          : 'سجل التحديثات'}
+                      </span>
                     </button>
                   </div>
 
                   {/* Audit Timeline Drawer */}
                   {isTimelineOpen && (
                     <div className="mt-4 rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-4">
-                      <h3 className="text-xs font-bold text-[#1E3A5F]">سجل التحديثات والعمليات</h3>
+                      <h3 className="text-xs font-bold text-[#1E3A5F]">
+                        {isEn ? 'Booking Activity & Audit Log' : 'سجل التحديثات والعمليات'}
+                      </h3>
                       {isTimelineLoading ? (
                         <div className="mt-3 space-y-2" aria-busy="true">
                           <div className="h-7 animate-pulse rounded-lg bg-stone-200/70" />
@@ -1218,7 +1756,9 @@ export function MyBookingsPage({
                         </div>
                       ) : !timeline || timeline.length === 0 ? (
                         <p className="mt-2 text-xs text-[#6B7280]">
-                          تم تسجيل الحجز في {formatDateTimeAr(booking.createdAt)} — لا توجد تحديثات إضافية بعد.
+                          {isEn
+                            ? `Booking created on ${formatDateTimeLocale(booking.createdAt, lang)} — no additional updates yet.`
+                            : `تم تسجيل الحجز في ${formatDateTimeLocale(booking.createdAt, lang)} — لا توجد تحديثات إضافية بعد.`}
                         </p>
                       ) : (
                         <ul className="mt-3 space-y-2.5">
@@ -1229,7 +1769,7 @@ export function MyBookingsPage({
                             >
                               <span className="font-semibold text-[#1F2937]">{ev.summaryAr}</span>
                               <span className="text-[11px] text-[#6B7280]">
-                                {formatDateTimeAr(ev.createdAt)}
+                                {formatDateTimeLocale(ev.createdAt, lang)}
                               </span>
                             </li>
                           ))}
@@ -1250,13 +1790,33 @@ export function MyBookingsPage({
                   className="inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-stone-200/70 bg-white px-6 py-2.5 text-sm font-bold text-[#1E3A5F] shadow-xs hover:bg-stone-50 disabled:opacity-60"
                 >
                   {loadingMore && <RefreshCw className="h-4 w-4 animate-spin" />}
-                  <span>{loadingMore ? 'جاري تحميل المزيد...' : 'عرض حجوزات أقدم'}</span>
+                  <span>
+                    {loadingMore
+                      ? isEn
+                        ? 'Loading more...'
+                        : 'جاري تحميل المزيد...'
+                      : isEn
+                      ? 'Show Older Bookings'
+                      : 'عرض حجوزات أقدم'}
+                  </span>
                 </button>
               </div>
             )}
           </div>
         )}
       </div>
+        </>
+      )}
+
+      {isNewRequestModalOpen && (
+        <RentalRequestModal
+          onClose={() => setIsNewRequestModalOpen(false)}
+          onCreated={(created) => {
+            setMyRequests((prev) => [created, ...prev]);
+            setActiveTab('requests');
+          }}
+        />
+      )}
 
       {/* Modify Booking Modal */}
       {editingBooking && (
@@ -1264,18 +1824,20 @@ export function MyBookingsPage({
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
-          aria-label="تعديل بيانات الحجز"
+          aria-label={isEn ? 'Edit booking details' : 'تعديل بيانات الحجز'}
         >
           <div className="w-full max-w-lg rounded-2xl border border-stone-200/70 bg-white p-6 shadow-2xl">
             <div className="flex items-center justify-between border-b border-stone-100 pb-3">
               <div>
-                <h2 className="text-base font-bold text-[#1E3A5F]">تعديل الحجز</h2>
+                <h2 className="text-base font-bold text-[#1E3A5F]">
+                  {isEn ? 'Edit Booking' : 'تعديل الحجز'}
+                </h2>
                 <p className="text-xs text-[#6B7280]">{editingBooking.chaletTitle}</p>
               </div>
               <button
                 type="button"
                 onClick={() => setEditingBooking(null)}
-                aria-label="إغلاق"
+                aria-label={isEn ? 'Close' : 'إغلاق'}
                 className="flex h-10 w-10 items-center justify-center rounded-xl text-[#6B7280] hover:bg-stone-100"
               >
                 <X className="h-5 w-5" />
@@ -1297,7 +1859,7 @@ export function MyBookingsPage({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1.5 block text-xs font-semibold text-[#1F2937]">
-                    عدد الضيوف
+                    {isEn ? 'Guests Count' : 'عدد الضيوف'}
                   </label>
                   <input
                     type="number"
@@ -1309,31 +1871,35 @@ export function MyBookingsPage({
                   />
                 </div>
                 <div className="rounded-xl bg-[#FAF9F6] px-3.5 py-2.5 text-xs">
-                  <div className="text-[#6B7280]">الليالي الجديدة</div>
+                  <div className="text-[#6B7280]">
+                    {isEn ? 'Updated Nights' : 'الليالي الجديدة'}
+                  </div>
                   <div className="mt-0.5 text-sm font-bold text-[#1E3A5F]">
-                    {Math.max(0, calculateNightsBetween(editCheckIn, editCheckOut)).toLocaleString(
-                      'ar-EG'
-                    )}{' '}
-                    ليالٍ
+                    {formatNum(Math.max(0, calculateNightsBetween(editCheckIn, editCheckOut)), lang)}{' '}
+                    {isEn ? 'nights' : 'ليالٍ'}
                   </div>
                 </div>
               </div>
 
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-[#1F2937]">
-                  ملاحظة أو سبب التعديل (اختياري)
+                  {isEn ? 'Modification Note or Reason (Optional)' : 'ملاحظة أو سبب التعديل (اختياري)'}
                 </label>
                 <textarea
                   rows={2}
                   value={editNote}
                   onChange={(e) => setEditNote(e.target.value)}
-                  placeholder="مثال: تقديم موعد الوصول يومين..."
+                  placeholder={
+                    isEn ? 'e.g. Moving check-in 2 days earlier...' : 'مثال: تقديم موعد الوصول يومين...'
+                  }
                   className="w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-3 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
                 />
               </div>
 
               <p className="rounded-xl bg-[#FAF6F0] px-3.5 py-2.5 text-[11px] leading-relaxed text-[#1E3A5F]">
-                سيتم التحقق من التوافر وإعادة احتساب السعر النهائي تلقائياً داخل قاعدة البيانات عند التأكيد.
+                {isEn
+                  ? 'Availability will be checked and the final total recalculated automatically on the server upon confirmation.'
+                  : 'سيتم التحقق من التوافر وإعادة احتساب السعر النهائي تلقائياً داخل قاعدة البيانات عند التأكيد.'}
               </p>
 
               {editError && (
@@ -1351,7 +1917,7 @@ export function MyBookingsPage({
                   onClick={() => setEditingBooking(null)}
                   className="min-h-[44px] rounded-xl border border-stone-200/70 px-4 py-2 text-xs font-bold text-[#6B7280]"
                 >
-                  تراجع
+                  {isEn ? 'Cancel' : 'تراجع'}
                 </button>
                 <button
                   type="submit"
@@ -1359,7 +1925,7 @@ export function MyBookingsPage({
                   className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#1E3A5F] px-5 py-2 text-xs font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
                 >
                   {submittingEdit && <RefreshCw className="h-4 w-4 animate-spin" />}
-                  <span>حفظ التعديل</span>
+                  <span>{isEn ? 'Save Changes' : 'حفظ التعديل'}</span>
                 </button>
               </div>
             </form>
@@ -1373,15 +1939,17 @@ export function MyBookingsPage({
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
-          aria-label="تأكيد إلغاء الحجز"
+          aria-label={isEn ? 'Confirm booking cancellation' : 'تأكيد إلغاء الحجز'}
         >
           <div className="w-full max-w-md rounded-2xl border border-stone-200/70 bg-white p-6 shadow-2xl">
             <div className="flex items-center justify-between border-b border-stone-100 pb-3">
-              <h2 className="text-base font-bold text-red-700">تأكيد إلغاء الحجز</h2>
+              <h2 className="text-base font-bold text-red-700">
+                {isEn ? 'Confirm Booking Cancellation' : 'تأكيد إلغاء الحجز'}
+              </h2>
               <button
                 type="button"
                 onClick={() => setCancellingBooking(null)}
-                aria-label="إغلاق"
+                aria-label={isEn ? 'Close' : 'إغلاق'}
                 className="flex h-10 w-10 items-center justify-center rounded-xl text-[#6B7280] hover:bg-stone-100"
               >
                 <X className="h-5 w-5" />
@@ -1390,24 +1958,35 @@ export function MyBookingsPage({
 
             <form onSubmit={handleConfirmCancel} className="mt-4 space-y-4">
               <p className="text-xs leading-relaxed text-[#4B5563]">
-                هل أنت متأكد من رغبتك في إلغاء حجز{' '}
-                <strong className="text-[#1F2937]">{cancellingBooking.chaletTitle}</strong>؟
+                {isEn ? (
+                  <>
+                    Are you sure you want to cancel your booking for{' '}
+                    <strong className="text-[#1F2937]">{cancellingBooking.chaletTitle}</strong>?
+                  </>
+                ) : (
+                  <>
+                    هل أنت متأكد من رغبتك في إلغاء حجز{' '}
+                    <strong className="text-[#1F2937]">{cancellingBooking.chaletTitle}</strong>؟
+                  </>
+                )}
               </p>
 
               <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[11px] leading-relaxed text-amber-950">
                 {cancellingBooking.cancellationPolicy ||
-                  'سياسة الإلغاء: إلغاء مجاني قبل موعد الوصول بـ ١٠ أيام على الأقل؛ بعد ذلك يُخصم مبلغ جدية الحجز (إن وُجد).'}
+                  (isEn
+                    ? 'Cancellation policy: Free cancellation at least 10 days before check-in; after that, any agreed reservation deposit may apply.'
+                    : 'سياسة الإلغاء: إلغاء مجاني قبل موعد الوصول بـ ١٠ أيام على الأقل؛ بعد ذلك يُخصم مبلغ جدية الحجز (إن وُجد).')}
               </div>
 
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-[#1F2937]">
-                  سبب الإلغاء (اختياري)
+                  {isEn ? 'Cancellation Reason (Optional)' : 'سبب الإلغاء (اختياري)'}
                 </label>
                 <textarea
                   rows={2}
                   value={cancelReason}
                   onChange={(e) => setCancelReason(e.target.value)}
-                  placeholder="مثال: تغيرت ظروف السفر..."
+                  placeholder={isEn ? 'e.g. Travel plans changed...' : 'مثال: تغيرت ظروف السفر...'}
                   className="w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-3 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
                 />
               </div>
@@ -1427,7 +2006,7 @@ export function MyBookingsPage({
                   onClick={() => setCancellingBooking(null)}
                   className="min-h-[44px] rounded-xl border border-stone-200/70 px-4 py-2 text-xs font-bold text-[#6B7280]"
                 >
-                  الإبقاء على الحجز
+                  {isEn ? 'Keep Booking' : 'الإبقاء على الحجز'}
                 </button>
                 <button
                   type="submit"
@@ -1435,7 +2014,7 @@ export function MyBookingsPage({
                   className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-red-600 px-5 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-60"
                 >
                   {submittingCancel && <RefreshCw className="h-4 w-4 animate-spin" />}
-                  <span>تأكيد الإلغاء</span>
+                  <span>{isEn ? 'Confirm Cancellation' : 'تأكيد الإلغاء'}</span>
                 </button>
               </div>
             </form>

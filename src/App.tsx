@@ -65,6 +65,17 @@ import {
   applyDynamicChaletMeta,
   resetDefaultMeta,
 } from '@/utils/dynamicMeta';
+import {
+  formatCurrency,
+  formatDateLocale,
+  formatNum,
+  localizeAdvertiserRole,
+  localizeCity,
+  localizeGovernorate,
+  localizeGuestPolicy,
+  localizePropertyType,
+  localizeProximity,
+} from '@/utils/i18nHelpers';
 import { useLanguage } from '@/utils/useLanguage';
 
 const PropertyDetailPage = lazy(() =>
@@ -104,6 +115,8 @@ const CHALETS_PAGE_SIZE = 9;
 const CHALETS_CACHE_TTL_MS = 45_000;
 
 function LazySectionLoader() {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
   return (
     <div
       className="mx-auto flex min-h-[280px] max-w-7xl items-center justify-center px-4 py-12"
@@ -112,7 +125,7 @@ function LazySectionLoader() {
     >
       <div className="inline-flex items-center gap-2 rounded-2xl border border-stone-200/70 bg-white px-5 py-3 text-sm font-bold text-[#1E3A5F] shadow-xs">
         <RefreshCw className="h-4 w-4 animate-spin text-[#C5A880]" />
-        <span>جاري تحميل الصفحة...</span>
+        <span>{isEn ? 'Loading page...' : 'جاري تحميل الصفحة...'}</span>
       </div>
     </div>
   );
@@ -372,21 +385,28 @@ export function App() {
     [allDisplayChalets, compareIds]
   );
 
-  const handleToggleCompare = useCallback((id: string) => {
-    setCompareIds((prev) => {
-      if (prev.includes(id)) {
+  const handleToggleCompare = useCallback(
+    (id: string) => {
+      setCompareIds((prev) => {
+        if (prev.includes(id)) {
+          setCompareNotice('');
+          return prev.filter((item) => item !== id);
+        }
+        if (prev.length >= 3) {
+          setCompareNotice(
+            isEn
+              ? 'You can compare up to 3 units at once.'
+              : 'يمكنك إضافة ٣ وحدات كحد أقصى في جدول المقارنة.'
+          );
+          window.setTimeout(() => setCompareNotice(''), 3000);
+          return prev;
+        }
         setCompareNotice('');
-        return prev.filter((item) => item !== id);
-      }
-      if (prev.length >= 3) {
-        setCompareNotice('يمكنك إضافة ٣ وحدات كحد أقصى في جدول المقارنة.');
-        window.setTimeout(() => setCompareNotice(''), 3000);
-        return prev;
-      }
-      setCompareNotice('');
-      return [...prev, id];
-    });
-  }, []);
+        return [...prev, id];
+      });
+    },
+    [isEn]
+  );
 
   const filteredChalets = useMemo(
     () => filterAndSortChalets(allDisplayChalets, filters, favorites),
@@ -586,7 +606,7 @@ export function App() {
     if (filters.governorate !== 'الكل') {
       chips.push({
         key: 'gov',
-        label: filters.governorate,
+        label: localizeGovernorate(filters.governorate, lang),
         onRemove: () =>
           setFilters((prev) => ({
             ...prev,
@@ -599,7 +619,7 @@ export function App() {
     if (filters.city !== 'الكل') {
       chips.push({
         key: 'city',
-        label: filters.city,
+        label: localizeCity(filters.city, lang),
         onRemove: () =>
           setFilters((prev) => ({ ...prev, city: 'الكل', areaOrVillage: 'الكل' })),
       });
@@ -621,17 +641,21 @@ export function App() {
     if (filters.propertyType !== 'الكل') {
       chips.push({
         key: 'type',
-        label: filters.propertyType,
+        label: localizePropertyType(filters.propertyType, lang),
         onRemove: () => setFilters((prev) => ({ ...prev, propertyType: 'الكل' })),
       });
     }
     if (filters.minPrice !== null || filters.maxPrice !== null) {
       const rangeText =
         filters.minPrice !== null && filters.maxPrice !== null
-          ? `${formatEGP(filters.minPrice)} - ${formatEGP(filters.maxPrice)}`
+          ? `${formatCurrency(filters.minPrice, lang)} - ${formatCurrency(filters.maxPrice, lang)}`
           : filters.minPrice !== null
-          ? `من ${formatEGP(filters.minPrice)}`
-          : `حتى ${formatEGP(filters.maxPrice!)}`;
+          ? isEn
+            ? `From ${formatCurrency(filters.minPrice, lang)}`
+            : `من ${formatCurrency(filters.minPrice, lang)}`
+          : isEn
+          ? `Up to ${formatCurrency(filters.maxPrice!, lang)}`
+          : `حتى ${formatCurrency(filters.maxPrice!, lang)}`;
       chips.push({
         key: 'price',
         label: rangeText,
@@ -641,21 +665,21 @@ export function App() {
     if (filters.minBedrooms !== null) {
       chips.push({
         key: 'beds',
-        label: `${filters.minBedrooms}+ غرف`,
+        label: isEn ? `${filters.minBedrooms}+ Beds` : `${filters.minBedrooms}+ غرف`,
         onRemove: () => setFilters((prev) => ({ ...prev, minBedrooms: null })),
       });
     }
     if (filters.minBathrooms !== null) {
       chips.push({
         key: 'baths',
-        label: `${filters.minBathrooms}+ حمام`,
+        label: isEn ? `${filters.minBathrooms}+ Baths` : `${filters.minBathrooms}+ حمام`,
         onRemove: () => setFilters((prev) => ({ ...prev, minBathrooms: null })),
       });
     }
     if (filters.minGuests !== null) {
       chips.push({
         key: 'guests',
-        label: `${filters.minGuests}+ أفراد`,
+        label: isEn ? `${filters.minGuests}+ Guests` : `${filters.minGuests}+ أفراد`,
         onRemove: () => setFilters((prev) => ({ ...prev, minGuests: null })),
       });
     }
@@ -683,38 +707,31 @@ export function App() {
     if (filters.proximity !== 'all') {
       chips.push({
         key: 'view',
-        label:
-          filters.proximity === 'beachfront'
-            ? 'صف أول على البحر'
-            : filters.proximity === 'sea-view'
-            ? 'رؤية بحر'
-            : 'كمبوند بمسبح',
+        label: localizeProximity(filters.proximity, lang),
         onRemove: () => setFilters((prev) => ({ ...prev, proximity: 'all' })),
       });
     }
     if (filters.guestPolicy !== 'all') {
       chips.push({
         key: 'policy',
-        label:
-          filters.guestPolicy === 'family'
-            ? 'عائلات فقط'
-            : filters.guestPolicy === 'youth'
-            ? 'شباب مسموح'
-            : 'مختلط',
+        label: localizeGuestPolicy(filters.guestPolicy, lang),
         onRemove: () => setFilters((prev) => ({ ...prev, guestPolicy: 'all' })),
       });
     }
     if (filters.advertiserRole !== 'الكل') {
       chips.push({
         key: 'role',
-        label: filters.advertiserRole,
+        label: localizeAdvertiserRole(filters.advertiserRole, lang),
         onRemove: () => setFilters((prev) => ({ ...prev, advertiserRole: 'الكل' })),
       });
     }
     if (filters.checkInDate && filters.checkOutDate) {
       chips.push({
         key: 'dates',
-        label: `${formatArabicDate(filters.checkInDate)} ← ${formatArabicDate(filters.checkOutDate)}`,
+        label: `${formatDateLocale(filters.checkInDate, lang)} ${isEn ? '→' : '←'} ${formatDateLocale(
+          filters.checkOutDate,
+          lang
+        )}`,
         onRemove: () =>
           setFilters((prev) => ({ ...prev, checkInDate: '', checkOutDate: '' })),
       });
@@ -731,7 +748,7 @@ export function App() {
       });
     }
     return chips;
-  }, [filters, isEn]);
+  }, [filters, isEn, lang]);
 
   const handleToggleFavorite = (id: string) => {
     setFavorites((prev) =>
@@ -780,9 +797,13 @@ export function App() {
             {(() => {
               const cfg = getSupabaseConfigStatus();
               if (cfg.urlPresent && !cfg.urlValid) {
-                return 'صيغة رابط Supabase غير صالحة في الإعدادات — يتم عرض وحدات معاينة مؤقتة.';
+                return isEn
+                  ? 'Invalid Supabase URL format — showing temporary preview units.'
+                  : 'صيغة رابط Supabase غير صالحة في الإعدادات — يتم عرض وحدات معاينة مؤقتة.';
               }
-              return `وضع معاينة مؤقت: لم يتم ضبط ${cfg.missingVars.join(' ، ')} بعد.`;
+              return isEn
+                ? `Preview mode: missing ${cfg.missingVars.join(', ')}.`
+                : `وضع معاينة مؤقت: لم يتم ضبط ${cfg.missingVars.join(' ، ')} بعد.`;
             })()}
           </span>
         </div>
@@ -918,7 +939,15 @@ export function App() {
                     className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-white px-3.5 py-1.5 text-xs font-bold text-red-700 shadow-xs hover:bg-red-100 disabled:opacity-60"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-                    <span>{isRefreshing ? 'جاري التحديث...' : 'إعادة المحاولة'}</span>
+                    <span>
+                      {isRefreshing
+                        ? isEn
+                          ? 'Refreshing...'
+                          : 'جاري التحديث...'
+                        : isEn
+                        ? 'Retry'
+                        : 'إعادة المحاولة'}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -926,7 +955,7 @@ export function App() {
                     className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-red-200 bg-white px-3.5 py-1.5 text-xs font-bold text-[#0B3954] shadow-xs hover:bg-stone-50"
                   >
                     <MessageCircle className="h-3.5 w-3.5" />
-                    <span>تواصل معنا</span>
+                    <span>{isEn ? 'Contact Support' : 'تواصل معنا'}</span>
                   </button>
                 </div>
               </div>
@@ -940,9 +969,13 @@ export function App() {
                 <div className="flex items-start gap-3">
                   <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#D4A373]" />
                   <div>
-                    <p className="font-bold text-[#0B3954]">عرض وحدات معاينة مؤقتة</p>
+                    <p className="font-bold text-[#0B3954]">
+                      {isEn ? 'Showing Sample Preview Units' : 'عرض وحدات معاينة مؤقتة'}
+                    </p>
                     <p className="mt-1 leading-relaxed text-[#6B7280]">
-                      لا توجد وحدات منشورة بعد، لذا نعرض نماذج معاينة في أبرز المناطق لتجربة البحث والتصفية.
+                      {isEn
+                        ? 'No published listings yet, so sample units are displayed for testing search and filters.'
+                        : 'لا توجد وحدات منشورة بعد، لذا نعرض نماذج معاينة في أبرز المناطق لتجربة البحث والتصفية.'}
                     </p>
                   </div>
                 </div>
@@ -954,14 +987,14 @@ export function App() {
                     className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-1.5 font-semibold text-[#0B3954] hover:bg-stone-100"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-                    <span>تحديث</span>
+                    <span>{isEn ? 'Refresh' : 'تحديث'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setHideFallbackDemos(true)}
                     className="inline-flex min-h-[36px] items-center rounded-xl px-2.5 py-1.5 font-semibold text-[#6B7280] hover:bg-stone-100"
                   >
-                    إخفاء
+                    {isEn ? 'Hide' : 'إخفاء'}
                   </button>
                 </div>
               </div>
@@ -1168,7 +1201,9 @@ export function App() {
                     </h2>
                     <p className="mt-1 text-xs text-[#6B7280] sm:text-sm">
                       {isInitialLoading
-                        ? 'جاري تحميل الوحدات من قاعدة البيانات...'
+                        ? isEn
+                          ? 'Loading units from database...'
+                          : 'جاري تحميل الوحدات من قاعدة البيانات...'
                         : isEn
                         ? `Showing ${filteredChalets.length} of ${allDisplayChalets.length} units`
                         : `عرض ${filteredChalets.length.toLocaleString('ar-EG')} وحدة مطابقة من إجمالي ${allDisplayChalets.length.toLocaleString('ar-EG')}`}
@@ -1251,13 +1286,17 @@ export function App() {
                       <span className="inline-flex items-center gap-2 font-semibold text-[#0B3954]">
                         <CalendarCheck2 className="h-4 w-4 text-[#D4A373]" />
                         <span>
-                          التواريخ المحددة: {formatArabicDate(filters.checkInDate)} ←{' '}
-                          {formatArabicDate(filters.checkOutDate)} (
-                          {calculateNightsBetween(
-                            filters.checkInDate,
-                            filters.checkOutDate
-                          ).toLocaleString('ar-EG')}{' '}
-                          ليالٍ)
+                          {isEn
+                            ? `Selected Dates: ${formatDateLocale(filters.checkInDate, lang)} → ${formatDateLocale(
+                                filters.checkOutDate,
+                                lang
+                              )} (${calculateNightsBetween(filters.checkInDate, filters.checkOutDate)} nights)`
+                            : `التواريخ المحددة: ${formatDateLocale(filters.checkInDate, lang)} ← ${formatDateLocale(
+                                filters.checkOutDate,
+                                lang
+                              )} (${calculateNightsBetween(filters.checkInDate, filters.checkOutDate).toLocaleString(
+                                'ar-EG'
+                              )} ليالٍ)`}
                         </span>
                       </span>
                       <button
@@ -1267,7 +1306,7 @@ export function App() {
                         }
                         className="rounded-lg bg-[#FAF9F6] px-3 py-1 font-bold text-[#0B3954] hover:bg-stone-100"
                       >
-                        عرض كل التواريخ
+                        {isEn ? 'Show All Dates' : 'عرض كل التواريخ'}
                       </button>
                     </div>
                   )}
@@ -1297,12 +1336,20 @@ export function App() {
                     </div>
                     <h3 className="mt-4 text-lg font-bold text-[#1F2937]">
                       {allDisplayChalets.length === 0
-                        ? 'لا توجد وحدات متاحة للعرض حالياً'
+                        ? isEn
+                          ? 'No units available right now'
+                          : 'لا توجد وحدات متاحة للعرض حالياً'
+                        : isEn
+                        ? 'No units match your current filters'
                         : 'لا توجد وحدات مطابقة لشروط البحث الحالية'}
                     </h3>
                     <p className="mx-auto mt-2 max-w-lg text-sm text-[#6B7280]">
                       {allDisplayChalets.length === 0
-                        ? 'يمكنك إعادة المحاولة لتحديث القائمة أو التواصل معنا.'
+                        ? isEn
+                          ? 'Please try refreshing the list or contact support.'
+                          : 'يمكنك إعادة المحاولة لتحديث القائمة أو التواصل معنا.'
+                        : isEn
+                        ? 'Try adjusting the destination, budget, or dates — or broadcast a unit request.'
                         : 'جرّب تعديل المحافظة أو نطاق السعر أو التواريخ المحددة، أو اطلب ترشيح وحدة مناسبة.'}
                     </p>
 
@@ -1313,7 +1360,7 @@ export function App() {
                           onClick={resetFilters}
                           className="min-h-[44px] rounded-xl bg-[#0B3954] px-5 py-2 text-sm font-bold text-white hover:bg-[#082B40]"
                         >
-                          عرض جميع الوحدات
+                          {isEn ? 'Show All Units' : 'عرض جميع الوحدات'}
                         </button>
                       )}
                       <button
@@ -1321,7 +1368,7 @@ export function App() {
                         onClick={() => setIsRentalRequestOpen(true)}
                         className="min-h-[44px] rounded-xl border border-[#D4A373] bg-[#FAF6F0] px-4 py-2 text-sm font-bold text-[#0B3954] hover:bg-[#F3E9D8]"
                       >
-                        اطلب وحدتك ونحن نرشحها لك
+                        {isEn ? 'Request a Custom Unit Match' : 'اطلب وحدتك ونحن نرشحها لك'}
                       </button>
                       {hideFallbackDemos && dbChalets.length === 0 && allowDemoFallback && (
                         <button
@@ -1329,7 +1376,7 @@ export function App() {
                           onClick={() => setHideFallbackDemos(false)}
                           className="min-h-[44px] rounded-xl border border-stone-200 bg-white px-4 py-2 text-sm font-bold text-[#0B3954]"
                         >
-                          عرض وحدات المعاينة
+                          {isEn ? 'Show Preview Units' : 'عرض وحدات المعاينة'}
                         </button>
                       )}
                     </div>
@@ -1341,10 +1388,14 @@ export function App() {
                       >
                         <div className="mb-4">
                           <h4 className="text-base font-bold text-[#0B3954]">
-                            بدائل قريبة متاحة بنفس المواصفات أو بميزانية مقاربة
+                            {isEn
+                              ? 'Nearby similar alternatives within comparable budget'
+                              : 'بدائل قريبة متاحة بنفس المواصفات أو بميزانية مقاربة'}
                           </h4>
                           <p className="mt-0.5 text-xs text-[#6B7280]">
-                            اخترنا لك أقرب الوحدات المتاحة حالياً حتى لا تتوقف عن إيجاد وحدتك المناسبة.
+                            {isEn
+                              ? 'We handpicked the closest available stays matching your trip needs.'
+                              : 'اخترنا لك أقرب الوحدات المتاحة حالياً حتى لا تتوقف عن إيجاد وحدتك المناسبة.'}
                           </p>
                         </div>
 
@@ -1408,8 +1459,15 @@ export function App() {
                           className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-stone-200/80 bg-white px-6 py-3 text-sm font-bold text-[#0B3954] shadow-xs transition hover:border-[#D4A373] hover:bg-[#FAF9F6]"
                         >
                           <span>
-                            عرض المزيد من الوحدات (متبقي{' '}
-                            {(filteredChalets.length - visibleChalets.length).toLocaleString('ar-EG')} وحدة)
+                            {isEn
+                              ? `Show More Units (${formatNum(
+                                  filteredChalets.length - visibleChalets.length,
+                                  lang
+                                )} left)`
+                              : `عرض المزيد من الوحدات (متبقي ${formatNum(
+                                  filteredChalets.length - visibleChalets.length,
+                                  lang
+                                )} وحدة)`}
                           </span>
                         </button>
                       </div>

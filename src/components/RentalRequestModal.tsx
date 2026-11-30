@@ -15,6 +15,8 @@ import { ArabicDateRangeField } from '@/components/ArabicCalendarPicker';
 import { ALL_GOVERNORATE_NAMES } from '@/data/egyptLocations';
 import { submitRentalRequestRpc } from '@/services/agzstayRepository';
 import type { RentalRequestRecord } from '@/types/chalet';
+import { formatCurrency, formatNum, localizeGovernorate } from '@/utils/i18nHelpers';
+import { useLanguage } from '@/utils/useLanguage';
 
 interface RentalRequestModalProps {
   initialGovernorate?: string;
@@ -27,6 +29,8 @@ export function RentalRequestModal({
   onClose,
   onCreated,
 }: RentalRequestModalProps) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
   const [requesterName, setRequesterName] = useState('');
   const [requesterPhone, setRequesterPhone] = useState('');
   const [governorate, setGovernorate] = useState(
@@ -49,7 +53,11 @@ export function RentalRequestModal({
     setErrorMsg('');
 
     if (requesterName.trim().length < 2) {
-      setErrorMsg('يرجى إدخال اسمك الكامل (حرفين على الأقل).');
+      setErrorMsg(
+        isEn
+          ? 'Please enter your full name (at least 2 characters).'
+          : 'يرجى إدخال اسمك الكامل (حرفين على الأقل).'
+      );
       return;
     }
 
@@ -69,7 +77,10 @@ export function RentalRequestModal({
     setSubmitting(false);
 
     if (res.error || !res.data) {
-      setErrorMsg(res.error ?? 'تعذر إرسال الطلب المفتوح الآن.');
+      setErrorMsg(
+        res.error ??
+          (isEn ? 'Could not submit open request right now.' : 'تعذر إرسال الطلب المفتوح الآن.')
+      );
       return;
     }
 
@@ -100,10 +111,14 @@ export function RentalRequestModal({
                 id="rental-request-modal-title"
                 className="text-base font-extrabold text-[#1E3A5F] sm:text-lg"
               >
-                اطلب وحدتك ونحن نرشحها لك
+                {isEn
+                  ? 'Request Your Stay & Receive Offers'
+                  : 'اطلب وحدتك ونحن نرشحها لك'}
               </h2>
               <p className="mt-0.5 text-xs text-[#6B7280]">
-                حدد المنطقة والميزانية وسنبث طلبك للمُلاك والبروكرز الموثقين ليرسلوا لك أفضل الوحدات المتاحة فوراً.
+                {isEn
+                  ? 'Set your destination and budget and we will broadcast your request to verified owners and brokers to send matching available units right away.'
+                  : 'حدد المنطقة والميزانية وسنبث طلبك للمُلاك والبروكرز الموثقين ليرسلوا لك أفضل الوحدات المتاحة فوراً.'}
               </p>
             </div>
           </div>
@@ -111,7 +126,7 @@ export function RentalRequestModal({
           <button
             type="button"
             onClick={onClose}
-            aria-label="إغلاق النافذة"
+            aria-label={isEn ? 'Close modal' : 'إغلاق النافذة'}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-stone-200/80 bg-white text-[#6B7280] transition hover:text-[#1E3A5F]"
           >
             <X className="h-4 w-4" />
@@ -124,23 +139,42 @@ export function RentalRequestModal({
               <CheckCircle2 className="h-6 w-6" />
             </div>
             <h3 className="text-base font-extrabold text-[#1E3A5F]">
-              تم بث طلبك المفتوح بنجاح!
+              {isEn ? 'Your Open Request Has Been Broadcast!' : 'تم بث طلبك المفتوح بنجاح!'}
             </h3>
             <p className="text-xs leading-relaxed text-[#4B5563]">
-              أصبح طلبك في <strong>{createdRequest.governorate}</strong>
-              {createdRequest.areaOrVillage ? ` (${createdRequest.areaOrVillage})` : ''} مرئياً الآن للمُلاك والبروكرز المعتمدين في لوحتهم، وسيتواصل معك المعلنون الأنسب لميزانيتك مباشرة.
+              {isEn ? (
+                <>
+                  Your request in <strong>{localizeGovernorate(createdRequest.governorate, lang)}</strong>
+                  {createdRequest.areaOrVillage ? ` (${createdRequest.areaOrVillage})` : ''} is now
+                  visible to verified owners and brokers in their portal, and matching hosts will
+                  contact you directly. You can track all received offers under{' '}
+                  <strong>“My Bookings → My Open Requests”</strong>.
+                </>
+              ) : (
+                <>
+                  أصبح طلبك في <strong>{createdRequest.governorate}</strong>
+                  {createdRequest.areaOrVillage ? ` (${createdRequest.areaOrVillage})` : ''} مرئياً الآن للمُلاك والبروكرز المعتمدين في لوحتهم، وسيتواصل معك المعلنون الأنسب لميزانيتك مباشرة. يمكنك متابعة جميع الترشيحات الواردة من صفحة <strong>«حجوزاتي ← طلباتي المفتوحة»</strong>.
+                </>
+              )}
             </p>
-            <div className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-3 text-right text-xs text-[#1F2937]">
+            <div className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-3 text-start text-xs text-[#1F2937]">
               <p>
-                • الميزانية المستهدفة:{' '}
+                • {isEn ? 'Target Budget:' : 'الميزانية المستهدفة:'}{' '}
                 <strong>
                   {createdRequest.maxBudget > 0
-                    ? `${createdRequest.maxBudget.toLocaleString('ar-EG')} ج.م / ليلة`
+                    ? isEn
+                      ? `${formatCurrency(createdRequest.maxBudget, lang)} / night`
+                      : `${formatCurrency(createdRequest.maxBudget, lang)} / ليلة`
+                    : isEn
+                    ? 'Flexible based on specs'
                     : 'مرنة حسب المواصفات'}
                 </strong>
               </p>
               <p className="mt-1">
-                • المواصفات: {createdRequest.bedrooms} غرف • {createdRequest.guests} أفراد
+                • {isEn ? 'Specs:' : 'المواصفات:'}{' '}
+                {isEn
+                  ? `${formatNum(createdRequest.bedrooms, lang)} bedrooms • ${formatNum(createdRequest.guests, lang)} guests`
+                  : `${formatNum(createdRequest.bedrooms, lang)} غرف • ${formatNum(createdRequest.guests, lang)} أفراد`}
               </p>
             </div>
             <button
@@ -148,30 +182,32 @@ export function RentalRequestModal({
               onClick={onClose}
               className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[#1E3A5F] px-5 py-2.5 text-sm font-bold text-white transition hover:bg-[#172E4D]"
             >
-              متابعة تصفح الوحدات
+              {isEn ? 'Continue Browsing Units' : 'متابعة تصفح الوحدات'}
             </button>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-bold text-[#1E3A5F]">الاسم الكامل</label>
+                <label className="mb-1 block text-xs font-bold text-[#1E3A5F]">
+                  {isEn ? 'Full Name' : 'الاسم الكامل'}
+                </label>
                 <input
                   type="text"
                   required
                   value={requesterName}
                   onChange={(e) => setRequesterName(e.target.value)}
-                  placeholder="مثال: كريم منصور"
+                  placeholder={isEn ? 'e.g. Karim Mansour' : 'مثال: كريم منصور'}
                   className="h-11 w-full rounded-xl border border-stone-200/80 bg-white px-3 text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
                 />
               </div>
 
               <div>
                 <label className="mb-1 block text-xs font-bold text-[#1E3A5F]">
-                  رقم الموبايل / واتساب
+                  {isEn ? 'Mobile / WhatsApp Number' : 'رقم الموبايل / واتساب'}
                 </label>
                 <div className="relative">
-                  <Phone className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#C5A880]" />
+                  <Phone className="pointer-events-none absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#C5A880]" />
                   <input
                     type="tel"
                     required
@@ -179,7 +215,7 @@ export function RentalRequestModal({
                     value={requesterPhone}
                     onChange={(e) => setRequesterPhone(e.target.value)}
                     placeholder="01012345678"
-                    className="h-11 w-full rounded-xl border border-stone-200/80 bg-white pl-3 pr-9 text-left text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                    className="h-11 w-full rounded-xl border border-stone-200/80 bg-white pe-9 ps-3 text-left text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
                   />
                 </div>
               </div>
@@ -188,18 +224,18 @@ export function RentalRequestModal({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-bold text-[#1E3A5F]">
-                  المحافظة / الوجهة المطلوبة
+                  {isEn ? 'Target Governorate / Destination' : 'المحافظة / الوجهة المطلوبة'}
                 </label>
                 <div className="relative">
-                  <MapPin className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#C5A880]" />
+                  <MapPin className="pointer-events-none absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#C5A880]" />
                   <select
                     value={governorate}
                     onChange={(e) => setGovernorate(e.target.value)}
-                    className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-white pl-3 pr-9 text-sm font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                    className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-white pe-9 ps-3 text-sm font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
                   >
                     {ALL_GOVERNORATE_NAMES.map((gov) => (
                       <option key={gov} value={gov}>
-                        {gov}
+                        {localizeGovernorate(gov, lang)}
                       </option>
                     ))}
                   </select>
@@ -208,13 +244,17 @@ export function RentalRequestModal({
 
               <div>
                 <label className="mb-1 block text-xs font-bold text-[#1E3A5F]">
-                  القرية أو المنطقة المفضلة (اختياري)
+                  {isEn
+                    ? 'Preferred Village or Area (Optional)'
+                    : 'القرية أو المنطقة المفضلة (اختياري)'}
                 </label>
                 <input
                   type="text"
                   value={areaOrVillage}
                   onChange={(e) => setAreaOrVillage(e.target.value)}
-                  placeholder="مثال: مراسي، بورتو السخنة، الجونة..."
+                  placeholder={
+                    isEn ? 'e.g. Marassi, Porto Sokhna, El Gouna...' : 'مثال: مراسي، بورتو السخنة، الجونة...'
+                  }
                   className="h-11 w-full rounded-xl border border-stone-200/80 bg-white px-3 text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
                 />
               </div>
@@ -233,7 +273,7 @@ export function RentalRequestModal({
               <div>
                 <label className="mb-1 flex items-center gap-1 text-xs font-bold text-[#1E3A5F]">
                   <BedDouble className="h-3.5 w-3.5 text-[#C5A880]" />
-                  <span>عدد الغرف</span>
+                  <span>{isEn ? 'Bedrooms' : 'عدد الغرف'}</span>
                 </label>
                 <input
                   type="number"
@@ -248,7 +288,7 @@ export function RentalRequestModal({
               <div>
                 <label className="mb-1 flex items-center gap-1 text-xs font-bold text-[#1E3A5F]">
                   <Users className="h-3.5 w-3.5 text-[#C5A880]" />
-                  <span>عدد الأفراد</span>
+                  <span>{isEn ? 'Guests' : 'عدد الأفراد'}</span>
                 </label>
                 <input
                   type="number"
@@ -263,7 +303,7 @@ export function RentalRequestModal({
               <div>
                 <label className="mb-1 flex items-center gap-1 text-xs font-bold text-[#1E3A5F]">
                   <Wallet className="h-3.5 w-3.5 text-[#C5A880]" />
-                  <span>ميزانية الليلة (ج.م)</span>
+                  <span>{isEn ? 'Nightly Budget (EGP)' : 'ميزانية الليلة (ج.م)'}</span>
                 </label>
                 <input
                   type="number"
@@ -279,14 +319,18 @@ export function RentalRequestModal({
 
             <div>
               <label className="mb-1 block text-xs font-bold text-[#1E3A5F]">
-                تفاصيل إضافية (اختياري)
+                {isEn ? 'Additional Notes (Optional)' : 'تفاصيل إضافية (اختياري)'}
               </label>
               <textarea
                 rows={2}
                 maxLength={500}
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="مثال: عائلة، مطلوب صف أول على البحر أو حمام سباحة خاص..."
+                placeholder={
+                  isEn
+                    ? 'e.g. Family trip, beachfront 1st row or private pool preferred...'
+                    : 'مثال: عائلة، مطلوب صف أول على البحر أو حمام سباحة خاص...'
+                }
                 className="w-full rounded-xl border border-stone-200/80 bg-white p-3 text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
               />
             </div>
@@ -303,7 +347,9 @@ export function RentalRequestModal({
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200/80 bg-emerald-50/70 px-3.5 py-2.5 text-[11px] text-emerald-900">
               <span className="inline-flex items-center gap-1.5 font-semibold">
                 <ShieldCheck className="h-4 w-4 text-emerald-600" />
-                يصل طلبك فقط للمُلاك والبروكرز المسجلين ولا يُنشر للعموم.
+                {isEn
+                  ? 'Your request is only shared with registered owners & brokers and is never published publicly.'
+                  : 'يصل طلبك فقط للمُلاك والبروكرز المسجلين ولا يُنشر للعموم.'}
               </span>
             </div>
 
@@ -317,7 +363,15 @@ export function RentalRequestModal({
               ) : (
                 <Megaphone className="h-4 w-4 text-[#C5A880]" />
               )}
-              <span>{submitting ? 'جاري بث الطلب للمعلنين...' : 'بث الطلب الآن واستقبال الترشيحات'}</span>
+              <span>
+                {submitting
+                  ? isEn
+                    ? 'Broadcasting request to hosts...'
+                    : 'جاري بث الطلب للمعلنين...'
+                  : isEn
+                  ? 'Broadcast Request & Receive Offers'
+                  : 'بث الطلب الآن واستقبال الترشيحات'}
+              </span>
             </button>
           </form>
         )}

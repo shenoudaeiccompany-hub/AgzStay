@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, ChevronLeft, ChevronRight, X } from 'lucide-react';
-import { addDaysIso, formatArabicDate, formatIsoDate, parseIsoDate } from '@/utils/bookingPricing';
+import { addDaysIso, formatIsoDate, parseIsoDate } from '@/utils/bookingPricing';
+import { formatDateLocale, formatNum } from '@/utils/i18nHelpers';
+import { useLanguage } from '@/utils/useLanguage';
 
 const ARABIC_MONTHS_FULL = [
   'يناير',
@@ -17,8 +19,24 @@ const ARABIC_MONTHS_FULL = [
   'ديسمبر',
 ];
 
+const ENGLISH_MONTHS_FULL = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
 // Egyptian week starts Saturday -> Friday
-const WEEKDAY_HEADERS = ['س', 'ح', 'ن', 'ث', 'ر', 'خ', 'ج'];
+const WEEKDAY_HEADERS_AR = ['س', 'ح', 'ن', 'ث', 'ر', 'خ', 'ج'];
+const WEEKDAY_HEADERS_EN = ['Sa', 'Su', 'Mo', 'Tu', 'We', 'Th', 'Fr'];
 
 interface CalendarMonthViewProps {
   minDateIso: string;
@@ -35,6 +53,10 @@ function CalendarGrid({
   blockedDates,
   onSelectDay,
 }: CalendarMonthViewProps) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
+  const monthNames = isEn ? ENGLISH_MONTHS_FULL : ARABIC_MONTHS_FULL;
+  const weekdayHeaders = isEn ? WEEKDAY_HEADERS_EN : WEEKDAY_HEADERS_AR;
   const initialDate = useMemo(() => {
     const seed = selectedStart || minDateIso || formatIsoDate(new Date());
     const parsed = parseIsoDate(seed);
@@ -95,20 +117,20 @@ function CalendarGrid({
           type="button"
           onClick={handlePrevMonth}
           disabled={!canGoPrev}
-          aria-label="الشهر السابق"
+          aria-label={isEn ? 'Previous month' : 'الشهر السابق'}
           className="flex h-9 w-9 items-center justify-center rounded-xl border border-stone-200/70 bg-[#FAF9F6] text-[#1E3A5F] transition hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-35"
         >
           <ChevronRight className="h-4 w-4" />
         </button>
 
         <span className="text-sm font-bold text-[#1E3A5F]">
-          {ARABIC_MONTHS_FULL[viewMonth]} {viewYear.toLocaleString('ar-EG', { useGrouping: false })}
+          {monthNames[viewMonth]} {viewYear.toLocaleString(isEn ? 'en-US' : 'ar-EG', { useGrouping: false })}
         </span>
 
         <button
           type="button"
           onClick={handleNextMonth}
-          aria-label="الشهر التالي"
+          aria-label={isEn ? 'Next month' : 'الشهر التالي'}
           className="flex h-9 w-9 items-center justify-center rounded-xl border border-stone-200/70 bg-[#FAF9F6] text-[#1E3A5F] transition hover:bg-stone-100"
         >
           <ChevronLeft className="h-4 w-4" />
@@ -117,7 +139,7 @@ function CalendarGrid({
 
       {/* Weekday Headers */}
       <div className="mt-3 grid grid-cols-7 gap-1 text-center">
-        {WEEKDAY_HEADERS.map((wd) => (
+        {weekdayHeaders.map((wd) => (
           <div key={wd} className="py-1 text-[11px] font-bold text-[#6B7280]">
             {wd}
           </div>
@@ -164,13 +186,13 @@ function CalendarGrid({
               type="button"
               disabled={isDisabled}
               onClick={() => onSelectDay(cell.iso)}
-              aria-label={formatArabicDate(cell.iso)}
+              aria-label={formatDateLocale(cell.iso, lang)}
               aria-pressed={isStart || isEnd}
               className={`flex h-9 w-full items-center justify-center rounded-xl text-xs transition ${btnStyle} ${
                 isToday && !isStart && !isEnd ? 'ring-1 ring-[#C5A880]' : ''
               }`}
             >
-              {cell.day.toLocaleString('ar-EG')}
+              {formatNum(cell.day, lang)}
             </button>
           );
         })}
@@ -198,16 +220,24 @@ export function ArabicDateRangeField({
   checkInDate,
   checkOutDate,
   minDateIso,
-  checkInLabel = 'تاريخ الوصول',
-  checkOutLabel = 'تاريخ المغادرة',
-  checkInPlaceholder = 'اختر من التقويم',
-  checkOutPlaceholder = 'اختر من التقويم',
+  checkInLabel,
+  checkOutLabel,
+  checkInPlaceholder,
+  checkOutPlaceholder,
   blockedDates,
   allowClear = true,
   allowSameDay = false,
   defaultSpanDays = 3,
   onChange,
 }: ArabicDateRangeFieldProps) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
+  const resolvedCheckInLabel = checkInLabel ?? (isEn ? 'Check-in' : 'تاريخ الوصول');
+  const resolvedCheckOutLabel = checkOutLabel ?? (isEn ? 'Check-out' : 'تاريخ المغادرة');
+  const resolvedCheckInPlaceholder =
+    checkInPlaceholder ?? (isEn ? 'Select date' : 'اختر من التقويم');
+  const resolvedCheckOutPlaceholder =
+    checkOutPlaceholder ?? (isEn ? 'Select date' : 'اختر من التقويم');
   const todayIso = useMemo(() => formatIsoDate(new Date()), []);
   const effectiveMin = minDateIso || todayIso;
 
@@ -260,13 +290,13 @@ export function ArabicDateRangeField({
       <div className="grid grid-cols-2 gap-3">
         <div>
           <span className="mb-1.5 block text-xs font-semibold text-[#6B7280]">
-            {checkInLabel}
+            {resolvedCheckInLabel}
           </span>
           <button
             type="button"
             onClick={() => setOpenStep((prev) => (prev === 'checkIn' ? null : 'checkIn'))}
             aria-expanded={openStep === 'checkIn'}
-            className={`flex h-11 w-full items-center justify-between gap-2 rounded-xl border px-3 text-right text-xs font-semibold transition ${
+            className={`flex h-11 w-full items-center justify-between gap-2 rounded-xl border px-3 text-start text-xs font-semibold transition ${
               openStep === 'checkIn'
                 ? 'border-[#1E3A5F] bg-white text-[#1E3A5F] ring-2 ring-[#1E3A5F]/15'
                 : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#C5A880] hover:bg-white'
@@ -275,7 +305,7 @@ export function ArabicDateRangeField({
             <span className="inline-flex items-center gap-2 truncate">
               <Calendar className="h-4 w-4 shrink-0 text-[#C5A880]" />
               <span className={checkInDate ? 'text-[#1F2937]' : 'text-[#6B7280]'}>
-                {checkInDate ? formatArabicDate(checkInDate) : checkInPlaceholder}
+                {checkInDate ? formatDateLocale(checkInDate, lang) : resolvedCheckInPlaceholder}
               </span>
             </span>
           </button>
@@ -283,13 +313,13 @@ export function ArabicDateRangeField({
 
         <div>
           <span className="mb-1.5 block text-xs font-semibold text-[#6B7280]">
-            {checkOutLabel}
+            {resolvedCheckOutLabel}
           </span>
           <button
             type="button"
             onClick={() => setOpenStep((prev) => (prev === 'checkOut' ? null : 'checkOut'))}
             aria-expanded={openStep === 'checkOut'}
-            className={`flex h-11 w-full items-center justify-between gap-2 rounded-xl border px-3 text-right text-xs font-semibold transition ${
+            className={`flex h-11 w-full items-center justify-between gap-2 rounded-xl border px-3 text-start text-xs font-semibold transition ${
               openStep === 'checkOut'
                 ? 'border-[#1E3A5F] bg-white text-[#1E3A5F] ring-2 ring-[#1E3A5F]/15'
                 : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#C5A880] hover:bg-white'
@@ -298,7 +328,7 @@ export function ArabicDateRangeField({
             <span className="inline-flex items-center gap-2 truncate">
               <Calendar className="h-4 w-4 shrink-0 text-[#C5A880]" />
               <span className={checkOutDate ? 'text-[#1F2937]' : 'text-[#6B7280]'}>
-                {checkOutDate ? formatArabicDate(checkOutDate) : checkOutPlaceholder}
+                {checkOutDate ? formatDateLocale(checkOutDate, lang) : resolvedCheckOutPlaceholder}
               </span>
             </span>
           </button>
@@ -308,19 +338,23 @@ export function ArabicDateRangeField({
       {openStep && (
         <div
           role="dialog"
-          aria-label="اختيار التواريخ من التقويم"
+          aria-label={isEn ? 'Select dates from calendar' : 'اختيار التواريخ من التقويم'}
           className="absolute left-0 right-0 top-[calc(100%+8px)] z-50 mx-auto w-full min-w-[280px] max-w-[360px] rounded-2xl border border-stone-200 bg-white p-4 shadow-xl sm:right-0 sm:left-auto sm:w-[340px]"
         >
           <div className="mb-3 flex items-center justify-between gap-2 rounded-xl bg-[#FAF9F6] px-3 py-2 text-xs">
             <span className="font-bold text-[#1E3A5F]">
               {openStep === 'checkIn'
-                ? `١. اختر ${checkInLabel}`
-                : `٢. اختر ${checkOutLabel}`}
+                ? isEn
+                  ? `1. Select ${resolvedCheckInLabel}`
+                  : `١. اختر ${resolvedCheckInLabel}`
+                : isEn
+                ? `2. Select ${resolvedCheckOutLabel}`
+                : `٢. اختر ${resolvedCheckOutLabel}`}
             </span>
             <button
               type="button"
               onClick={() => setOpenStep(null)}
-              aria-label="إغلاق التقويم"
+              aria-label={isEn ? 'Close calendar' : 'إغلاق التقويم'}
               className="rounded-lg p-1 text-[#6B7280] hover:bg-stone-200/60"
             >
               <X className="h-4 w-4" />
@@ -345,17 +379,19 @@ export function ArabicDateRangeField({
                 }}
                 className="font-semibold text-red-600 hover:underline"
               >
-                مسح التواريخ
+                {isEn ? 'Clear dates' : 'مسح التواريخ'}
               </button>
             ) : (
-              <span className="text-[#6B7280]">اضغط على اليوم للاختيار مباشرة</span>
+              <span className="text-[#6B7280]">
+                {isEn ? 'Click a day to select directly' : 'اضغط على اليوم للاختيار مباشرة'}
+              </span>
             )}
             <button
               type="button"
               onClick={() => setOpenStep(null)}
               className="rounded-lg bg-[#1E3A5F] px-3 py-1 font-bold text-white hover:bg-[#172E4D]"
             >
-              تم
+              {isEn ? 'Done' : 'تم'}
             </button>
           </div>
         </div>
@@ -379,6 +415,8 @@ export function ArabicSingleDateField({
   blockedDates,
   onChange,
 }: ArabicSingleDateFieldProps) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
   const todayIso = useMemo(() => formatIsoDate(new Date()), []);
   const effectiveMin = minDateIso || todayIso;
 
@@ -410,7 +448,7 @@ export function ArabicSingleDateField({
         type="button"
         onClick={() => setIsOpen((prev) => !prev)}
         aria-expanded={isOpen}
-        className={`flex h-11 w-full items-center justify-between gap-2 rounded-xl border px-3 text-right text-xs font-semibold transition ${
+        className={`flex h-11 w-full items-center justify-between gap-2 rounded-xl border px-3 text-start text-xs font-semibold transition ${
           isOpen
             ? 'border-[#1E3A5F] bg-white text-[#1E3A5F] ring-2 ring-[#1E3A5F]/15'
             : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#C5A880] hover:bg-white'
@@ -418,7 +456,7 @@ export function ArabicSingleDateField({
       >
         <span className="inline-flex items-center gap-2">
           <Calendar className="h-4 w-4 shrink-0 text-[#C5A880]" />
-          <span>{value ? formatArabicDate(value) : 'اختر من التقويم'}</span>
+          <span>{value ? formatDateLocale(value, lang) : isEn ? 'Select date' : 'اختر من التقويم'}</span>
         </span>
       </button>
 
@@ -433,7 +471,7 @@ export function ArabicSingleDateField({
             <button
               type="button"
               onClick={() => setIsOpen(false)}
-              aria-label="إغلاق التقويم"
+              aria-label={isEn ? 'Close calendar' : 'إغلاق التقويم'}
               className="rounded-lg p-1 text-[#6B7280] hover:bg-stone-200/60"
             >
               <X className="h-4 w-4" />
@@ -477,6 +515,10 @@ export function InlineAvailabilityCalendar({
   onSelectRange,
   onToggleDate,
 }: InlineAvailabilityCalendarProps) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
+  const monthNames = isEn ? ENGLISH_MONTHS_FULL : ARABIC_MONTHS_FULL;
+  const weekdayHeaders = isEn ? WEEKDAY_HEADERS_EN : WEEKDAY_HEADERS_AR;
   const todayIso = useMemo(() => formatIsoDate(new Date()), []);
   const effectiveMin = minDateIso || todayIso;
 
@@ -576,7 +618,11 @@ export function InlineAvailabilityCalendar({
     }
 
     if (hasBlockedInRange(checkInDate, iso)) {
-      setRangeNotice('الفترة المختارة تحتوي على أيام محجوزة — تم بدء اختيار جديد من هذا اليوم.');
+      setRangeNotice(
+        isEn
+          ? 'Selected range includes booked dates — starting a new range from this day.'
+          : 'الفترة المختارة تحتوي على أيام محجوزة — تم بدء اختيار جديد من هذا اليوم.'
+      );
       onSelectRange?.(iso, addDaysIso(iso, 1));
       setPickingEnd(true);
       return;
@@ -594,22 +640,22 @@ export function InlineAvailabilityCalendar({
             type="button"
             onClick={handlePrevMonth}
             disabled={!canGoPrev || disabled}
-            aria-label="الشهر السابق"
+            aria-label={isEn ? 'Previous month' : 'الشهر السابق'}
             className="flex h-9 w-9 items-center justify-center rounded-xl border border-stone-200/80 bg-white text-[#1E3A5F] transition hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-35"
           >
             <ChevronRight className="h-4 w-4" />
           </button>
 
           <span className="min-w-[115px] text-center text-sm font-bold text-[#1E3A5F]">
-            {ARABIC_MONTHS_FULL[viewMonth]}{' '}
-            {viewYear.toLocaleString('ar-EG', { useGrouping: false })}
+            {monthNames[viewMonth]}{' '}
+            {viewYear.toLocaleString(isEn ? 'en-US' : 'ar-EG', { useGrouping: false })}
           </span>
 
           <button
             type="button"
             onClick={handleNextMonth}
             disabled={disabled}
-            aria-label="الشهر التالي"
+            aria-label={isEn ? 'Next month' : 'الشهر التالي'}
             className="flex h-9 w-9 items-center justify-center rounded-xl border border-stone-200/80 bg-white text-[#1E3A5F] transition hover:bg-stone-100 disabled:opacity-40"
           >
             <ChevronLeft className="h-4 w-4" />
@@ -619,18 +665,18 @@ export function InlineAvailabilityCalendar({
         <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
           <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-emerald-800">
             <span className="h-2 w-2 rounded-full bg-emerald-500" />
-            متاح ({monthAvailableCount.toLocaleString('ar-EG')})
+            {isEn ? 'Available' : 'متاح'} ({formatNum(monthAvailableCount, lang)})
           </span>
           <span className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-red-700">
             <span className="h-2 w-2 rounded-full bg-red-500" />
-            محجوز ({monthBlockedCount.toLocaleString('ar-EG')})
+            {isEn ? 'Booked' : 'محجوز'} ({formatNum(monthBlockedCount, lang)})
           </span>
         </div>
       </div>
 
       {/* Weekday Headers */}
       <div className="mt-3 grid grid-cols-7 gap-1.5 text-center">
-        {WEEKDAY_HEADERS.map((wd) => (
+        {weekdayHeaders.map((wd) => (
           <div key={wd} className="py-1 text-[11px] font-bold text-[#6B7280]">
             {wd}
           </div>
@@ -689,13 +735,15 @@ export function InlineAvailabilityCalendar({
               type="button"
               disabled={isCellDisabled}
               onClick={() => handleDayClick(cell.iso)}
-              aria-label={`${formatArabicDate(cell.iso)} — ${isBlocked ? 'محجوز' : 'متاح'}`}
+              aria-label={`${formatDateLocale(cell.iso, lang)} — ${
+                isBlocked ? (isEn ? 'Booked' : 'محجوز') : isEn ? 'Available' : 'متاح'
+              }`}
               aria-pressed={mode === 'owner-toggle' ? isBlocked : isStart || isEnd}
               className={`flex h-10 w-full flex-col items-center justify-center rounded-xl text-xs transition ${cellClass} ${
                 isToday && !isStart && !isEnd ? 'ring-1 ring-[#C5A880]' : ''
               }`}
             >
-              <span>{cell.day.toLocaleString('ar-EG')}</span>
+              <span>{formatNum(cell.day, lang)}</span>
             </button>
           );
         })}
@@ -704,11 +752,19 @@ export function InlineAvailabilityCalendar({
       {/* Footer Guidance */}
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-stone-200/70 pt-2.5 text-[11px] text-[#6B7280]">
         {mode === 'owner-toggle' ? (
-          <span>اضغط على أي يوم في التقويم لتبديل حالته فوراً بين متاح ومحجوز.</span>
+          <span>
+            {isEn
+              ? 'Click any date to toggle between available and booked immediately.'
+              : 'اضغط على أي يوم في التقويم لتبديل حالته فوراً بين متاح ومحجوز.'}
+          </span>
         ) : (
           <span>
             {pickingEnd
-              ? 'الخطوة ٢: اضغط على يوم المغادرة لحساب عدد الليالي والتكلفة فوراً.'
+              ? isEn
+                ? 'Step 2: Select your check-out date to calculate nights & cost.'
+                : 'الخطوة ٢: اضغط على يوم المغادرة لحساب عدد الليالي والتكلفة فوراً.'
+              : isEn
+              ? 'Select check-in then check-out date to calculate nights.'
               : 'اضغط على يوم الوصول ثم يوم المغادرة لتحديد فترة الإقامة وحساب الليالي.'}
           </span>
         )}
@@ -716,15 +772,15 @@ export function InlineAvailabilityCalendar({
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-1">
               <span className="h-2.5 w-2.5 rounded bg-[#1E3A5F]" />
-              مختار
+              {isEn ? 'Selected' : 'مختار'}
             </span>
             <span className="inline-flex items-center gap-1">
               <span className="h-2.5 w-2.5 rounded border border-stone-300 bg-white" />
-              متاح
+              {isEn ? 'Available' : 'متاح'}
             </span>
             <span className="inline-flex items-center gap-1">
               <span className="h-2.5 w-2.5 rounded bg-red-200" />
-              محجوز
+              {isEn ? 'Booked' : 'محجوز'}
             </span>
           </div>
         )}

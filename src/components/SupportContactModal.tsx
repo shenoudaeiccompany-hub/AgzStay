@@ -34,7 +34,13 @@ import type {
   SupportTicketRecord,
   SupportTicketStatus,
 } from '@/types/chalet';
-import { formatArabicDate } from '@/utils/bookingPricing';
+import {
+  formatDateLocale,
+  formatNum,
+  localizeTicketCategory,
+  localizeTicketStatus,
+} from '@/utils/i18nHelpers';
+import { useLanguage } from '@/utils/useLanguage';
 
 interface SupportContactModalProps {
   initialBookingId?: string;
@@ -56,33 +62,21 @@ const SUPPORT_EMAIL =
 const SUPPORT_WHATSAPP =
   (import.meta.env.VITE_SUPPORT_WHATSAPP as string | undefined)?.replace(/\D/g, '') || '';
 
-const CATEGORY_OPTIONS: { id: SupportTicketCategory; label: string }[] = [
-  { id: 'inquiry', label: 'استفسار عام' },
-  { id: 'booking_modify', label: 'طلب تعديل حجز' },
-  { id: 'booking_cancel', label: 'طلب إلغاء حجز' },
-  { id: 'complaint', label: 'شكوى أو ملاحظة' },
-  { id: 'technical', label: 'مشكلة تقنية' },
+const CATEGORY_IDS: SupportTicketCategory[] = [
+  'inquiry',
+  'booking_modify',
+  'booking_cancel',
+  'complaint',
+  'technical',
 ];
 
-const TICKET_STATUS_META: Record<
-  SupportTicketStatus,
-  { label: string; className: string }
-> = {
-  open: {
-    label: 'قيد المراجعة',
-    className: 'bg-amber-50 text-amber-800 border-amber-200',
-  },
-  replied: {
-    label: 'تم الرد',
-    className: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  },
-  closed: {
-    label: 'مغلق',
-    className: 'bg-stone-100 text-stone-600 border-stone-200',
-  },
+const TICKET_STATUS_CLASSES: Record<SupportTicketStatus, string> = {
+  open: 'bg-amber-50 text-amber-800 border-amber-200',
+  replied: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  closed: 'bg-stone-100 text-stone-600 border-stone-200',
 };
 
-const FAQ_ITEMS: { q: string; a: string }[] = [
+const FAQ_ITEMS_AR: { q: string; a: string }[] = [
   {
     q: 'كيف تتم خطوات الحجز في منصة AgzStay؟',
     a: 'تبدأ باختيار الوحدة وتواريخ الوصول والمغادرة وعدد الضيوف (١)، ثم مراجعة السعر النهائي المعتمد من النظام ومواعيد الدخول والخروج وسياسة الإلغاء (٢)، وأخيراً تأكيد إرسال الطلب (٣) ليظهر في صفحة «حجوزاتي» فوراً.',
@@ -105,12 +99,37 @@ const FAQ_ITEMS: { q: string; a: string }[] = [
   },
 ];
 
+const FAQ_ITEMS_EN: { q: string; a: string }[] = [
+  {
+    q: 'How does booking work on AgzStay?',
+    a: 'Start by choosing the unit, check-in/check-out dates, and guest count (1), then review the system-verified total price, check-in/out times, and cancellation policy (2), and finally submit your request (3) so it appears immediately under "My Bookings".',
+  },
+  {
+    q: 'What is the free cancellation policy?',
+    a: 'Free cancellation is available at least 10 days before check-in. After that, if a reservation deposit was agreed upon, deductions follow the policy listed on each property.',
+  },
+  {
+    q: 'Should I pay any amount before physical inspection?',
+    a: 'We always advise against paying any money or reservation deposit before contacting the advertiser directly, inspecting the unit in person or upon key handover, and verifying the host identity.',
+  },
+  {
+    q: 'How can I modify or cancel my booking?',
+    a: 'From "My Bookings", click "Edit Dates / Guests" or "Cancel Booking", or submit a support ticket linked to your booking reference here and our team will follow up right away.',
+  },
+  {
+    q: 'What is the difference between a "Verified Host" badge and a standard listing?',
+    a: 'A verified advertiser submitted ownership/authorization documents and an ID or resort card that were reviewed and approved by our admin team, giving you higher confidence.',
+  },
+];
+
 export function SupportCenterContent({
   initialBookingId = '',
   onClose,
   onOpenAddProperty,
   onNavigate,
 }: SupportCenterContentProps) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
   const [activeTab, setActiveTab] = useState<'form' | 'faq' | 'tickets'>('form');
   const [authUser, setAuthUser] = useState<AuthUserSummary | null>(null);
   const [userBookings, setUserBookings] = useState<BookingRecord[]>([]);
@@ -143,13 +162,17 @@ export function SupportCenterContent({
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
   const [emailCopied, setEmailCopied] = useState(false);
 
+  const faqItems = isEn ? FAQ_ITEMS_EN : FAQ_ITEMS_AR;
+
   const loadTickets = useCallback(async (page = 0, append = false) => {
     setLoadingTickets(true);
     setTicketsError('');
     try {
       const res = await fetchMySupportTicketsPage(page, 8);
       if (res.error || !res.data) {
-        setTicketsError(res.error ?? 'تعذر تحميل تذاكر الدعم.');
+        setTicketsError(
+          res.error ?? (isEn ? 'Could not load support tickets.' : 'تعذر تحميل تذاكر الدعم.')
+        );
         return;
       }
       setTickets((prev) => (append ? [...prev, ...res.data!.items] : res.data!.items));
@@ -158,7 +181,7 @@ export function SupportCenterContent({
     } finally {
       setLoadingTickets(false);
     }
-  }, []);
+  }, [isEn]);
 
   useEffect(() => {
     let active = true;
@@ -213,30 +236,50 @@ export function SupportCenterContent({
     setCreatedTicket(null);
 
     if (contactName.trim().length < 2) {
-      setFormError('يرجى إدخال الاسم الكامل (حرفين على الأقل).');
+      setFormError(
+        isEn
+          ? 'Please enter your full name (at least 2 characters).'
+          : 'يرجى إدخال الاسم الكامل (حرفين على الأقل).'
+      );
       return;
     }
 
     const cleanPhone = contactPhone.trim();
     const cleanEmail = contactEmail.trim();
     if (!authUser && !cleanPhone && !cleanEmail) {
-      setFormError('يرجى إدخال رقم هاتف مصري أو بريد إلكتروني لنتمكن من الرد عليك.');
+      setFormError(
+        isEn
+          ? 'Please enter an Egyptian mobile number or email so we can reply.'
+          : 'يرجى إدخال رقم هاتف مصري أو بريد إلكتروني لنتمكن من الرد عليك.'
+      );
       return;
     }
     if (cleanPhone && !isValidEgyptianMobile(cleanPhone)) {
-      setFormError('رقم الهاتف غير صحيح؛ يرجى إدخال رقم مصري يبدأ بـ 010 أو 011 أو 012 أو 015.');
+      setFormError(
+        isEn
+          ? 'Invalid mobile number; enter an Egyptian number starting with 010, 011, 012, or 015.'
+          : 'رقم الهاتف غير صحيح؛ يرجى إدخال رقم مصري يبدأ بـ 010 أو 011 أو 012 أو 015.'
+      );
       return;
     }
     if (cleanEmail && !cleanEmail.includes('@')) {
-      setFormError('يرجى إدخال بريد إلكتروني صحيح.');
+      setFormError(isEn ? 'Please enter a valid email address.' : 'يرجى إدخال بريد إلكتروني صحيح.');
       return;
     }
     if (subject.trim().length < 3) {
-      setFormError('يرجى كتابة عنوان مختصر وواضح للطلب (٣ أحرف على الأقل).');
+      setFormError(
+        isEn
+          ? 'Please enter a clear short subject (at least 3 characters).'
+          : 'يرجى كتابة عنوان مختصر وواضح للطلب (٣ أحرف على الأقل).'
+      );
       return;
     }
     if (message.trim().length < 8) {
-      setFormError('يرجى توضيح تفاصيل الطلب أو المشكلة (٨ أحرف على الأقل).');
+      setFormError(
+        isEn
+          ? 'Please describe your request or issue (at least 8 characters).'
+          : 'يرجى توضيح تفاصيل الطلب أو المشكلة (٨ أحرف على الأقل).'
+      );
       return;
     }
 
@@ -253,7 +296,9 @@ export function SupportCenterContent({
       });
 
       if (res.error || !res.data) {
-        setFormError(res.error ?? 'تعذر إرسال طلب الدعم الآن.');
+        setFormError(
+          res.error ?? (isEn ? 'Could not submit support ticket right now.' : 'تعذر إرسال طلب الدعم الآن.')
+        );
         return;
       }
 
@@ -285,7 +330,7 @@ export function SupportCenterContent({
           }`}
         >
           <MessageSquarePlus className="h-4 w-4 shrink-0" />
-          <span>إرسال طلب</span>
+          <span>{isEn ? 'Send Request' : 'إرسال طلب'}</span>
         </button>
 
         <button
@@ -298,7 +343,7 @@ export function SupportCenterContent({
           }`}
         >
           <HelpCircle className="h-4 w-4 shrink-0" />
-          <span>الأسئلة الشائعة</span>
+          <span>{isEn ? 'FAQ' : 'الأسئلة الشائعة'}</span>
         </button>
 
         <button
@@ -316,7 +361,11 @@ export function SupportCenterContent({
           }`}
         >
           <Ticket className="h-4 w-4 shrink-0" />
-          <span>طلباتي ({tickets.length})</span>
+          <span>
+            {isEn
+              ? `My Tickets (${formatNum(tickets.length, lang)})`
+              : `طلباتي (${formatNum(tickets.length, lang)})`}
+          </span>
         </button>
       </div>
 
@@ -330,14 +379,19 @@ export function SupportCenterContent({
             >
               <div className="flex items-center gap-2 font-bold text-emerald-800">
                 <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                <span>تم استلام طلب الدعم وحفظه بنجاح</span>
+                <span>
+                  {isEn
+                    ? 'Support ticket received and saved successfully'
+                    : 'تم استلام طلب الدعم وحفظه بنجاح'}
+                </span>
               </div>
               <p className="mt-1.5 leading-relaxed">
-                رقم التذكرة:{' '}
+                {isEn ? 'Ticket Reference:' : 'رقم التذكرة:'}{' '}
                 <strong dir="ltr" className="font-mono text-[#1E3A5F]">
                   {createdTicket.ticketCode}
                 </strong>{' '}
-                • الحالة الحالية: <strong>قيد المراجعة</strong>.
+                • {isEn ? 'Current status:' : 'الحالة الحالية:'}{' '}
+                <strong>{localizeTicketStatus(createdTicket.status, lang)}</strong>.
               </p>
               {authUser && (
                 <button
@@ -345,27 +399,29 @@ export function SupportCenterContent({
                   onClick={() => setActiveTab('tickets')}
                   className="mt-2 inline-flex min-h-[38px] items-center rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-[#1E3A5F] shadow-2xs"
                 >
-                  متابعة حالة الطلب
+                  {isEn ? 'Track Ticket Status' : 'متابعة حالة الطلب'}
                 </button>
               )}
             </div>
           )}
 
           <div>
-            <span className="mb-2 block text-xs font-bold text-[#1F2937]">نوع الطلب</span>
+            <span className="mb-2 block text-xs font-bold text-[#1F2937]">
+              {isEn ? 'Request Type' : 'نوع الطلب'}
+            </span>
             <div className="flex flex-wrap gap-2">
-              {CATEGORY_OPTIONS.map((opt) => (
+              {CATEGORY_IDS.map((catId) => (
                 <button
-                  key={opt.id}
+                  key={catId}
                   type="button"
-                  onClick={() => setCategory(opt.id)}
+                  onClick={() => setCategory(catId)}
                   className={`min-h-[40px] rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
-                    category === opt.id
+                    category === catId
                       ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white'
                       : 'border-stone-200/70 bg-[#FAF9F6] text-[#1F2937] hover:bg-stone-100'
                   }`}
                 >
-                  {opt.label}
+                  {localizeTicketCategory(catId, lang)}
                 </button>
               ))}
             </div>
@@ -377,7 +433,7 @@ export function SupportCenterContent({
                 htmlFor="support-booking-select"
                 className="mb-1.5 block text-xs font-bold text-[#1F2937]"
               >
-                ربط الطلب بحجز محدد (اختياري)
+                {isEn ? 'Link to a specific booking (Optional)' : 'ربط الطلب بحجز محدد (اختياري)'}
               </label>
               <select
                 id="support-booking-select"
@@ -385,15 +441,21 @@ export function SupportCenterContent({
                 onChange={(e) => setBookingId(e.target.value)}
                 className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
               >
-                <option value="">— غير مرتبط بحجز معين —</option>
+                <option value="">
+                  {isEn ? '— Not linked to a specific booking —' : '— غير مرتبط بحجز معين —'}
+                </option>
                 {userBookings.map((b) => (
                   <option key={b.id} value={b.id}>
                     #{b.id.slice(0, 8).toUpperCase()} — {b.chaletTitle} (
-                    {formatArabicDate(b.checkIn)})
+                    {formatDateLocale(b.checkIn, lang)})
                   </option>
                 ))}
                 {bookingId && !userBookings.some((b) => b.id === bookingId) && (
-                  <option value={bookingId}>الحجز المرتبط (#{bookingId.slice(0, 8).toUpperCase()})</option>
+                  <option value={bookingId}>
+                    {isEn
+                      ? `Linked Booking (#${bookingId.slice(0, 8).toUpperCase()})`
+                      : `الحجز المرتبط (#${bookingId.slice(0, 8).toUpperCase()})`}
+                  </option>
                 )}
               </select>
             </div>
@@ -401,19 +463,21 @@ export function SupportCenterContent({
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1.5 block text-xs font-bold text-[#1F2937]">الاسم الكامل</label>
+              <label className="mb-1.5 block text-xs font-bold text-[#1F2937]">
+                {isEn ? 'Full Name' : 'الاسم الكامل'}
+              </label>
               <input
                 type="text"
                 required
                 value={contactName}
                 onChange={(e) => setContactName(e.target.value)}
-                placeholder="الاسم الثنائي..."
+                placeholder={isEn ? 'Your full name...' : 'الاسم الثنائي...'}
                 className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
               />
             </div>
             <div>
               <label className="mb-1.5 block text-xs font-bold text-[#1F2937]">
-                رقم الموبايل (للتواصل السريع)
+                {isEn ? 'Mobile Number (Fast Response)' : 'رقم الموبايل (للتواصل السريع)'}
               </label>
               <input
                 type="tel"
@@ -421,14 +485,14 @@ export function SupportCenterContent({
                 value={contactPhone}
                 onChange={(e) => setContactPhone(e.target.value)}
                 placeholder="01012345678"
-                className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-right text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-start text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
               />
             </div>
           </div>
 
           <div>
             <label className="mb-1.5 block text-xs font-bold text-[#1F2937]">
-              البريد الإلكتروني
+              {isEn ? 'Email Address' : 'البريد الإلكتروني'}
             </label>
             <input
               type="email"
@@ -441,25 +505,37 @@ export function SupportCenterContent({
           </div>
 
           <div>
-            <label className="mb-1.5 block text-xs font-bold text-[#1F2937]">عنوان الطلب</label>
+            <label className="mb-1.5 block text-xs font-bold text-[#1F2937]">
+              {isEn ? 'Subject' : 'عنوان الطلب'}
+            </label>
             <input
               type="text"
               required
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
-              placeholder="مثال: استفسار عن موعد الوصول أو طلب تعديل الحجز"
+              placeholder={
+                isEn
+                  ? 'e.g. Check-in time inquiry or booking modification'
+                  : 'مثال: استفسار عن موعد الوصول أو طلب تعديل الحجز'
+              }
               className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
             />
           </div>
 
           <div>
-            <label className="mb-1.5 block text-xs font-bold text-[#1F2937]">تفاصيل الرسالة</label>
+            <label className="mb-1.5 block text-xs font-bold text-[#1F2937]">
+              {isEn ? 'Message Details' : 'تفاصيل الرسالة'}
+            </label>
             <textarea
               rows={3}
               required
               value={message}
               onChange={(e) => setMessage(e.target.value)}
-              placeholder="اشرح طلبك أو المشكلة بوضوح لنتمكن من مساعدتك بأسرع وقت..."
+              placeholder={
+                isEn
+                  ? 'Describe your request or issue clearly so we can assist you quickly...'
+                  : 'اشرح طلبك أو المشكلة بوضوح لنتمكن من مساعدتك بأسرع وقت...'
+              }
               className="w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-3 text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
             />
           </div>
@@ -484,7 +560,15 @@ export function SupportCenterContent({
             ) : (
               <Send className="h-4 w-4" />
             )}
-            <span>{submitting ? 'جاري الإرسال...' : 'إرسال طلب الدعم'}</span>
+            <span>
+              {submitting
+                ? isEn
+                  ? 'Sending...'
+                  : 'جاري الإرسال...'
+                : isEn
+                ? 'Submit Support Request'
+                : 'إرسال طلب الدعم'}
+            </span>
           </button>
         </form>
       )}
@@ -492,7 +576,7 @@ export function SupportCenterContent({
       {/* Tab 2: Frequently Asked Questions */}
       {activeTab === 'faq' && (
         <div className="space-y-2.5">
-          {FAQ_ITEMS.map((item, idx) => {
+          {faqItems.map((item, idx) => {
             const isOpen = openFaqIdx === idx;
             return (
               <div
@@ -503,7 +587,7 @@ export function SupportCenterContent({
                   type="button"
                   aria-expanded={isOpen}
                   onClick={() => setOpenFaqIdx(isOpen ? null : idx)}
-                  className="flex min-h-[48px] w-full items-center justify-between gap-3 px-4 py-3 text-right text-xs font-bold text-[#1E3A5F] sm:text-sm"
+                  className="flex min-h-[48px] w-full items-center justify-between gap-3 px-4 py-3 text-start text-xs font-bold text-[#1E3A5F] sm:text-sm"
                 >
                   <span>{item.q}</span>
                   <ChevronDown
@@ -529,7 +613,9 @@ export function SupportCenterContent({
           {!authUser ? (
             <div className="rounded-2xl border border-dashed border-stone-300 bg-[#FAF9F6] p-6 text-center">
               <p className="text-xs font-semibold text-[#4B5563]">
-                يرجى تسجيل الدخول بحسابك لمتابعة حالة تذاكر الدعم وردود الإدارة.
+                {isEn
+                  ? 'Please sign in to your account to track support ticket statuses and admin replies.'
+                  : 'يرجى تسجيل الدخول بحسابك لمتابعة حالة تذاكر الدعم وردود الإدارة.'}
               </p>
               {onNavigate && (
                 <button
@@ -540,7 +626,7 @@ export function SupportCenterContent({
                   }}
                   className="mt-4 inline-flex min-h-[44px] items-center rounded-xl bg-[#1E3A5F] px-5 py-2 text-xs font-bold text-white hover:bg-[#172E4D]"
                 >
-                  تسجيل الدخول ومتابعة الحجوزات
+                  {isEn ? 'Sign In & Track Bookings' : 'تسجيل الدخول ومتابعة الحجوزات'}
                 </button>
               )}
             </div>
@@ -555,14 +641,15 @@ export function SupportCenterContent({
             </div>
           ) : tickets.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-stone-300 bg-[#FAF9F6] p-6 text-center text-xs text-[#6B7280]">
-              لا توجد تذاكر دعم مرسلة من حسابك حتى الآن.
+              {isEn
+                ? 'You have not submitted any support tickets yet.'
+                : 'لا توجد تذاكر دعم مرسلة من حسابك حتى الآن.'}
             </div>
           ) : (
             <div className="space-y-3">
               {tickets.map((t) => {
-                const statusMeta = TICKET_STATUS_META[t.status] ?? TICKET_STATUS_META.open;
-                const catLabel =
-                  CATEGORY_OPTIONS.find((c) => c.id === t.category)?.label ?? 'استفسار';
+                const statusClass =
+                  TICKET_STATUS_CLASSES[t.status] ?? TICKET_STATUS_CLASSES.open;
                 return (
                   <div
                     key={t.id}
@@ -571,12 +658,12 @@ export function SupportCenterContent({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span
-                          className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${statusMeta.className}`}
+                          className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${statusClass}`}
                         >
-                          {statusMeta.label}
+                          {localizeTicketStatus(t.status, lang)}
                         </span>
                         <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#1E3A5F]">
-                          {catLabel}
+                          {localizeTicketCategory(t.category, lang)}
                         </span>
                         {t.ticketCode && (
                           <span dir="ltr" className="font-mono text-[11px] font-bold text-[#6B7280]">
@@ -585,7 +672,7 @@ export function SupportCenterContent({
                         )}
                       </div>
                       <span className="text-[11px] text-[#6B7280]">
-                        {formatArabicDate(t.createdAt.slice(0, 10))}
+                        {formatDateLocale(t.createdAt.slice(0, 10), lang)}
                       </span>
                     </div>
 
@@ -594,13 +681,15 @@ export function SupportCenterContent({
 
                     {t.bookingId && (
                       <div className="mt-2 inline-flex items-center rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1E3A5F]">
-                        حجز مرتبط: #{t.bookingId.slice(0, 8).toUpperCase()}
+                        {isEn ? 'Linked booking:' : 'حجز مرتبط:'} #{t.bookingId.slice(0, 8).toUpperCase()}
                       </div>
                     )}
 
                     {t.adminReply && (
                       <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-950">
-                        <div className="font-bold text-emerald-800">رد خدمة العملاء:</div>
+                        <div className="font-bold text-emerald-800">
+                          {isEn ? 'Support Team Reply:' : 'رد خدمة العملاء:'}
+                        </div>
                         <p className="mt-1 leading-relaxed">{t.adminReply}</p>
                       </div>
                     )}
@@ -617,7 +706,7 @@ export function SupportCenterContent({
                     className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-stone-200/70 bg-white px-4 py-2 text-xs font-bold text-[#1E3A5F] hover:bg-stone-50"
                   >
                     {loadingTickets && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
-                    <span>عرض تذاكر أقدم</span>
+                    <span>{isEn ? 'Load older tickets' : 'عرض تذاكر أقدم'}</span>
                   </button>
                 </div>
               )}
@@ -629,7 +718,9 @@ export function SupportCenterContent({
       {/* Direct Channels Footer */}
       <div className="space-y-3 border-t border-stone-100 pt-4">
         <div className="rounded-2xl border border-stone-200/70 bg-[#FAF9F6] p-4">
-          <div className="text-xs font-semibold text-[#6B7280]">البريد الإلكتروني للإدارة والدعم</div>
+          <div className="text-xs font-semibold text-[#6B7280]">
+            {isEn ? 'Admin & Support Email' : 'البريد الإلكتروني للإدارة والدعم'}
+          </div>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
             <span className="font-mono text-sm font-bold text-[#1E3A5F]" dir="ltr">
               {SUPPORT_EMAIL}
@@ -643,23 +734,23 @@ export function SupportCenterContent({
                 {emailCopied ? (
                   <>
                     <Check className="h-3.5 w-3.5 text-emerald-600" />
-                    <span>تم النسخ</span>
+                    <span>{isEn ? 'Copied' : 'تم النسخ'}</span>
                   </>
                 ) : (
                   <>
                     <Copy className="h-3.5 w-3.5" />
-                    <span>نسخ</span>
+                    <span>{isEn ? 'Copy' : 'نسخ'}</span>
                   </>
                 )}
               </button>
               <a
                 href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(
-                  'استفسار عبر منصة إجازة ستاي (AgzStay)'
+                  isEn ? 'AgzStay Support Inquiry' : 'استفسار عبر منصة إجازة ستاي (AgzStay)'
                 )}`}
                 className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#1E3A5F] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#172E4D]"
               >
                 <Mail className="h-3.5 w-3.5" />
-                <span>إرسال بريد</span>
+                <span>{isEn ? 'Send Email' : 'إرسال بريد'}</span>
               </a>
             </div>
           </div>
@@ -668,14 +759,16 @@ export function SupportCenterContent({
         {SUPPORT_WHATSAPP && (
           <a
             href={`https://wa.me/${SUPPORT_WHATSAPP}?text=${encodeURIComponent(
-              'مرحباً فريق إجازة ستاي (AgzStay)، أود الاستفسار أو طلب مساعدة بخصوص الحجز.'
+              isEn
+                ? 'Hello AgzStay Support team, I would like help regarding a booking.'
+                : 'مرحباً فريق إجازة ستاي (AgzStay)، أود الاستفسار أو طلب مساعدة بخصوص الحجز.'
             )}`}
             target="_blank"
             rel="noopener noreferrer"
             className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white shadow-xs hover:bg-emerald-700"
           >
             <MessageCircle className="h-4 w-4" />
-            <span>تواصل مباشرة عبر واتساب الدعم</span>
+            <span>{isEn ? 'Chat on Support WhatsApp' : 'تواصل مباشرة عبر واتساب الدعم'}</span>
           </a>
         )}
 
@@ -689,7 +782,9 @@ export function SupportCenterContent({
             className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-[#C5A880] bg-[#FAF6F0] px-4 py-3 text-sm font-bold text-[#1E3A5F] hover:bg-[#F3EBDE]"
           >
             <PlusCircle className="h-4 w-4 text-[#C5A880]" />
-            <span>لديك شقة أو شاليه؟ أضف وحدتك الآن</span>
+            <span>
+              {isEn ? 'Own a chalet or apartment? List it now' : 'لديك شقة أو شاليه؟ أضف وحدتك الآن'}
+            </span>
           </button>
         )}
       </div>
@@ -703,6 +798,8 @@ export function SupportContactModal({
   onOpenAddProperty,
   onNavigate,
 }: SupportContactModalProps) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
   const modalRef = useModal<HTMLDivElement>({ onClose });
 
   return (
@@ -711,27 +808,29 @@ export function SupportContactModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="المساعدة وخدمة العملاء"
+      aria-label={isEn ? 'Help & Customer Support' : 'المساعدة وخدمة العملاء'}
     >
       <div className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xl sm:p-6">
         <div className="mb-4 flex items-start justify-between border-b border-stone-100 pb-4">
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-stone-200/70 bg-[#FAF9F6] px-3 py-1 text-xs font-bold text-[#1E3A5F]">
               <ShieldCheck className="h-3.5 w-3.5 text-[#C5A880]" />
-              دعم منصة AgzStay (إجازة ستاي)
+              {isEn ? 'AgzStay Platform Support' : 'دعم منصة AgzStay (إجازة ستاي)'}
             </span>
             <h2 className="mt-2.5 flex items-center gap-2 text-lg font-bold text-[#1F2937]">
               <Headphones className="h-5 w-5 text-[#C5A880]" />
-              <span>المساعدة وخدمة العملاء</span>
+              <span>{isEn ? 'Help & Customer Support' : 'المساعدة وخدمة العملاء'}</span>
             </h2>
             <p className="mt-1 text-xs text-[#6B7280]">
-              الأسئلة الشائعة، متابعة تذاكر الدعم، أو إرسال شكوى وطلب تعديل حجز مباشرة.
+              {isEn
+                ? 'FAQs, track support tickets, or send a complaint or booking modification request directly.'
+                : 'الأسئلة الشائعة، متابعة تذاكر الدعم، أو إرسال شكوى وطلب تعديل حجز مباشرة.'}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="إغلاق"
+            aria-label={isEn ? 'Close' : 'إغلاق'}
             className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#6B7280] hover:bg-stone-100"
           >
             <X className="h-5 w-5" />

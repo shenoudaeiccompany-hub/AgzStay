@@ -2,6 +2,7 @@ import { useRef, useState, type TouchEvent as ReactTouchEvent } from 'react';
 import { ChevronLeft, ChevronRight, Home, Maximize2 } from 'lucide-react';
 import { computeSwipeTargetIndex } from '@/utils/carouselSwipe';
 import { buildResponsiveImageAttributes } from '@/utils/imageOptimization';
+import { useLanguage } from '@/utils/useLanguage';
 
 interface ChaletGalleryProps {
   images: string[];
@@ -24,6 +25,8 @@ export function ChaletGallery({
   onSelectImage,
   onOpenLightbox,
 }: ChaletGalleryProps) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
   const [dragOffsetX, setDragOffsetX] = useState(0);
   const touchStartRef = useRef<{ x: number; y: number; horizontalLocked: boolean } | null>(null);
   const suppressClickRef = useRef(false);
@@ -115,7 +118,7 @@ export function ChaletGallery({
             }
             onOpenLightbox();
           }}
-          aria-label="عرض الصور بحجم الشاشة الكاملة"
+          aria-label={isEn ? 'View photos fullscreen' : 'عرض الصور بحجم الشاشة الكاملة'}
           style={{
             transform: dragOffsetX !== 0 ? `translate3d(${dragOffsetX}px, 0, 0)` : undefined,
             transition: dragOffsetX !== 0 ? 'none' : 'transform 220ms ease-out',
@@ -147,12 +150,14 @@ export function ChaletGallery({
         <button
           type="button"
           onClick={onOpenLightbox}
-          aria-label="تكبير معرض الصور"
+          aria-label={isEn ? 'Expand gallery' : 'تكبير معرض الصور'}
           className="absolute bottom-3 left-3 inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#1F2937]/80 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur-sm transition hover:bg-[#1F2937]"
         >
           <Maximize2 className="h-3.5 w-3.5" />
           <span>
-            تكبير المعرض ({activeImageIndex + 1}/{Math.max(1, images.length)})
+            {isEn
+              ? `Expand (${activeImageIndex + 1}/${Math.max(1, images.length)})`
+              : `تكبير المعرض (${activeImageIndex + 1}/${Math.max(1, images.length)})`}
           </span>
         </button>
 
@@ -164,7 +169,7 @@ export function ChaletGallery({
                 e.stopPropagation();
                 onSelectImage(activeImageIndex - 1);
               }}
-              aria-label="الصورة السابقة"
+              aria-label={isEn ? 'Previous photo' : 'الصورة السابقة'}
               className="absolute right-3 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/95 text-[#1F2937] shadow-xs transition hover:bg-white"
             >
               <ChevronRight className="h-5 w-5" />
@@ -175,7 +180,7 @@ export function ChaletGallery({
                 e.stopPropagation();
                 onSelectImage(activeImageIndex + 1);
               }}
-              aria-label="الصورة التالية"
+              aria-label={isEn ? 'Next photo' : 'الصورة التالية'}
               className="absolute left-3 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/95 text-[#1F2937] shadow-xs transition hover:bg-white"
             >
               <ChevronLeft className="h-5 w-5" />
@@ -198,7 +203,7 @@ export function ChaletGallery({
                   onSelectImage(idx);
                   onOpenLightbox();
                 }}
-                aria-label={`اختيار صورة ${idx + 1}`}
+                aria-label={isEn ? `Select photo ${idx + 1}` : `اختيار صورة ${idx + 1}`}
                 className={`relative h-14 w-24 shrink-0 overflow-hidden rounded-xl border-2 transition ${
                   isActive
                     ? 'border-[#1E3A5F] ring-2 ring-[#1E3A5F]/20'
@@ -209,7 +214,7 @@ export function ChaletGallery({
                   src={thumbResponsive.src}
                   srcSet={thumbResponsive.srcSet}
                   sizes={thumbResponsive.sizes}
-                  alt={`${title} - مصغرة ${idx + 1}`}
+                  alt={isEn ? `${title} - thumb ${idx + 1}` : `${title} - مصغرة ${idx + 1}`}
                   width={96}
                   height={56}
                   loading="lazy"

@@ -4103,6 +4103,110 @@ export async function submitRentalRequestOfferRpc(params: {
   }
 }
 
+export async function fetchMyRentalRequests(): Promise<RepoResult<RentalRequestRecord[]>> {
+  const localRequests = loadLocalJson<RentalRequestRecord[]>(STORAGE_KEYS.localRentalRequests, []);
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: localRequests, error: null };
+  }
+  const user = await getCurrentAuthUser();
+  if (!user) {
+    return { data: localRequests, error: null };
+  }
+  try {
+    const { data, error } = await supabase
+      .from('rental_requests')
+      .select(
+        'id, requester_id, requester_name, requester_phone, governorate, area_or_village, check_in, check_out, bedrooms, guests, max_budget, notes, status, created_at'
+      )
+      .eq('requester_id', user.id)
+      .order('created_at', { ascending: false })
+      .limit(30);
+
+    if (error) {
+      return {
+        data: null,
+        error: formatSupabaseError(error, 'تعذر تحميل طلباتك المفتوحة الآن.'),
+      };
+    }
+
+    const mapped = (data ?? []).map((row) =>
+      mapRentalRequestRow(row as Record<string, unknown>)
+    );
+
+    if (mapped.length === 0) {
+      return { data: [], error: null };
+    }
+
+    const reqIds = mapped.map((r) => r.id);
+    const { data: offersData } = await supabase
+      .from('rental_request_offers')
+      .select(
+        'id, request_id, host_id, host_name, host_phone, chalet_id, chalet_title, offered_price, message, created_at'
+      )
+      .in('request_id', reqIds)
+      .order('created_at', { ascending: false });
+
+    const offersByReq = new Map<string, RentalRequestOfferRecord[]>();
+    for (const row of (offersData as Record<string, unknown>[] | null) ?? []) {
+      const mappedOffer = mapRentalRequestOfferRow(row);
+      const list = offersByReq.get(mappedOffer.requestId) ?? [];
+      list.push(mappedOffer);
+      offersByReq.set(mappedOffer.requestId, list);
+    }
+
+    return {
+      data: mapped.map((req) => ({
+        ...req,
+        offers: offersByReq.get(req.id) ?? [],
+      })),
+      error: null,
+    };
+  } catch (err) {
+    return {
+      data: null,
+      error: formatSupabaseError(err, 'تعذر تحميل طلباتك المفتوحة.'),
+    };
+  }
+}
+
+export async function updateMyRentalRequestStatus(
+  requestId: string,
+  status: RentalRequestStatus
+): Promise<RepoResult<boolean>> {
+  const existingLocal = loadLocalJson<RentalRequestRecord[]>(
+    STORAGE_KEYS.localRentalRequests,
+    []
+  );
+  const nextLocal = existingLocal.map((item) =>
+    item.id === requestId ? { ...item, status } : item
+  );
+  saveLocalJson(STORAGE_KEYS.localRentalRequests, nextLocal);
+
+  if (!isSupabaseConfigured || !supabase || requestId.startsWith('local-req-')) {
+    return { data: true, error: null };
+  }
+
+  try {
+    const { error } = await supabase
+      .from('rental_requests')
+      .update({ status })
+      .eq('id', requestId);
+
+    if (error) {
+      return {
+        data: null,
+        error: formatSupabaseError(error, 'تعذر تحديث حالة الطلب المفتوح.'),
+      };
+    }
+    return { data: true, error: null };
+  } catch (err) {
+    return {
+      data: null,
+      error: formatSupabaseError(err, 'تعذر تحديث حالة الطلب المفتوح.'),
+    };
+  }
+}
+
 export async function askAiAssistant(
   query: string,
   context?: { chaletId?: string; governorate?: string; summary?: string }
