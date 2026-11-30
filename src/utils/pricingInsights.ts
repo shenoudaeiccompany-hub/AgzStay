@@ -1,4 +1,9 @@
-import type { Chalet, SmartPricingInsight } from '@/types/chalet';
+import type {
+  AreaDemandMetric,
+  Chalet,
+  MarketDemandInsights,
+  SmartPricingInsight,
+} from '@/types/chalet';
 
 function median(sortedAsc: number[]): number {
   if (sortedAsc.length === 0) return 0;
@@ -124,3 +129,141 @@ export function computeSmartPricingInsight(
     adviceAr: `سعرك يقع داخل النطاق الذهبي (${recommendedMin.toLocaleString('ar-EG')} – ${recommendedMax.toLocaleString('ar-EG')} ج.م) لـ ${scopeLabel}.`,
   };
 }
+
+/**
+ * Portfolio-level market demand & area average pricing analytics for the Owner/Broker dashboard.
+ */
+export function computeMarketDemandInsights(
+  allActiveUnits: Chalet[],
+  ownerUnits: Chalet[]
+): MarketDemandInsights {
+  const activePool = allActiveUnits.filter(
+    (u) => u.availabilityStatus === 'active' && u.pricePerNight > 0
+  );
+
+  const areaBuckets = new Map<
+    string,
+    { governorate: string; cityLabel: string; prices: number[]; verifiedCount: number; reviews: number }
+  >();
+
+  for (const unit of activePool) {
+    const cityLabel = (unit.city || unit.governorate || 'مصر').trim();
+    const key = `${unit.governorate}::${cityLabel}`;
+    const existing = areaBuckets.get(key) ?? {
+      governorate: unit.governorate,
+      cityLabel,
+      prices: [],
+      verifiedCount: 0,
+      reviews: 0,
+    };
+    existing.prices.push(unit.pricePerNight);
+    if (unit.ownerVerified || unit.isFeatured) existing.verifiedCount += 1;
+    existing.reviews += Number(unit.ratingCount ?? 0);
+    areaBuckets.set(key, existing);
+  }
+
+  const topAreas: AreaDemandMetric[] = Array.from(areaBuckets.values())
+    .map((bucket) => {
+      const sorted = [...bucket.prices].sort((a, b) => a - b);
+      const sum = sorted.reduce((acc, p) => acc + p, 0);
+      const avg = Math.round(sum / sorted.length);
+      const demandScore =
+        sorted.length * 12 + bucket.verifiedCount * 6 + Math.min(40, bucket.reviews * 2);
+      const demandLabel =
+        demandScore >= 60 ? 'طلب مرتفع جداً' : demandScore >= 30 ? 'طلب نشط' : 'نمو متصاعد';
+
+      return {
+        governorate: bucket.governorate,
+        cityLabel: bucket.cityLabel,
+        unitCount: sorted.length,
+        averageNightlyPrice: avg,
+        minNightlyPrice: sorted[0] ?? 0,
+        maxNightlyPrice: sorted[sorted.length - 1] ?? 0,
+        demandScore,
+        demandLabel,
+      };
+    })
+    .sort((a, b) => b.demandScore - a.demandScore)
+    .slice(0, 5);
+
+  const pricedOwnerUnits = ownerUnits.filter((u) => u.pricePerNight > 0);
+  const portfolioAveragePrice =
+    pricedOwnerUnits.length > 0
+      ? Math.round(
+          pricedOwnerUnits.reduce((acc, u) => acc + u.pricePerNight, 0) / pricedOwnerUnits.length
+        )
+      : 0;
+
+  let aboveMarketCount = 0;
+  let belowMarketCount = 0;
+  let competitiveCount = 0;
+  const alerts: MarketDemandInsights['alerts'] = [];
+
+  for (const unit of pricedOwnerUnits) {
+    const insight = computeSmartPricingInsight(unit, activePool);
+    if (insight.status === 'above_market') {
+      aboveMarketCount += 1;
+      alerts.push({
+        chaletId: unit.id,
+        title: unit.title,
+        unitPrice: unit.pricePerNight,
+        marketAverage: insight.marketAverage,
+        deltaPercent: insight.deltaPercent,
+        direction: 'above_market',
+        adviceAr: insight.headlineAr,
+      });
+    } else if (insight.status === 'below_market') {
+      belowMarketCount += 1;
+      alerts.push({
+        chaletId: unit.id,
+        title: unit.title,
+        unitPrice: unit.pricePerNight,
+        marketAverage: insight.marketAverage,
+        deltaPercent: insight.deltaPercent,
+        direction: 'below_market',
+        adviceAr: insight.headlineAr,
+      });
+    } else if (insight.status === 'competitive') {
+      competitiveCount += 1;
+    }
+  }
+
+  return {
+    topAreas,
+    portfolioAveragePrice,
+    aboveMarketCount,
+    belowMarketCount,
+    competitiveCount,
+    alerts,
+  };
+}
+
+/**
+ * Determines whether a listing qualifies for the "Resort / Area Ambassador"
+ * ("خبير المنطقة المعتمد") distinction.
+ * - Real Supabase listings qualify when `chalet.ownerId` is in `ambassadorOwnerIds`
+ *   (active `pro` / `enterprise` subscription + verified profile) AND the listing has verification/featured flags.
+ * - Demo showcase units with verified broker + featured status also showcase the badge safely.
+ */
+export function isResortAmbassadorUnit(
+  chalet: Chalet,
+  ambassadorOwnerIds?: ReadonlySet<string> | string[]
+): boolean {
+  if (!chalet.ownerVerified) return false;
+
+  if (chalet.ownerId && ambassadorOwnerIds) {
+    const hasMatch = Array.isArray(ambassadorOwnerIds)
+      ? ambassadorOwnerIds.includes(chalet.ownerId)
+      : ambassadorOwnerIds.has(chalet.ownerId);
+    if (hasMatch) return true;
+  }
+
+  // Verified broker showcase fallback for demo catalog items
+  return Boolean(
+    chalet.isDemo &&
+      chalet.isFeatured &&
+      chalet.advertiserRole === 'مكتب / وسيط' &&
+      chalet.ownerVerified
+  );
+}
+

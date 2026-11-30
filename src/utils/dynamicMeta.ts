@@ -46,6 +46,8 @@ export function applyDynamicChaletMeta(chalet: Chalet): void {
   setMetaTag('property', 'og:description', description);
   setMetaTag('property', 'og:url', url);
   setMetaTag('property', 'og:image', image);
+  setMetaTag('property', 'og:image:secure_url', image);
+  setMetaTag('property', 'og:image:alt', title);
   setMetaTag('name', 'twitter:title', title);
   setMetaTag('name', 'twitter:description', description);
   setMetaTag('name', 'twitter:image', image);
@@ -56,14 +58,24 @@ export function applyDynamicBrokerMeta(params: {
   slug: string;
   bio?: string;
   unitsCount: number;
+  minPrice?: number;
+  locations?: string[];
   previewImage?: string;
 }): void {
   if (typeof document === 'undefined') return;
   const origin = getOriginSafe();
-  const title = `كتالوج ${params.displayName} (${params.unitsCount.toLocaleString('ar-EG')} وحدة) | AgzStay`;
+  const priceText =
+    typeof params.minPrice === 'number' && params.minPrice > 0
+      ? ` • تبدأ من ${Math.round(params.minPrice).toLocaleString('ar-EG')} ج.م`
+      : '';
+  const locText =
+    params.locations && params.locations.length > 0
+      ? ` • ${params.locations.slice(0, 3).join('، ')}`
+      : '';
+  const title = `كتالوج ${params.displayName} (${params.unitsCount.toLocaleString('ar-EG')} وحدة${priceText}) | AgzStay`;
   const description =
     params.bio?.trim() ||
-    `تصفح كتالوج ${params.displayName} الخاص على AgzStay بدون إعلانات منافسين مع تقويم التوافر وحاسبة التكلفة الشفافة.`;
+    `تصفح كتالوج ${params.displayName} الخاص على AgzStay${locText}${priceText} بدون إعلانات منافسين مع تقويم التوافر وحاسبة التكلفة الشفافة.`;
   const url = `${origin}/b/${encodeURIComponent(params.slug)}`;
   const image = params.previewImage || `${origin}/icon-512.png`;
 
@@ -73,6 +85,8 @@ export function applyDynamicBrokerMeta(params: {
   setMetaTag('property', 'og:description', description);
   setMetaTag('property', 'og:url', url);
   setMetaTag('property', 'og:image', image);
+  setMetaTag('property', 'og:image:secure_url', image);
+  setMetaTag('property', 'og:image:alt', title);
   setMetaTag('name', 'twitter:title', title);
   setMetaTag('name', 'twitter:description', description);
   setMetaTag('name', 'twitter:image', image);

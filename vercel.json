@@ -17,7 +17,29 @@
       "destination": "/api/chalet-meta?id=:id"
     },
     {
+      "source": "/unit/:id",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(WhatsApp|facebookexternalhit|Facebot|Twitterbot|LinkedInBot|TelegramBot|Slackbot|Discordbot|Googlebot|bingbot|Applebot|Pinterest).*"
+        }
+      ],
+      "destination": "/api/chalet-meta?id=:id"
+    },
+    {
       "source": "/b/:slug",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(WhatsApp|facebookexternalhit|Facebot|Twitterbot|LinkedInBot|TelegramBot|Slackbot|Discordbot|Googlebot|bingbot|Applebot|Pinterest).*"
+        }
+      ],
+      "destination": "/api/chalet-meta?brokerSlug=:slug"
+    },
+    {
+      "source": "/host/:slug",
       "has": [
         {
           "type": "header",

@@ -40,6 +40,9 @@ import type {
   ProfileRole,
   PropertyType,
   RentalDuration,
+  RentalRequestOfferRecord,
+  RentalRequestRecord,
+  RentalRequestStatus,
   RouteSection,
   ServerBookingQuote,
   SubscriptionPlan,
@@ -64,6 +67,8 @@ export type RepoResult<T> =
 const STORAGE_KEYS = {
   favorites: 'agzstay_favorites_v2',
   pwaDismissed: 'agzstay_pwa_dismissed_v2',
+  localRentalRequests: 'agzstay_local_rental_requests_v1',
+  localChaletInteractions: 'agzstay_local_interactions_v1',
 } as const;
 
 export const agzstayStorageKeys = STORAGE_KEYS;
@@ -299,6 +304,7 @@ function mapChaletFromRow(row: Record<string, unknown>, ownerPhoneOverride?: str
     rules: rawRules,
     availabilityStatus: (row.availability_status as ListingAvailabilityStatus) ?? 'active',
     createdAt: row.created_at ? String(row.created_at) : undefined,
+    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
   };
 }
 
@@ -457,6 +463,48 @@ export async function signInWithEmailPassword(
     return {
       data: null,
       error: formatSupabaseError(err, 'تعذر إتمام تسجيل الدخول.'),
+    };
+  }
+}
+
+export async function signInWithGoogleOAuth(
+  redirectPath = '/owner'
+): Promise<RepoResult<boolean>> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: null, error: 'تسجيل الدخول عبر Google متاح عند ربط Supabase في البيئة.' };
+  }
+  try {
+    let redirectTo: string | undefined;
+    if (
+      typeof window !== 'undefined' &&
+      window.location.origin.startsWith('http') &&
+      !window.location.origin.includes('appassets.androidplatform.net')
+    ) {
+      const cleanPath = redirectPath.startsWith('/') ? redirectPath : `/${redirectPath}`;
+      redirectTo = `${window.location.origin}${cleanPath}`;
+    }
+
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        ...(redirectTo ? { redirectTo } : {}),
+        queryParams: {
+          access_type: 'offline',
+          prompt: 'select_account',
+        },
+      },
+    });
+    if (error) {
+      return {
+        data: null,
+        error: formatSupabaseError(error, 'تعذر فتح تسجيل الدخول عبر Google. تأكد من تفعيل مزوّد Google OAuth في Supabase.'),
+      };
+    }
+    return { data: true, error: null };
+  } catch (err) {
+    return {
+      data: null,
+      error: formatSupabaseError(err, 'تعذر الاتصال بخدمة تسجيل الدخول عبر Google.'),
     };
   }
 }
@@ -2364,8 +2412,66 @@ function mapReviewFromRow(row: Record<string, unknown>): ChaletReviewRecord {
     rating: Math.min(5, Math.max(1, Number(row.rating ?? 5))),
     comment: String(row.comment ?? ''),
     isApproved: row.is_approved !== false,
+    isVerifiedInteraction: Boolean(row.is_verified_interaction ?? false),
+    interactionSource: row.interaction_source ? String(row.interaction_source) : undefined,
     createdAt: String(row.created_at ?? new Date().toISOString()),
   };
+}
+
+export function markLocalChaletInteraction(
+  chaletId: string,
+  source: 'contact_reveal' | 'booking' | 'video_tour' = 'contact_reveal'
+): void {
+  if (!chaletId) return;
+  const current = loadLocalJson<Record<string, string>>(STORAGE_KEYS.localChaletInteractions, {});
+  current[chaletId] = source;
+  saveLocalJson(STORAGE_KEYS.localChaletInteractions, current);
+}
+
+export function hasLocalChaletInteraction(chaletId: string): {
+  isVerified: boolean;
+  source: string;
+} {
+  if (!chaletId) return { isVerified: false, source: '' };
+  const current = loadLocalJson<Record<string, string>>(STORAGE_KEYS.localChaletInteractions, {});
+  const src = current[chaletId];
+  return src ? { isVerified: true, source: src } : { isVerified: false, source: '' };
+}
+
+export async function getMyChaletInteractionStatusRpc(chaletId: string): Promise<{
+  isVerifiedInteraction: boolean;
+  interactionSource: string;
+}> {
+  const local = hasLocalChaletInteraction(chaletId);
+  if (!isSupabaseConfigured || !supabase) {
+    return {
+      isVerifiedInteraction: local.isVerified,
+      interactionSource: local.source,
+    };
+  }
+  try {
+    const { data, error } = await supabase.rpc('get_my_chalet_interaction_status', {
+      p_chalet_id: chaletId,
+    });
+    if (error || !data || typeof data !== 'object') {
+      return {
+        isVerifiedInteraction: local.isVerified,
+        interactionSource: local.source,
+      };
+    }
+    const obj = data as Record<string, unknown>;
+    const serverVerified = Boolean(obj.is_verified_interaction ?? false);
+    const serverSource = obj.interaction_source ? String(obj.interaction_source) : '';
+    return {
+      isVerifiedInteraction: serverVerified || local.isVerified,
+      interactionSource: serverSource || local.source,
+    };
+  } catch {
+    return {
+      isVerifiedInteraction: local.isVerified,
+      interactionSource: local.source,
+    };
+  }
 }
 
 export async function fetchChaletReviews(
@@ -2377,7 +2483,9 @@ export async function fetchChaletReviews(
   try {
     const { data, error } = await supabase
       .from('chalet_reviews')
-      .select('id, chalet_id, reviewer_name, rating, comment, is_approved, created_at')
+      .select(
+        'id, chalet_id, reviewer_name, rating, comment, is_approved, is_verified_interaction, interaction_source, created_at'
+      )
       .eq('chalet_id', chaletId)
       .eq('is_approved', true)
       .order('created_at', { ascending: false });
@@ -3284,7 +3392,11 @@ export async function upsertMyBrokerProfileRpc(params: {
 function mapAiLeadInquiryRow(row: Record<string, unknown>): AiLeadInquiryRecord {
   const rawSource = String(row.source ?? 'auto_responder');
   const source: AiLeadInquiryRecord['source'] =
-    rawSource === 'whatsapp_summary' || rawSource === 'hold_24h' ? rawSource : 'auto_responder';
+    rawSource === 'whatsapp_summary' ||
+    rawSource === 'hold_24h' ||
+    rawSource === 'video_tour'
+      ? rawSource
+      : 'auto_responder';
   const rawStatus = String(row.status ?? 'new');
   const status: AiLeadInquiryStatus =
     rawStatus === 'contacted' || rawStatus === 'archived' ? rawStatus : 'new';
@@ -3318,7 +3430,7 @@ export async function submitAiLeadInquiryRpc(params: {
   guests?: number;
   estimatedTotal?: number;
   summaryText?: string;
-  source?: 'auto_responder' | 'whatsapp_summary' | 'hold_24h';
+  source?: 'auto_responder' | 'whatsapp_summary' | 'hold_24h' | 'video_tour';
 }): Promise<RepoResult<AiLeadInquiryRecord | null>> {
   if (!isSupabaseConfigured || !supabase) {
     return { data: null, error: null };
@@ -3750,5 +3862,270 @@ export async function dispatchWebhookAlert(params: {
   }
 }
 
+// ============================================================================
+// Migration 013: Listing Freshness, Resort Ambassadors, Broadcast Requests & AI Proxy
+// ============================================================================
 
+export async function confirmChaletFreshnessRpc(chaletId: string): Promise<RepoResult<string>> {
+  const nowIso = new Date().toISOString();
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: nowIso, error: null };
+  }
+  try {
+    const { data, error } = await supabase.rpc('confirm_chalet_freshness', {
+      p_chalet_id: chaletId,
+    });
+    if (error) {
+      return {
+        data: null,
+        error: formatSupabaseError(error, 'تعذر تأكيد تحديث الوحدة الآن.'),
+      };
+    }
+    return { data: data ? String(data) : nowIso, error: null };
+  } catch (err) {
+    return {
+      data: null,
+      error: formatSupabaseError(err, 'تعذر تأكيد تحديث الوحدة.'),
+    };
+  }
+}
 
+export async function fetchResortAmbassadorOwnerIds(): Promise<string[]> {
+  if (!isSupabaseConfigured || !supabase) {
+    return [];
+  }
+  try {
+    const { data, error } = await supabase.rpc('get_resort_ambassador_owner_ids');
+    if (error || !Array.isArray(data)) {
+      return [];
+    }
+    return data.map((item) => String(item)).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function mapRentalRequestOfferRow(row: Record<string, unknown>): RentalRequestOfferRecord {
+  return {
+    id: String(row.id ?? ''),
+    requestId: String(row.request_id ?? ''),
+    hostId: String(row.host_id ?? ''),
+    hostName: String(row.host_name ?? 'معلن AgzStay'),
+    hostPhone: String(row.host_phone ?? ''),
+    chaletId: row.chalet_id ? String(row.chalet_id) : undefined,
+    chaletTitle: String(row.chalet_title ?? ''),
+    offeredPrice: Number(row.offered_price ?? 0),
+    message: String(row.message ?? ''),
+    createdAt: String(row.created_at ?? new Date().toISOString()),
+  };
+}
+
+function mapRentalRequestRow(row: Record<string, unknown>): RentalRequestRecord {
+  const rawStatus = String(row.status ?? 'active');
+  const status: RentalRequestStatus =
+    rawStatus === 'fulfilled' || rawStatus === 'closed' ? rawStatus : 'active';
+  return {
+    id: String(row.id ?? ''),
+    requesterId: row.requester_id ? String(row.requester_id) : undefined,
+    requesterName: String(row.requester_name ?? 'مستأجر'),
+    requesterPhone: String(row.requester_phone ?? ''),
+    governorate: String(row.governorate ?? ''),
+    areaOrVillage: String(row.area_or_village ?? ''),
+    checkIn: row.check_in ? String(row.check_in) : undefined,
+    checkOut: row.check_out ? String(row.check_out) : undefined,
+    bedrooms: Number(row.bedrooms ?? 2),
+    guests: Number(row.guests ?? 4),
+    maxBudget: Number(row.max_budget ?? 0),
+    notes: String(row.notes ?? ''),
+    status,
+    createdAt: String(row.created_at ?? new Date().toISOString()),
+  };
+}
+
+export async function submitRentalRequestRpc(params: {
+  requesterName: string;
+  requesterPhone: string;
+  governorate: string;
+  areaOrVillage?: string;
+  checkIn?: string;
+  checkOut?: string;
+  bedrooms: number;
+  guests: number;
+  maxBudget: number;
+  notes?: string;
+}): Promise<RepoResult<RentalRequestRecord>> {
+  const cleanPhone = normalizeEgyptianPhone(params.requesterPhone);
+  if (!isValidEgyptianMobile(cleanPhone)) {
+    return { data: null, error: MESSAGES.phone_invalid, errorCode: 'phone_invalid' };
+  }
+
+  if (!isSupabaseConfigured || !supabase) {
+    const localRecord: RentalRequestRecord = {
+      id: `local-req-${Date.now()}`,
+      requesterName: params.requesterName.trim(),
+      requesterPhone: cleanPhone,
+      governorate: params.governorate.trim(),
+      areaOrVillage: (params.areaOrVillage ?? '').trim(),
+      checkIn: params.checkIn || undefined,
+      checkOut: params.checkOut || undefined,
+      bedrooms: Math.max(1, Math.round(params.bedrooms)),
+      guests: Math.max(1, Math.round(params.guests)),
+      maxBudget: Math.max(0, Math.round(params.maxBudget)),
+      notes: (params.notes ?? '').trim(),
+      status: 'active',
+      createdAt: new Date().toISOString(),
+      offers: [],
+    };
+    const existing = loadLocalJson<RentalRequestRecord[]>(STORAGE_KEYS.localRentalRequests, []);
+    saveLocalJson(STORAGE_KEYS.localRentalRequests, [localRecord, ...existing].slice(0, 30));
+    return { data: localRecord, error: null };
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('submit_rental_request', {
+      p_requester_name: params.requesterName.trim(),
+      p_requester_phone: cleanPhone,
+      p_governorate: params.governorate.trim(),
+      p_area_or_village: (params.areaOrVillage ?? '').trim(),
+      p_check_in: params.checkIn || null,
+      p_check_out: params.checkOut || null,
+      p_bedrooms: Math.max(1, Math.round(params.bedrooms)),
+      p_guests: Math.max(1, Math.round(params.guests)),
+      p_max_budget: Math.max(0, Math.round(params.maxBudget)),
+      p_notes: (params.notes ?? '').trim(),
+    });
+
+    if (error || !data || typeof data !== 'object') {
+      return {
+        data: null,
+        error: formatSupabaseError(error, 'تعذر إرسال طلبك المفتوح الآن.'),
+        errorCode: extractErrorCodeKey(error) ?? undefined,
+      };
+    }
+
+    return {
+      data: mapRentalRequestRow(data as Record<string, unknown>),
+      error: null,
+    };
+  } catch (err) {
+    return {
+      data: null,
+      error: formatSupabaseError(err, 'تعذر إرسال طلبك المفتوح.'),
+    };
+  }
+}
+
+export async function fetchActiveRentalRequests(): Promise<RepoResult<RentalRequestRecord[]>> {
+  const localRequests = loadLocalJson<RentalRequestRecord[]>(STORAGE_KEYS.localRentalRequests, []);
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: localRequests, error: null };
+  }
+  try {
+    const { data, error } = await supabase
+      .from('rental_requests')
+      .select(
+        'id, requester_id, requester_name, requester_phone, governorate, area_or_village, check_in, check_out, bedrooms, guests, max_budget, notes, status, created_at'
+      )
+      .eq('status', 'active')
+      .order('created_at', { ascending: false })
+      .limit(30);
+
+    if (error) {
+      return { data: localRequests, error: null };
+    }
+
+    const mapped = (data ?? []).map((row) =>
+      mapRentalRequestRow(row as Record<string, unknown>)
+    );
+
+    if (mapped.length === 0) {
+      return { data: localRequests, error: null };
+    }
+
+    const reqIds = mapped.map((r) => r.id);
+    const { data: offersData } = await supabase
+      .from('rental_request_offers')
+      .select('id, request_id, host_id, host_name, host_phone, chalet_id, chalet_title, offered_price, message, created_at')
+      .in('request_id', reqIds)
+      .order('created_at', { ascending: false });
+
+    const offersByReq = new Map<string, RentalRequestOfferRecord[]>();
+    for (const row of (offersData as Record<string, unknown>[] | null) ?? []) {
+      const mappedOffer = mapRentalRequestOfferRow(row);
+      const list = offersByReq.get(mappedOffer.requestId) ?? [];
+      list.push(mappedOffer);
+      offersByReq.set(mappedOffer.requestId, list);
+    }
+
+    return {
+      data: mapped.map((req) => ({
+        ...req,
+        offers: offersByReq.get(req.id) ?? [],
+      })),
+      error: null,
+    };
+  } catch {
+    return { data: localRequests, error: null };
+  }
+}
+
+export async function submitRentalRequestOfferRpc(params: {
+  requestId: string;
+  chaletId: string;
+  offeredPrice?: number;
+  message?: string;
+}): Promise<RepoResult<RentalRequestOfferRecord>> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: null, error: 'يرجى ربط Supabase لإرسال ترشيحات الوحدات.' };
+  }
+  try {
+    const { data, error } = await supabase.rpc('submit_rental_request_offer', {
+      p_request_id: params.requestId,
+      p_chalet_id: params.chaletId,
+      p_offered_price: Math.max(0, Math.round(params.offeredPrice ?? 0)),
+      p_message: (params.message ?? '').trim(),
+    });
+    if (error || !data || typeof data !== 'object') {
+      return {
+        data: null,
+        error: formatSupabaseError(error, 'تعذر إرسال ترشيح الوحدة للعميل.'),
+      };
+    }
+    return {
+      data: mapRentalRequestOfferRow(data as Record<string, unknown>),
+      error: null,
+    };
+  } catch (err) {
+    return {
+      data: null,
+      error: formatSupabaseError(err, 'تعذر إرسال ترشيح الوحدة.'),
+    };
+  }
+}
+
+export async function askAiAssistant(
+  query: string,
+  context?: { chaletId?: string; governorate?: string; summary?: string }
+): Promise<{ reply: string | null; model?: string; error: string | null }> {
+  try {
+    const response = await fetch('/api/ai-assistant', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, context }),
+    });
+    const json = (await response.json()) as {
+      reply?: string;
+      model?: string;
+      error?: string;
+    };
+    if (!response.ok || !json.reply) {
+      return {
+        reply: null,
+        error: json.error ?? 'تعذر الحصول على رد من المساعد الآن.',
+      };
+    }
+    return { reply: json.reply, model: json.model, error: null };
+  } catch {
+    return { reply: null, error: 'تعذر الاتصال بنقطة المساعد الذكي على الخادم.' };
+  }
+}

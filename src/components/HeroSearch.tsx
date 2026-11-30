@@ -9,6 +9,7 @@ import {
   LayoutGrid,
   Map as MapIcon,
   MapPin,
+  Megaphone,
   Navigation,
   RotateCcw,
   Search,
@@ -75,6 +76,7 @@ interface HeroSearchProps {
   onSortChange: (sort: SortOption) => void;
   onViewModeChange: (mode: ViewMode) => void;
   onReset: () => void;
+  onOpenRentalRequest?: () => void;
 }
 
 const MAX_BUDGET_SLIDER = 30000;
@@ -150,6 +152,7 @@ export function HeroSearch({
   onSortChange,
   onViewModeChange,
   onReset,
+  onOpenRentalRequest,
 }: HeroSearchProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const cities = getCitiesForGovernorate(filters.governorate);
@@ -225,15 +228,28 @@ export function HeroSearch({
 
         {/* Above-the-Fold Quick Destinations + Anti-Fake-Ads Trust Strip */}
         <div className="mx-auto mt-7 max-w-6xl space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1E3A5F]">
               <Compass className="h-4 w-4 text-[#C5A880]" />
               <span>وجهات سريعة: اختر وجهتك بضغطة واحدة</span>
             </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-bold text-emerald-800">
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-              <span>بلا إعلانات وهمية: فحص مستندات المُلاك ومطابقة الأسعار الفعلية</span>
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-bold text-emerald-800">
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                <span>بلا إعلانات وهمية: فحص مستندات المُلاك ومطابقة الأسعار الفعلية</span>
+              </span>
+              {onOpenRentalRequest && (
+                <button
+                  type="button"
+                  data-testid="open-rental-request-btn"
+                  onClick={onOpenRentalRequest}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-[#C5A880] bg-[#1E3A5F] px-3.5 py-1 text-[11px] font-bold text-white shadow-xs transition hover:bg-[#172E4D]"
+                >
+                  <Megaphone className="h-3.5 w-3.5 text-[#C5A880]" />
+                  <span>اطلب وحدتك ونحن نرشحها لك</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">

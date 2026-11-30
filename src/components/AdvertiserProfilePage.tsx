@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
+  Award,
   BadgeCheck,
   Briefcase,
   Building2,
@@ -19,6 +20,7 @@ import {
   getBrokerCatalogUrl,
 } from '@/utils/brokerCatalog';
 import { isAdvertiserMatch } from '@/utils/chaletFilters';
+import { isResortAmbassadorUnit } from '@/utils/pricingInsights';
 import { copyChaletLink } from '@/utils/shareChalet';
 
 interface AdvertiserProfilePageProps {
@@ -26,6 +28,7 @@ interface AdvertiserProfilePageProps {
   allChalets: Chalet[];
   favorites: string[];
   compareIds?: string[];
+  ambassadorOwnerIds?: string[];
   onBack: () => void;
   onSelectChalet: (chalet: Chalet) => void;
   onToggleFavorite: (id: string) => void;
@@ -38,6 +41,7 @@ export function AdvertiserProfilePage({
   allChalets,
   favorites,
   compareIds = [],
+  ambassadorOwnerIds,
   onBack,
   onSelectChalet,
   onToggleFavorite,
@@ -116,6 +120,9 @@ export function AdvertiserProfilePage({
     const bio =
       brokerProfile?.bio ||
       buildDefaultBrokerBio(displayName, hostUnits, isBroker, isVerified);
+    const isResortAmbassador = hostUnits.some((unit) =>
+      isResortAmbassadorUnit(unit, ambassadorOwnerIds)
+    );
 
     return {
       displayName,
@@ -123,12 +130,13 @@ export function AdvertiserProfilePage({
       bio,
       isVerified,
       isBroker,
+      isResortAmbassador,
       unitCount: hostUnits.length,
       overallRating,
       totalReviews,
       locations,
     };
-  }, [brokerProfile, hostUnits, target.ownerId, target.ownerName, target.slug]);
+  }, [ambassadorOwnerIds, brokerProfile, hostUnits, target.ownerId, target.ownerName, target.slug]);
 
   const catalogUrl = useMemo(() => getBrokerCatalogUrl(stats.slug), [stats.slug]);
 
@@ -204,6 +212,16 @@ export function AdvertiserProfilePage({
                     {stats.isBroker ? 'مكتب موثّق' : 'مالك موثّق'}
                   </span>
                 )}
+
+                {stats.isResortAmbassador && (
+                  <span
+                    data-testid="profile-resort-ambassador-badge"
+                    className="inline-flex items-center gap-1 rounded-full border border-[#C5A880] bg-[#FAF6F0] px-3 py-1 text-[11px] font-bold text-[#1E3A5F]"
+                  >
+                    <Award className="h-3.5 w-3.5 text-[#C5A880]" />
+                    <span>خبير المنطقة / القرية المعتمد</span>
+                  </span>
+                )}
               </div>
 
               <h1 className="mt-2.5 text-xl font-bold text-[#1E3A5F] sm:text-2xl">
@@ -276,6 +294,7 @@ export function AdvertiserProfilePage({
                 property={unit}
                 isFavorite={favorites.includes(unit.id)}
                 isCompared={compareIds.includes(unit.id)}
+                ambassadorOwnerIds={ambassadorOwnerIds}
                 onToggleFavorite={onToggleFavorite}
                 onToggleCompare={onToggleCompare}
                 onSelect={onSelectChalet}

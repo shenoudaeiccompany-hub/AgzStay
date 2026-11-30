@@ -109,6 +109,7 @@ export interface Chalet {
   rules: string[];
   availabilityStatus: ListingAvailabilityStatus;
   createdAt?: string;
+  updatedAt?: string;
 }
 
 export type SubscriptionPlanId = 'free' | 'starter' | 'pro' | 'enterprise';
@@ -297,6 +298,8 @@ export interface ChaletReviewRecord {
   rating: number;
   comment: string;
   isApproved: boolean;
+  isVerifiedInteraction?: boolean;
+  interactionSource?: string;
   createdAt: string;
 }
 
@@ -443,7 +446,7 @@ export interface AiLeadInquiryRecord {
   guests: number;
   estimatedTotal: number;
   summaryText: string;
-  source: 'auto_responder' | 'whatsapp_summary' | 'hold_24h';
+  source: 'auto_responder' | 'whatsapp_summary' | 'hold_24h' | 'video_tour';
   status: AiLeadInquiryStatus;
   createdAt: string;
 }
@@ -500,3 +503,81 @@ export interface NearbyAlternativeRecommendation {
   score: number;
 }
 
+export type RentalRequestStatus = 'active' | 'fulfilled' | 'closed';
+
+export interface RentalRequestOfferRecord {
+  id: string;
+  requestId: string;
+  hostId: string;
+  hostName: string;
+  hostPhone: string;
+  chaletId?: string;
+  chaletTitle: string;
+  offeredPrice: number;
+  message: string;
+  createdAt: string;
+}
+
+export interface RentalRequestRecord {
+  id: string;
+  requesterId?: string;
+  requesterName: string;
+  requesterPhone: string;
+  governorate: string;
+  areaOrVillage: string;
+  checkIn?: string;
+  checkOut?: string;
+  bedrooms: number;
+  guests: number;
+  maxBudget: number;
+  notes: string;
+  status: RentalRequestStatus;
+  createdAt: string;
+  offers?: RentalRequestOfferRecord[];
+}
+
+export type DepartureHubCity = 'القاهرة' | 'الإسكندرية';
+export type TripTransportMode = 'car' | 'bus';
+
+export interface TripCostEstimate {
+  nights: number;
+  guests: number;
+  departureCity: DepartureHubCity;
+  transportMode: TripTransportMode;
+  accommodationSubtotal: number;
+  cleaningFee: number;
+  beachPassesFee: number;
+  estimatedTransportFee: number;
+  distanceKmOneWay: number;
+  totalEstimatedCost: number;
+  perPersonCost: number;
+  includesPasses: boolean;
+}
+
+export interface AreaDemandMetric {
+  governorate: string;
+  cityLabel: string;
+  unitCount: number;
+  averageNightlyPrice: number;
+  minNightlyPrice: number;
+  maxNightlyPrice: number;
+  demandScore: number;
+  demandLabel: string;
+}
+
+export interface MarketDemandInsights {
+  topAreas: AreaDemandMetric[];
+  portfolioAveragePrice: number;
+  aboveMarketCount: number;
+  belowMarketCount: number;
+  competitiveCount: number;
+  alerts: {
+    chaletId: string;
+    title: string;
+    unitPrice: number;
+    marketAverage: number;
+    deltaPercent: number;
+    direction: 'above_market' | 'below_market';
+    adviceAr: string;
+  }[];
+}

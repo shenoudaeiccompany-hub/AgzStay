@@ -113,6 +113,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     let brokerProfile: BrokerProfileMetaRow | null = null;
     let firstBrokerChalet: ChaletMetaRow | null = null;
     let unitsCount = 0;
+    let minPrice: number | null = null;
+    let brokerLocations: string[] = [];
 
     if (supabaseUrl && supabaseKey) {
       try {
@@ -135,7 +137,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           ? `owner_id=eq.${encodeURIComponent(brokerProfile.owner_id)}`
           : '';
         if (ownerFilter) {
-          const chUrl = `${supabaseUrl}/rest/v1/chalets?${ownerFilter}&availability_status=eq.active&select=id,title,images,owner_name,governorate,city&limit=20`;
+          const chUrl = `${supabaseUrl}/rest/v1/chalets?${ownerFilter}&availability_status=eq.active&select=id,title,images,owner_name,governorate,city,price_per_night&limit=30`;
           const chRes = await fetch(chUrl, {
             headers: {
               apikey: supabaseKey,
@@ -148,6 +150,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             if (Array.isArray(cRows)) {
               unitsCount = cRows.length;
               firstBrokerChalet = cRows[0] ?? null;
+              const validPrices = cRows
+                .map((r) => Number(r.price_per_night ?? 0))
+                .filter((p) => Number.isFinite(p) && p > 0);
+              if (validPrices.length > 0) {
+                minPrice = Math.min(...validPrices);
+              }
+              brokerLocations = Array.from(
+                new Set(cRows.map((r) => r.governorate || r.city || '').filter(Boolean))
+              ).slice(0, 3);
             }
           }
         }
@@ -162,10 +173,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       target.value.split('--')[0]?.replace(/-/g, ' ') ||
       'كتالوج المعلن';
     const canonicalUrl = `${origin}/b/${encodeURIComponent(target.value)}`;
-    const title = `كتالوج ${displayName} (${unitsCount > 0 ? `${unitsCount} وحدة متاحة` : 'وحدات مختارة'}) | AgzStay`;
+    const priceHint =
+      minPrice !== null ? ` • تبدأ من ${minPrice.toLocaleString('ar-EG')} ج.م` : '';
+    const locationHint =
+      brokerLocations.length > 0 ? ` • ${brokerLocations.join('، ')}` : '';
+    const title = `كتالوج ${displayName} (${
+      unitsCount > 0 ? `${unitsCount.toLocaleString('ar-EG')} وحدة متاحة` : 'وحدات مختارة'
+    }${priceHint}) | AgzStay`;
     const description =
       brokerProfile?.bio ||
-      `تصفح جميع وحدات ${displayName} المتاحة على AgzStay بدون إعلانات منافسين مع تقويم التوافر وحاسبة السعر الشفافة.`;
+      `تصفح وحدات ${displayName} المتاحة على AgzStay${locationHint}${priceHint} بدون إعلانات منافسين مع تقويم التوافر المباشر.`;
     const imageUrl =
       firstBrokerChalet?.images && firstBrokerChalet.images[0]
         ? firstBrokerChalet.images[0]
@@ -194,6 +211,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     <meta property="og:title" content="${escapeHtml(title)}" />
     <meta property="og:description" content="${escapeHtml(description)}" />
     <meta property="og:image" content="${escapeHtml(imageUrl)}" />
+    <meta property="og:image:secure_url" content="${escapeHtml(imageUrl)}" />
     <meta property="og:image:alt" content="${escapeHtml(title)}" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="${escapeHtml(title)}" />

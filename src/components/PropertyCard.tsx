@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type TouchEvent as ReactTouchEvent } from 'react';
 import {
+  Award,
   BadgeCheck,
   Bath,
   BedDouble,
@@ -38,11 +39,13 @@ import {
 } from '@/utils/chaletRatings';
 import { INFRASTRUCTURE_AMENITIES } from '@/utils/chaletFilters';
 import { buildResponsiveImageAttributes } from '@/utils/imageOptimization';
+import { isResortAmbassadorUnit } from '@/utils/pricingInsights';
 
 interface PropertyCardProps {
   property: Chalet;
   isFavorite: boolean;
   isCompared?: boolean;
+  ambassadorOwnerIds?: string[];
   onToggleFavorite: (id: string) => void;
   onToggleCompare?: (id: string) => void;
   onSelect: (property: Chalet) => void;
@@ -54,12 +57,14 @@ export function PropertyCard({
   property,
   isFavorite,
   isCompared = false,
+  ambassadorOwnerIds,
   onToggleFavorite,
   onToggleCompare,
   onSelect,
   onOpenHostProfile,
   onRatingUpdated,
 }: PropertyCardProps) {
+  const isResortAmbassador = isResortAmbassadorUnit(property, ambassadorOwnerIds);
   const images = property.images.length > 0 ? property.images : [''];
   const totalImages = images.length;
 
@@ -515,6 +520,16 @@ export function PropertyCard({
             >
               <BadgeCheck className="h-3.5 w-3.5 text-sky-600" />
               <span>صور حقيقية موثقة</span>
+            </span>
+          )}
+          {isResortAmbassador && (
+            <span
+              data-testid="resort-ambassador-badge"
+              title="وسيط / مكتب معتمد في المنطقة بباقة احترافية وهوية موثقة"
+              className="inline-flex items-center gap-1 rounded-full border border-[#C5A880] bg-[#FAF6F0] px-2.5 py-0.5 text-[11px] font-bold text-[#1E3A5F]"
+            >
+              <Award className="h-3.5 w-3.5 text-[#C5A880]" />
+              <span>خبير المنطقة المعتمد</span>
             </span>
           )}
         </div>
