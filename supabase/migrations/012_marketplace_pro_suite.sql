@@ -108,6 +108,22 @@ create table if not exists public.ai_lead_inquiries (
   created_at timestamptz not null default pg_catalog.now()
 );
 
+alter table public.ai_lead_inquiries
+  add column if not exists chalet_id text,
+  add column if not exists owner_id uuid references public.profiles(id) on delete set null,
+  add column if not exists chalet_title text not null default '',
+  add column if not exists visitor_name text not null default 'زائر مهتم',
+  add column if not exists visitor_phone text not null default '',
+  add column if not exists check_in date,
+  add column if not exists check_out date,
+  add column if not exists nights integer not null default 2,
+  add column if not exists guests integer not null default 2,
+  add column if not exists estimated_total numeric not null default 0,
+  add column if not exists summary_text text not null default '',
+  add column if not exists source text not null default 'auto_responder',
+  add column if not exists status text not null default 'new',
+  add column if not exists created_at timestamptz not null default pg_catalog.now();
+
 create index if not exists idx_ai_lead_inquiries_owner_created
   on public.ai_lead_inquiries (owner_id, status, created_at desc);
 
