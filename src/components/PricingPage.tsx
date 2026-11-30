@@ -370,32 +370,46 @@ export function PricingPage({ onNavigate, onSubscriptionSubmitted }: PricingPage
                 ))}
               </tr>
               <tr>
-                <td className="px-6 py-3.5 font-semibold text-[#6B7280]">عدد الإعلانات المتاح</td>
+                <td className="px-6 py-3.5 font-semibold text-[#6B7280]">الفئة المستهدفة</td>
+                {plans.map((p) => (
+                  <td key={p.id} className="px-4 py-3.5 text-[#4B5563]">
+                    {p.id === 'free'
+                      ? 'مالك فردي (وحدة واحدة)'
+                      : p.id === 'starter'
+                      ? 'مالك أكثر من وحدة / وسيط مبتدئ'
+                      : p.id === 'pro'
+                      ? 'بروكر محترف'
+                      : 'شركات وإدارة أملاك'}
+                  </td>
+                ))}
+              </tr>
+              <tr>
+                <td className="px-6 py-3.5 font-semibold text-[#6B7280]">مدة صلاحية الباقة</td>
+                {plans.map((p) => (
+                  <td key={p.id} className="px-4 py-3.5 font-semibold text-[#1F2937]">
+                    {p.price === 0 ? 'مفتوحة لوحدة واحدة' : '٣٠ يوماً (تُجدد شهرياً)'}
+                  </td>
+                ))}
+              </tr>
+              <tr>
+                <td className="px-6 py-3.5 font-semibold text-[#6B7280]">عدد الوحدات النشطة</td>
                 {plans.map((p) => (
                   <td key={p.id} className="px-4 py-3.5 font-semibold">
-                    {p.maxUnits.toLocaleString('ar-EG')} {p.maxUnits === 1 ? 'إعلان' : 'إعلانات'}
+                    {p.maxUnits.toLocaleString('ar-EG')} {p.maxUnits === 1 ? 'وحدة' : 'وحدات'}
                   </td>
                 ))}
               </tr>
               <tr>
-                <td className="px-6 py-3.5 font-semibold text-[#6B7280]">شارة إعلان مميز</td>
-                {plans.map((p) => (
-                  <td key={p.id} className="px-4 py-3.5">
-                    {p.isFeaturedEligible ? (
-                      <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
-                        <Check className="h-4 w-4" /> مفعّلة
-                      </span>
-                    ) : (
-                      <span className="text-[#6B7280]">غير مشمولة</span>
-                    )}
-                  </td>
-                ))}
-              </tr>
-              <tr>
-                <td className="px-6 py-3.5 font-semibold text-[#6B7280]">أولوية الظهور</td>
+                <td className="px-6 py-3.5 font-semibold text-[#6B7280]">المزايا الترويجية وأولوية الظهور</td>
                 {plans.map((p) => (
                   <td key={p.id} className="px-4 py-3.5 text-[#6B7280]">
-                    {p.priorityLabel}
+                    {p.isFeaturedEligible ? (
+                      <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                        <Check className="h-4 w-4" /> إعلان مميز • {p.priorityLabel}
+                      </span>
+                    ) : (
+                      <span>{p.priorityLabel}</span>
+                    )}
                   </td>
                 ))}
               </tr>
@@ -405,7 +419,7 @@ export function PricingPage({ onNavigate, onSubscriptionSubmitted }: PricingPage
                   <td key={p.id} className="px-4 py-3.5">
                     {p.id === 'pro' || p.id === 'enterprise' ? (
                       <span className="inline-flex items-center gap-1 font-bold text-[#1E3A5F]">
-                        <Check className="h-4 w-4 text-emerald-600" /> بعد توثيق الحساب
+                        <Check className="h-4 w-4 text-emerald-600" /> مؤهّل بعد توثيق الحساب
                       </span>
                     ) : (
                       <span className="text-[#6B7280]">غير مشمولة</span>
@@ -414,34 +428,56 @@ export function PricingPage({ onNavigate, onSubscriptionSubmitted }: PricingPage
                 ))}
               </tr>
               <tr>
-                <td className="px-6 py-3.5 font-semibold text-[#6B7280]">لوحة الطلبات المفتوحة والترشيح</td>
+                <td className="px-6 py-3.5 font-semibold text-[#6B7280]">الطلبات المفتوحة من العملاء</td>
                 {plans.map((p) => (
                   <td key={p.id} className="px-4 py-3.5">
                     {p.id === 'pro' || p.id === 'enterprise' ? (
                       <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
-                        <Check className="h-4 w-4" /> وصول مباشر + بث للعملاء
+                        <Check className="h-4 w-4" /> متابعة كاملة + ترشيح وحدات
                       </span>
                     ) : (
-                      <span className="text-[#6B7280]">مشاهدة أساسية</span>
+                      <span className="text-[#6B7280]">مشاهدة أساسية وترشيح</span>
                     )}
                   </td>
                 ))}
               </tr>
               <tr>
-                <td className="px-6 py-3.5 font-semibold text-[#6B7280]">كتالوج مستقل + تنبيهات فورية</td>
+                <td className="px-6 py-3.5 font-semibold text-[#6B7280]">لوحة المعلن، المؤشرات والتنبيهات</td>
                 {plans.map((p) => (
                   <td key={p.id} className="px-4 py-3.5">
                     {p.id === 'enterprise' ? (
                       <span className="inline-flex items-center gap-1 font-bold text-emerald-700">
-                        <Check className="h-4 w-4" /> كتالوج + Webhook + Co-Brokering
+                        <Check className="h-4 w-4" /> كتالوج + Webhook + Co-Brokering + مؤشرات السوق
                       </span>
                     ) : p.id === 'pro' ? (
                       <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
-                        <Check className="h-4 w-4" /> كتالوج /b/:slug + CRM
+                        <Check className="h-4 w-4" /> كتالوج /b/:slug + CRM + تنبيهات فورية
                       </span>
                     ) : (
-                      <span className="text-[#6B7280]">تنبيهات البوابة الأساسية</span>
+                      <span className="text-[#6B7280]">تنبيهات البوابة ومؤشرات التوافر</span>
                     )}
+                  </td>
+                ))}
+              </tr>
+              <tr>
+                <td className="px-6 py-3.5 font-semibold text-[#6B7280]">التقييمات والتوثيق</td>
+                {plans.map((p) => (
+                  <td key={p.id} className="px-4 py-3.5 text-[#4B5563]">
+                    {p.id === 'free'
+                      ? 'تقييمات الزوار الموثقة'
+                      : 'توثيق حساب المعلن + شارة التقييمات الموثقة'}
+                  </td>
+                ))}
+              </tr>
+              <tr>
+                <td className="px-6 py-3.5 font-semibold text-[#6B7280]">الدعم المتاح</td>
+                {plans.map((p) => (
+                  <td key={p.id} className="px-4 py-3.5 text-[#4B5563]">
+                    {p.id === 'enterprise'
+                      ? 'دعم مباشر وأولوية مراجعة للشركات'
+                      : p.id === 'pro'
+                      ? 'دعم فني وأولوية مراجعة الإيصالات'
+                      : 'مركز الدعم وتذاكر المساعدة'}
                   </td>
                 ))}
               </tr>

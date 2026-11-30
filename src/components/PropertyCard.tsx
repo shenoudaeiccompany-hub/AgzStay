@@ -24,7 +24,11 @@ import { formatEGP, getShortPriceUnitLabel, isMonthlyOnlyProperty } from '@/data
 import { ImageLightboxModal } from '@/components/ImageLightboxModal';
 import { ShareChaletButton } from '@/components/ShareChaletButton';
 import { StarRatingDisplay, StarRatingPicker } from '@/components/StarRating';
-import { fetchChaletReviews, submitChaletReviewRpc } from '@/services/agzstayRepository';
+import {
+  fetchChaletReviews,
+  hasLocalChaletInteraction,
+  submitChaletReviewRpc,
+} from '@/services/agzstayRepository';
 import type { Chalet } from '@/types/chalet';
 import {
   computeSwipeTargetIndex,
@@ -35,6 +39,7 @@ import {
 import {
   computeCombinedRatingSummary,
   getDemoBaselineRating,
+  hasRecentLocalReviewForChalet,
   saveLocalChaletReview,
 } from '@/utils/chaletRatings';
 import { INFRASTRUCTURE_AMENITIES } from '@/utils/chaletFilters';
@@ -221,11 +226,18 @@ export function PropertyCard({
     setSubmittingQuickRate(true);
     try {
       if (property.isDemo) {
+        if (hasRecentLocalReviewForChalet(property.id)) {
+          setQuickRateError('لقد قمت بتقييم هذه الوحدة مسبقاً.');
+          return;
+        }
+        const interaction = hasLocalChaletInteraction(property.id);
         const { allForChalet } = saveLocalChaletReview({
           chaletId: property.id,
           reviewerName: quickName,
           rating: quickRating,
           comment: quickComment,
+          isVerifiedInteraction: interaction.isVerified,
+          interactionSource: interaction.source,
         });
         const baseline = getDemoBaselineRating(property);
         const summary = computeCombinedRatingSummary({

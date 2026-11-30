@@ -110,6 +110,7 @@ import {
   getArabicRatingLabel,
   getDemoBaselineRating,
   getLocalReviewsForChalet,
+  hasRecentLocalReviewForChalet,
   saveLocalChaletReview,
 } from '@/utils/chaletRatings';
 import { isResortAmbassadorUnit } from '@/utils/pricingInsights';
@@ -201,11 +202,14 @@ export function PropertyDetailPage({
   const [departureCity, setDepartureCity] = useState<DepartureHubCity>('القاهرة');
   const [transportMode, setTransportMode] = useState<TripTransportMode>('car');
   const [includeBeachPasses, setIncludeBeachPasses] = useState(!chalet.includesPasses);
+  const [estimatorNightsOverride, setEstimatorNightsOverride] = useState<number | null>(null);
+  const [estimatorGuestsOverride, setEstimatorGuestsOverride] = useState<number | null>(null);
 
   const [isVideoTourOpen, setIsVideoTourOpen] = useState(false);
   const [videoTourName, setVideoTourName] = useState('');
   const [videoTourPhone, setVideoTourPhone] = useState('');
-  const [videoTourSlot, setVideoTourSlot] = useState('اليوم مساءً (٥ - ٨ م)');
+  const [videoTourDate, setVideoTourDate] = useState(() => formatIsoDate(new Date()));
+  const [videoTourSlot, setVideoTourSlot] = useState('٥:٠٠ م - ٨:٠٠ م');
   const [submittingVideoTour, setSubmittingVideoTour] = useState(false);
   const [videoTourError, setVideoTourError] = useState('');
   const [videoTourSuccess, setVideoTourSuccess] = useState('');
@@ -230,6 +234,8 @@ export function PropertyDetailPage({
     setVideoTourError('');
     setVideoTourSuccess('');
     setIncludeBeachPasses(!chalet.includesPasses);
+    setEstimatorNightsOverride(null);
+    setEstimatorGuestsOverride(null);
 
     let active = true;
     void getMyChaletInteractionStatusRpc(chalet.id).then((status) => {
@@ -427,13 +433,26 @@ export function PropertyDetailPage({
     ]
   );
 
+  const effectiveEstimatorNights = Math.max(1, estimatorNightsOverride ?? quote.nights);
+  const effectiveEstimatorGuests = Math.max(
+    1,
+    Math.min(chalet.maxGuests || 20, estimatorGuestsOverride ?? guests)
+  );
+  const estimatorQuote = useMemo(
+    () =>
+      effectiveEstimatorNights === quote.nights
+        ? quote
+        : calculateInformationalQuote(effectiveChaletForQuote, effectiveEstimatorNights, checkIn),
+    [checkIn, effectiveChaletForQuote, effectiveEstimatorNights, quote]
+  );
+
   const tripCostEstimate = useMemo(
     () =>
       estimateTripTotalCost({
         chalet: effectiveChaletForQuote,
-        accommodationSubtotal: quote.subtotal,
-        nights: quote.nights,
-        guests,
+        accommodationSubtotal: estimatorQuote.subtotal,
+        nights: estimatorQuote.nights,
+        guests: effectiveEstimatorGuests,
         departureCity,
         transportMode,
         includeBeachPasses,
@@ -441,10 +460,10 @@ export function PropertyDetailPage({
     [
       departureCity,
       effectiveChaletForQuote,
-      guests,
+      effectiveEstimatorGuests,
+      estimatorQuote.nights,
+      estimatorQuote.subtotal,
       includeBeachPasses,
-      quote.nights,
-      quote.subtotal,
       transportMode,
     ]
   );
@@ -668,13 +687,14 @@ export function PropertyDetailPage({
     }
     setSubmittingVideoTour(true);
     try {
-      const summaryText = `طلب معاينة فيديو مباشرة (٥ دقائق) — الموعد المقترح: ${videoTourSlot}`;
+      const formattedSlotLabel = `${videoTourDate ? formatArabicDate(videoTourDate) : 'اليوم'} (${videoTourSlot})`;
+      const summaryText = `طلب معاينة فيديو مباشرة (٥ دقائق) — التاريخ: ${videoTourDate || todayIso} • الوقت: ${videoTourSlot}`;
       if (!chalet.isDemo) {
         const res = await submitAiLeadInquiryRpc({
           chaletId: chalet.id,
           visitorName: cleanName,
           visitorPhone: cleanPhone,
-          checkIn,
+          checkIn: videoTourDate || checkIn,
           checkOut,
           nights,
           guests,
@@ -689,7 +709,7 @@ export function PropertyDetailPage({
         void dispatchWebhookAlert({
           eventType: 'inquiry',
           title: 'طلب معاينة فيديو مباشرة (٥ دقائق)',
-          message: `${cleanName} (${cleanPhone}) طلب معاينة فيديو لوحدة ${chalet.title} — ${videoTourSlot}`,
+          message: `${cleanName} (${cleanPhone}) طلب معاينة فيديو لوحدة ${chalet.title} — ${formattedSlotLabel}`,
         });
       }
       markLocalChaletInteraction(chalet.id, 'video_tour');
@@ -699,7 +719,7 @@ export function PropertyDetailPage({
           : { isVerifiedInteraction: true, interactionSource: 'video_tour' }
       );
       setVideoTourSuccess(
-        `تم تسجيل طلب معاينة الفيديو المباشرة (${videoTourSlot}) بنجاح! يمكنك أيضاً فتح واتساب لتأكيد المكالمة مع المعلن فوراً.`
+        `تم تسجيل طلب معاينة الفيديو المباشرة (${formattedSlotLabel}) بنجاح! يمكنك أيضاً فتح واتساب لتأكيد المكالمة مع المعلن فوراً.`
       );
     } finally {
       setSubmittingVideoTour(false);
@@ -752,6 +772,10 @@ export function PropertyDetailPage({
     setSubmittingReview(true);
     try {
       if (chalet.isDemo) {
+        if (hasRecentLocalReviewForChalet(chalet.id)) {
+          setReviewError('لقد قمت بتقييم هذه الوحدة مسبقاً.');
+          return;
+        }
         const { allForChalet } = saveLocalChaletReview({
           chaletId: chalet.id,
           reviewerName,
@@ -1123,7 +1147,52 @@ export function PropertyDetailPage({
               </span>
             </div>
 
-            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <div>
+                <label
+                  htmlFor="estimator-nights-input"
+                  className="mb-1.5 block text-[11px] font-bold text-[#6B7280]"
+                >
+                  عدد الليالي
+                </label>
+                <input
+                  id="estimator-nights-input"
+                  type="number"
+                  min={1}
+                  max={60}
+                  value={effectiveEstimatorNights}
+                  onChange={(e) => {
+                    const v = Math.max(1, Math.min(60, Number(e.target.value) || 1));
+                    setEstimatorNightsOverride(v);
+                  }}
+                  className="h-[46px] w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs font-bold text-[#1E3A5F] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="estimator-guests-input"
+                  className="mb-1.5 block text-[11px] font-bold text-[#6B7280]"
+                >
+                  عدد الأفراد
+                </label>
+                <input
+                  id="estimator-guests-input"
+                  type="number"
+                  min={1}
+                  max={Math.max(1, chalet.maxGuests || 20)}
+                  value={effectiveEstimatorGuests}
+                  onChange={(e) => {
+                    const v = Math.max(
+                      1,
+                      Math.min(chalet.maxGuests || 20, Number(e.target.value) || 1)
+                    );
+                    setEstimatorGuestsOverride(v);
+                  }}
+                  className="h-[46px] w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs font-bold text-[#1E3A5F] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                />
+              </div>
+
               <div>
                 <span className="mb-1.5 block text-[11px] font-bold text-[#6B7280]">مدينة الانطلاق</span>
                 <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-stone-200/80 bg-[#FAF9F6] p-1">
@@ -1174,7 +1243,7 @@ export function PropertyDetailPage({
                 </div>
               </div>
 
-              <div className="flex items-end">
+              <div className="flex items-end sm:col-span-2 lg:col-span-1">
                 <label className="flex h-[46px] w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs font-bold text-[#1E3A5F]">
                   <span>
                     {chalet.includesPasses ? 'تذاكر الشاطئ مشمولة' : 'إضافة تقدير دخول الشاطئ'}
@@ -1205,7 +1274,9 @@ export function PropertyDetailPage({
               </div>
               <div>
                 <span className="block text-[11px] text-[#6B7280]">
-                  {transportMode === 'car' ? 'وقود وبوابات ذهاب وعودة' : `تذاكر باص (${guests} أفراد)`}
+                  {transportMode === 'car'
+                    ? 'وقود وبوابات ذهاب وعودة'
+                    : `تذاكر باص (${effectiveEstimatorGuests} أفراد)`}
                 </span>
                 <strong className="mt-0.5 block text-sm font-bold text-[#1F2937]">
                   {formatEGP(tripCostEstimate.estimatedTransportFee)}
@@ -1224,19 +1295,22 @@ export function PropertyDetailPage({
             <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#1E3A5F] px-4 py-3 text-white">
               <div>
                 <span className="block text-[11px] text-stone-200">
-                  التكلفة الشاملة التقديرية للرحلة ({guests.toLocaleString('ar-EG')} أفراد)
+                  التكلفة الشاملة التقديرية للرحلة ({effectiveEstimatorGuests.toLocaleString('ar-EG')} أفراد)
                 </span>
                 <strong className="text-lg font-extrabold text-[#FAF9F6]">
                   {formatEGP(tripCostEstimate.totalEstimatedCost)}
                 </strong>
               </div>
               <div className="rounded-xl bg-white/10 px-3 py-1.5 text-left">
-                <span className="block text-[10px] text-stone-200">نصيب الفرد الكامل</span>
+                <span className="block text-[10px] text-stone-200">نصيب الفرد التقديري</span>
                 <strong className="text-sm font-extrabold text-[#C5A880]">
                   {formatEGP(tripCostEstimate.perPersonCost)} / فرد
                 </strong>
               </div>
             </div>
+            <p className="mt-2.5 text-[11px] font-medium text-[#6B7280]">
+              ملاحظة: جميع أرقام الانتقالات ورسوم الشاطئ والتكلفة الإجمالية الواردة أعلاه هي أسعار تقديرية استرشادية للتخطيط فقط وليست سعراً نهائياً مضموناً.
+            </p>
           </section>
 
           {/* Advertiser / Office Quick Card */}
@@ -1413,8 +1487,8 @@ export function PropertyDetailPage({
                       <span>سيظهر تقييمك بشارة «تقييم موثق» بعد تواصلك أو حجزك</span>
                     </span>
                   ) : (
-                    <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[10px] font-semibold text-[#6B7280]">
-                      تُوثَّق التقييمات تلقائياً عند وجود تواصل أو حجز مسبق للوحدة
+                    <span className="rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-2.5 py-1 text-[10px] font-semibold text-[#4B5563]">
+                      لتوثيق تقييمك بشارة «تقييم موثق»: اكشف رقم المعلن أو اطلب معاينة فيديو أو احجز الوحدة أولاً — يمكنك إضافة تقييم عادي الآن
                     </span>
                   )}
                   {chalet.isDemo && (
@@ -2362,16 +2436,36 @@ export function PropertyDetailPage({
                       placeholder="01012345678"
                       className="h-9 w-full rounded-lg border border-stone-200 bg-white px-3 text-left text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
                     />
-                    <select
-                      value={videoTourSlot}
-                      onChange={(e) => setVideoTourSlot(e.target.value)}
-                      className="h-9 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
-                    >
-                      <option value="اليوم مساءً (٥ - ٨ م)">اليوم مساءً (٥ - ٨ م)</option>
-                      <option value="غداً صباحاً (١١ ص - ٢ م)">غداً صباحاً (١١ ص - ٢ م)</option>
-                      <option value="غداً مساءً (٥ - ٨ م)">غداً مساءً (٥ - ٨ م)</option>
-                      <option value="في أقرب وقت ممكن">في أقرب وقت ممكن</option>
-                    </select>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-[10px] font-bold text-[#6B7280]">
+                          اليوم المفضل
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          min={todayIso}
+                          value={videoTourDate}
+                          onChange={(e) => setVideoTourDate(e.target.value)}
+                          className="h-9 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[10px] font-bold text-[#6B7280]">
+                          الفترة / الساعة
+                        </label>
+                        <select
+                          value={videoTourSlot}
+                          onChange={(e) => setVideoTourSlot(e.target.value)}
+                          className="h-9 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                        >
+                          <option value="١١:٠٠ ص - ٢:٠٠ م">١١:٠٠ ص - ٢:٠٠ م</option>
+                          <option value="٢:٠٠ م - ٥:٠٠ م">٢:٠٠ م - ٥:٠٠ م</option>
+                          <option value="٥:٠٠ م - ٨:٠٠ م">٥:٠٠ م - ٨:٠٠ م</option>
+                          <option value="في أقرب وقت متاح">في أقرب وقت متاح</option>
+                        </select>
+                      </div>
+                    </div>
 
                     {videoTourError && (
                       <p className="text-[11px] font-semibold text-red-700" role="alert">
@@ -2387,7 +2481,8 @@ export function PropertyDetailPage({
                           onClick={async () => {
                             const phone = await ensureContactPhone();
                             if (!phone) return;
-                            const msg = `مرحباً، أطلب معاينة فيديو مباشرة (٥ دقائق) لوحدة "${chalet.title}" على AgzStay في الموعد المقترح: ${videoTourSlot}.`;
+                            const dateStr = videoTourDate ? formatArabicDate(videoTourDate) : 'اليوم';
+                            const msg = `مرحباً، أطلب معاينة فيديو مباشرة (٥ دقائق) لوحدة "${chalet.title}" على AgzStay في الموعد المقترح: ${dateStr} (${videoTourSlot}).`;
                             window.open(buildWhatsAppPhoneUrl(phone, msg), '_blank', 'noopener,noreferrer');
                           }}
                           className="inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white hover:bg-emerald-700"

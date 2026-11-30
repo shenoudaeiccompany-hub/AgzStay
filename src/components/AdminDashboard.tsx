@@ -95,8 +95,10 @@ import {
   formatArabicDate,
 } from '@/utils/bookingPricing';
 import {
+  buildReportAlertSummary,
   buildSubscriptionAlertSummary,
   buildTelegramShareUrl,
+  buildTicketAlertSummary,
   buildVerificationAlertSummary,
 } from '@/utils/instantAlerts';
 
@@ -1187,34 +1189,56 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {subscriptions.find((s) => s.status === 'pending') && (() => {
-              const latestPendingSub = subscriptions.find((s) => s.status === 'pending')!;
-              const summary = buildSubscriptionAlertSummary(latestPendingSub);
+            {(() => {
+              const latestPendingSub = subscriptions.find((s) => s.status === 'pending');
+              const latestPendingVer = verifications.find((v) => v.status === 'pending');
+              const latestOpenReport = reports.find((r) => r.status === 'open');
+              const latestOpenTicket = supportTickets.find((t) => t.status === 'open');
+              const quickSummary = latestPendingSub
+                ? buildSubscriptionAlertSummary(latestPendingSub)
+                : latestPendingVer
+                ? buildVerificationAlertSummary(latestPendingVer)
+                : latestOpenReport
+                ? buildReportAlertSummary(
+                    latestOpenReport,
+                    latestOpenReport.chaletTitle || unitTitleById.get(latestOpenReport.chaletId)
+                  )
+                : latestOpenTicket
+                ? buildTicketAlertSummary(latestOpenTicket)
+                : '';
+              const quickLabel = latestPendingSub
+                ? 'تليجرام أحدث إيصال'
+                : latestPendingVer
+                ? 'تليجرام أحدث توثيق'
+                : latestOpenReport
+                ? 'تليجرام أحدث بلاغ'
+                : 'تليجرام أحدث تذكرة';
+              if (!quickSummary) return null;
               return (
                 <div
                   data-testid="admin-alert-quick-actions"
                   className="flex flex-wrap items-center gap-1.5"
                 >
                   <a
-                    href={buildTelegramShareUrl(summary)}
+                    href={buildTelegramShareUrl(quickSummary)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-sky-800 hover:bg-sky-100"
                   >
                     <Send className="h-3 w-3" />
-                    <span>تليجرام أحدث إيصال</span>
+                    <span>{quickLabel}</span>
                   </a>
                   <button
                     type="button"
-                    onClick={() => void handleCopyAlertSummary('banner-sub', summary)}
+                    onClick={() => void handleCopyAlertSummary('banner-quick', quickSummary)}
                     className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
                   >
-                    {copiedAlertKey === 'banner-sub' ? (
+                    {copiedAlertKey === 'banner-quick' ? (
                       <Check className="h-3 w-3 text-emerald-600" />
                     ) : (
                       <Copy className="h-3 w-3 text-[#C5A880]" />
                     )}
-                    <span>{copiedAlertKey === 'banner-sub' ? 'تم النسخ' : 'نسخ الملخص'}</span>
+                    <span>{copiedAlertKey === 'banner-quick' ? 'تم النسخ' : 'نسخ الملخص'}</span>
                   </button>
                 </div>
               );
@@ -2015,39 +2039,68 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                         )}
                       </div>
 
-                      {report.status === 'open' && (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={reviewingReportId === report.id}
-                            onClick={() => void handleReviewReport(report, 'hide_listing')}
-                            className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-red-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-60"
-                          >
-                            <EyeOff className="h-3.5 w-3.5" />
-                            <span>إخفاء الوحدة وإغلاق البلاغ</span>
-                          </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <a
+                          href={buildTelegramShareUrl(buildReportAlertSummary(report, resolvedTitle))}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-800 hover:bg-sky-100"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          <span>تليجرام</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyAlertSummary(
+                              `rep-${report.id}`,
+                              buildReportAlertSummary(report, resolvedTitle)
+                            )
+                          }
+                          className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/80 bg-white px-3 py-1.5 text-xs font-bold text-[#1E3A5F] hover:bg-stone-50"
+                        >
+                          {copiedAlertKey === `rep-${report.id}` ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5 text-[#C5A880]" />
+                          )}
+                          <span>{copiedAlertKey === `rep-${report.id}` ? 'تم النسخ' : 'نسخ الملخص'}</span>
+                        </button>
 
-                          <button
-                            type="button"
-                            disabled={reviewingReportId === report.id}
-                            onClick={() => void handleReviewReport(report, 'resolve_keep')}
-                            className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            <span>تمت المراجعة (إبقاء الوحدة)</span>
-                          </button>
+                        {report.status === 'open' && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={reviewingReportId === report.id}
+                              onClick={() => void handleReviewReport(report, 'hide_listing')}
+                              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-red-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-60"
+                            >
+                              <EyeOff className="h-3.5 w-3.5" />
+                              <span>إخفاء الوحدة وإغلاق البلاغ</span>
+                            </button>
 
-                          <button
-                            type="button"
-                            disabled={reviewingReportId === report.id}
-                            onClick={() => void handleReviewReport(report, 'dismiss')}
-                            className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/70 bg-white px-3 py-1.5 text-xs font-semibold text-[#6B7280] hover:bg-slate-50 disabled:opacity-60"
-                          >
-                            <XCircle className="h-3.5 w-3.5" />
-                            <span>تجاهل البلاغ</span>
-                          </button>
-                        </div>
-                      )}
+                            <button
+                              type="button"
+                              disabled={reviewingReportId === report.id}
+                              onClick={() => void handleReviewReport(report, 'resolve_keep')}
+                              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              <span>تمت المراجعة (إبقاء الوحدة)</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={reviewingReportId === report.id}
+                              onClick={() => void handleReviewReport(report, 'dismiss')}
+                              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/70 bg-white px-3 py-1.5 text-xs font-semibold text-[#6B7280] hover:bg-slate-50 disabled:opacity-60"
+                            >
+                              <XCircle className="h-3.5 w-3.5" />
+                              <span>تجاهل البلاغ</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
 
                     {report.status === 'open' && (
@@ -2196,6 +2249,34 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                       >
                         <Send className="h-3.5 w-3.5" />
                         <span>إرسال الرد (تم الرد)</span>
+                      </button>
+
+                      <a
+                        href={buildTelegramShareUrl(buildTicketAlertSummary(ticket))}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs font-bold text-sky-800 hover:bg-sky-100"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        <span>تليجرام</span>
+                      </a>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopyAlertSummary(
+                            `ticket-${ticket.id}`,
+                            buildTicketAlertSummary(ticket)
+                          )
+                        }
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-stone-200/80 bg-white px-3.5 py-2 text-xs font-bold text-[#1E3A5F] hover:bg-stone-50"
+                      >
+                        {copiedAlertKey === `ticket-${ticket.id}` ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5 text-[#C5A880]" />
+                        )}
+                        <span>{copiedAlertKey === `ticket-${ticket.id}` ? 'تم النسخ' : 'نسخ الملخص'}</span>
                       </button>
 
                       {ticket.status !== 'closed' ? (

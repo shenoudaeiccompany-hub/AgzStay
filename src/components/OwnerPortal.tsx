@@ -36,6 +36,7 @@ import {
   TrendingUp,
   Upload,
   User,
+  Video,
   X,
 } from 'lucide-react';
 import {
@@ -374,6 +375,18 @@ export function OwnerPortal({
 
   // Migration 013: Broadcast Rental Requests, Stale Freshness & Lead Alert Copy
   const [rentalRequests, setRentalRequests] = useState<RentalRequestRecord[]>([]);
+  const [requestLocationFilter, setRequestLocationFilter] = useState<string>('الكل');
+  const [requestMinBudgetFilter, setRequestMinBudgetFilter] = useState<string>('');
+  const [requestStatusFilter, setRequestStatusFilter] = useState<'all' | 'pending' | 'handled'>('all');
+  const [handledRequestIds, setHandledRequestIds] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('agzstay_handled_broadcast_requests_v1');
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch {
+      return [];
+    }
+  });
   const [offerChaletByReqId, setOfferChaletByReqId] = useState<Record<string, string>>({});
   const [offerPriceByReqId, setOfferPriceByReqId] = useState<Record<string, string>>({});
   const [offerNoteByReqId, setOfferNoteByReqId] = useState<Record<string, string>>({});
@@ -595,6 +608,65 @@ export function OwnerPortal({
       ),
     [marketUnits, units]
   );
+
+  const generalLeadInquiries = useMemo(
+    () => aiLeadInquiries.filter((inq) => inq.source !== 'video_tour'),
+    [aiLeadInquiries]
+  );
+
+  const videoTourInquiries = useMemo(
+    () => aiLeadInquiries.filter((inq) => inq.source === 'video_tour'),
+    [aiLeadInquiries]
+  );
+
+  const requestGovernorateOptions = useMemo(
+    () => Array.from(new Set(rentalRequests.map((r) => r.governorate).filter(Boolean))),
+    [rentalRequests]
+  );
+
+  const filteredRentalRequests = useMemo(() => {
+    const minBudgetNum = Number(requestMinBudgetFilter) || 0;
+    return rentalRequests.filter((req) => {
+      if (
+        requestLocationFilter !== 'الكل' &&
+        req.governorate !== requestLocationFilter
+      ) {
+        return false;
+      }
+      if (minBudgetNum > 0 && req.maxBudget > 0 && req.maxBudget < minBudgetNum) {
+        return false;
+      }
+      const isHandled =
+        handledRequestIds.includes(req.id) ||
+        Boolean(sentOfferReqIds[req.id]) ||
+        Boolean(req.offers?.some((o) => o.hostId === authUser?.id));
+      if (requestStatusFilter === 'handled' && !isHandled) return false;
+      if (requestStatusFilter === 'pending' && isHandled) return false;
+      return true;
+    });
+  }, [
+    authUser?.id,
+    handledRequestIds,
+    rentalRequests,
+    requestLocationFilter,
+    requestMinBudgetFilter,
+    requestStatusFilter,
+    sentOfferReqIds,
+  ]);
+
+  const toggleHandledRequest = (requestId: string) => {
+    setHandledRequestIds((prev) => {
+      const next = prev.includes(requestId)
+        ? prev.filter((id) => id !== requestId)
+        : [...prev, requestId];
+      try {
+        window.localStorage.setItem('agzstay_handled_broadcast_requests_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -3140,13 +3212,13 @@ export function OwnerPortal({
           </div>
         )}
 
-        {aiLeadInquiries.length === 0 ? (
+        {generalLeadInquiries.length === 0 ? (
           <div className="mt-4 rounded-xl border border-dashed border-stone-200 bg-[#FAF9F6] px-4 py-5 text-center text-xs text-[#6B7280]">
-            لا توجد استفسارات عملاء مسجلة بعد — ستظهر هنا فور إرسال أي عميل لبياناته أو حجزه المبدئي.
+            لا توجد استفسارات عملاء عامة مسجلة بعد — ستظهر هنا فور إرسال أي عميل لبياناته أو حجزه المبدئي.
           </div>
         ) : (
           <div className="mt-4 space-y-2.5">
-            {aiLeadInquiries.slice(0, 8).map((inq) => (
+            {generalLeadInquiries.slice(0, 8).map((inq) => (
               <div
                 key={inq.id}
                 className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 text-xs sm:flex-row sm:items-center ${
@@ -3164,11 +3236,7 @@ export function OwnerPortal({
                       </span>
                     )}
                     <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#1E3A5F]">
-                      {inq.source === 'hold_24h'
-                        ? 'حجز مبدئي ٢٤ ساعة'
-                        : inq.source === 'video_tour'
-                        ? 'معاينة فيديو ٥ دقائق'
-                        : 'استفسار مباشر'}
+                      {inq.source === 'hold_24h' ? 'حجز مبدئي ٢٤ ساعة' : 'استفسار مباشر'}
                     </span>
                     <span
                       className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
@@ -3184,6 +3252,9 @@ export function OwnerPortal({
                         : inq.status === 'contacted'
                         ? 'تم التواصل'
                         : 'مؤرشف'}
+                    </span>
+                    <span className="text-[10px] text-[#6B7280]">
+                      • {formatArabicDate(inq.createdAt.slice(0, 10))}
                     </span>
                   </div>
                   <p className="text-[#4B5563]">
@@ -3260,6 +3331,155 @@ export function OwnerPortal({
         )}
       </section>
 
+      {/* Dedicated Video Tour Requests (5 Minutes) Section */}
+      <section
+        data-testid="video-tour-requests-section"
+        aria-label="طلبات معاينة الفيديو المباشرة"
+        className="mt-6 rounded-2xl border border-[#C5A880]/70 bg-white p-5 shadow-xs sm:p-6"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF6F0] text-[#1E3A5F]">
+              <Video className="h-4.5 w-4.5 text-[#C5A880]" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-bold text-[#1E3A5F]">
+                  طلبات معاينة الفيديو المباشرة (٥ دقائق)
+                </h2>
+                {videoTourInquiries.filter((i) => i.status === 'new').length > 0 && (
+                  <span className="rounded-full bg-[#C5A880] px-2.5 py-0.5 text-[11px] font-bold text-[#1F2937]">
+                    {videoTourInquiries
+                      .filter((i) => i.status === 'new')
+                      .length.toLocaleString('ar-EG')}{' '}
+                    بانتظار المكالمة
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-[#6B7280]">
+                قسم مستقل يعرض الموعد والوقت المطلوب لمكالمات المعاينة المباشرة وتواصل واتساب وتحديث الحالة.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {videoTourInquiries.length === 0 ? (
+          <div className="mt-4 rounded-xl border border-dashed border-stone-200 bg-[#FAF9F6] px-4 py-5 text-center text-xs text-[#6B7280]">
+            لا توجد طلبات معاينة فيديو مباشرة حالياً — عند طلب مستأجر لمكالمة فيديو ٥ دقائق ستظهر هنا بالموعد والتفاصيل.
+          </div>
+        ) : (
+          <div className="mt-4 space-y-2.5">
+            {videoTourInquiries.map((inq) => (
+              <div
+                key={inq.id}
+                className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 text-xs sm:flex-row sm:items-center ${
+                  inq.status === 'new'
+                    ? 'border-[#C5A880] bg-[#FAF6F0]/70'
+                    : 'border-stone-200/70 bg-[#FAF9F6]'
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <strong className="text-[#1E3A5F]">{inq.visitorName}</strong>
+                    {inq.visitorPhone && (
+                      <span dir="ltr" className="font-semibold text-[#1F2937]">
+                        {inq.visitorPhone}
+                      </span>
+                    )}
+                    <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#1E3A5F]">
+                      معاينة فيديو ٥ دقائق
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        inq.status === 'new'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : inq.status === 'contacted'
+                          ? 'bg-sky-100 text-sky-800'
+                          : 'bg-stone-200 text-[#6B7280]'
+                      }`}
+                    >
+                      {inq.status === 'new'
+                        ? 'جديد'
+                        : inq.status === 'contacted'
+                        ? 'تمت المعاينة / التواصل'
+                        : 'مؤرشف'}
+                    </span>
+                    <span className="text-[10px] text-[#6B7280]">
+                      • {formatArabicDate(inq.createdAt.slice(0, 10))}
+                    </span>
+                  </div>
+                  <p className="font-semibold text-[#1E3A5F]">
+                    {inq.chaletTitle}
+                    {inq.checkIn ? ` • الموعد: ${formatArabicDate(inq.checkIn)}` : ''}
+                  </p>
+                  {inq.summaryText && (
+                    <p className="text-[11px] font-semibold text-[#4B5563]">{inq.summaryText}</p>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {inq.visitorPhone && (
+                    <a
+                      href={buildWhatsAppPhoneUrl(
+                        inq.visitorPhone,
+                        `أهلاً بك يا ${inq.visitorName} بخصوص طلب معاينة الفيديو (٥ دقائق) لوحدة "${inq.chaletTitle}" على AgzStay.`
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
+                    >
+                      <MessageCircle className="h-3.5 w-3.5" />
+                      <span>واتساب المعاينة</span>
+                    </a>
+                  )}
+                  <a
+                    href={buildTelegramShareUrl(buildLeadAlertSummary(inq))}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-sky-800 hover:bg-sky-100"
+                  >
+                    <Send className="h-3 w-3" />
+                    <span>تليجرام</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyLeadAlertSummary(inq)}
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
+                  >
+                    {copiedLeadAlertId === inq.id ? (
+                      <Check className="h-3 w-3 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3 w-3 text-[#C5A880]" />
+                    )}
+                    <span>{copiedLeadAlertId === inq.id ? 'تم النسخ' : 'نسخ الملخص'}</span>
+                  </button>
+                  {inq.status !== 'contacted' && (
+                    <button
+                      type="button"
+                      disabled={updatingInquiryId === inq.id}
+                      onClick={() => void handleUpdateInquiryStatus(inq.id, 'contacted')}
+                      className="min-h-[34px] rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
+                    >
+                      تمت المعاينة
+                    </button>
+                  )}
+                  {inq.status !== 'archived' && (
+                    <button
+                      type="button"
+                      disabled={updatingInquiryId === inq.id}
+                      onClick={() => void handleUpdateInquiryStatus(inq.id, 'archived')}
+                      className="min-h-[34px] rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#6B7280] hover:bg-stone-50"
+                    >
+                      أرشفة
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       {/* Market Demand & Pricing Insights Card */}
       <section
         data-testid="market-demand-insights-card"
@@ -3276,7 +3496,7 @@ export function OwnerPortal({
                 مؤشرات العرض والطلب وأسعار المناطق في السوق
               </h2>
               <p className="text-[11px] text-[#6B7280]">
-                متوسط سعر الليلة في المناطق الأكثر طلباً وتنبيهات تسعير وحداتك مقارنة بالمنافسين.
+                متوسط الأسعار المعلنة حالياً (Asking Prices) للوحدات النشطة في قاعدة البيانات وليست أسعار إتمام التعاقدات.
               </p>
             </div>
           </div>
@@ -3300,32 +3520,51 @@ export function OwnerPortal({
           )}
         </div>
 
-        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          {marketDemandInsights.topAreas.map((area) => (
-            <div
-              key={`${area.governorate}-${area.cityLabel}`}
-              className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-3.5 text-xs"
-            >
-              <div className="flex items-center justify-between gap-1">
-                <span className="font-bold text-[#1E3A5F] line-clamp-1">{area.cityLabel}</span>
-                <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-emerald-700">
-                  {area.demandLabel}
-                </span>
+        {loadError && marketDemandInsights.topAreas.length === 0 ? (
+          <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-4 text-xs font-semibold text-red-800">
+            تعذر تحميل مؤشرات السوق من قاعدة البيانات: {loadError}
+          </div>
+        ) : loading && marketDemandInsights.topAreas.length === 0 ? (
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5" aria-busy="true">
+            {Array.from({ length: 3 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="h-24 animate-pulse rounded-xl border border-stone-200/70 bg-[#FAF9F6]"
+              />
+            ))}
+          </div>
+        ) : marketDemandInsights.topAreas.length === 0 ? (
+          <div className="mt-4 rounded-xl border border-dashed border-stone-200 bg-[#FAF9F6] px-4 py-5 text-center text-xs text-[#6B7280]">
+            لا توجد بيانات كافية بعد لحساب متوسط الأسعار المعلنة حسب المنطقة.
+          </div>
+        ) : (
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            {marketDemandInsights.topAreas.map((area) => (
+              <div
+                key={`${area.governorate}-${area.cityLabel}`}
+                className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-3.5 text-xs"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-bold text-[#1E3A5F] line-clamp-1">{area.cityLabel}</span>
+                  <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                    {area.demandLabel}
+                  </span>
+                </div>
+                <p className="mt-1.5 text-sm font-extrabold text-[#1E3A5F]">
+                  {formatEGP(area.averageNightlyPrice)}
+                  <span className="text-[10px] font-normal text-[#6B7280]"> / متوسط معلن</span>
+                </p>
+                <p className="mt-1 text-[11px] text-[#6B7280]">
+                  {area.unitCount.toLocaleString('ar-EG')} وحدة • النطاق {formatEGP(area.minNightlyPrice)} – {formatEGP(area.maxNightlyPrice)}
+                </p>
               </div>
-              <p className="mt-1.5 text-sm font-extrabold text-[#1E3A5F]">
-                {formatEGP(area.averageNightlyPrice)}
-                <span className="text-[10px] font-normal text-[#6B7280]"> / متوسط الليلة</span>
-              </p>
-              <p className="mt-1 text-[11px] text-[#6B7280]">
-                {area.unitCount.toLocaleString('ar-EG')} وحدة • النطاق {formatEGP(area.minNightlyPrice)} – {formatEGP(area.maxNightlyPrice)}
-              </p>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
 
         {marketDemandInsights.alerts.length > 0 && (
           <div className="mt-4 space-y-2 rounded-xl border border-amber-200/80 bg-amber-50/50 p-3.5 text-xs">
-            <p className="font-bold text-[#1E3A5F]">تنبيهات تسعير ذكية لوحداتك:</p>
+            <p className="font-bold text-[#1E3A5F]">تنبيهات تسعير ذكية لوحداتك (مقارنة بالأسعار المعلنة):</p>
             <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
               {marketDemandInsights.alerts.slice(0, 4).map((alert) => (
                 <div
@@ -3370,24 +3609,68 @@ export function OwnerPortal({
                 </h2>
                 {rentalRequests.length > 0 && (
                   <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
-                    {rentalRequests.length.toLocaleString('ar-EG')} طلب نشط
+                    {filteredRentalRequests.length.toLocaleString('ar-EG')} / {rentalRequests.length.toLocaleString('ar-EG')} طلب
                   </span>
                 )}
               </div>
               <p className="text-[11px] text-[#6B7280]">
-                شاهد طلبات المصيفين والباحثين عن إيجار وحدد وحدتك المناسبة أو تواصل معهم مباشرة لإتمام الحجز.
+                صفِّ الطلبات حسب المنطقة أو الميزانية، رشّح وحدتك المناسبة، أو حدد الطلب كـ «تم التعامل».
               </p>
             </div>
           </div>
+
+          {rentalRequests.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <select
+                aria-label="تصفية الطلبات حسب المحافظة"
+                value={requestLocationFilter}
+                onChange={(e) => setRequestLocationFilter(e.target.value)}
+                className="h-9 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-2.5 text-xs font-semibold text-[#1E3A5F] focus:border-[#1E3A5F] focus:outline-none"
+              >
+                <option value="الكل">كل المحافظات</option>
+                {requestGovernorateOptions.map((gov) => (
+                  <option key={gov} value={gov}>
+                    {gov}
+                  </option>
+                ))}
+              </select>
+
+              <input
+                type="number"
+                min={0}
+                step={500}
+                aria-label="الحد الأدنى لميزانية الطلب"
+                value={requestMinBudgetFilter}
+                onChange={(e) => setRequestMinBudgetFilter(e.target.value)}
+                placeholder="أدنى ميزانية (ج.م)"
+                className="h-9 w-36 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-2.5 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+              />
+
+              <select
+                aria-label="حالة متابعة الطلبات"
+                value={requestStatusFilter}
+                onChange={(e) =>
+                  setRequestStatusFilter(e.target.value as 'all' | 'pending' | 'handled')
+                }
+                className="h-9 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-2.5 text-xs font-semibold text-[#1E3A5F] focus:border-[#1E3A5F] focus:outline-none"
+              >
+                <option value="all">كل الحالات</option>
+                <option value="pending">بانتظار الترشيح</option>
+                <option value="handled">تم التعامل معه</option>
+              </select>
+            </div>
+          )}
         </div>
 
-        {rentalRequests.length === 0 ? (
+        {filteredRentalRequests.length === 0 ? (
           <div className="mt-4 rounded-xl border border-dashed border-stone-200 bg-[#FAF9F6] px-4 py-5 text-center text-xs text-[#6B7280]">
-            لا توجد طلبات مفتوحة نشطة من المستأجرين حالياً — ستظهر هنا فور بث أي طلب جديد.
+            {rentalRequests.length === 0
+              ? 'لا توجد طلبات مفتوحة نشطة من المستأجرين حالياً — ستظهر هنا فور بث أي طلب جديد.'
+              : 'لا توجد طلبات مفتوحة مطابقة لفلاتر البحث المحددة حالياً.'}
           </div>
         ) : (
           <div className="mt-4 space-y-3">
-            {rentalRequests.slice(0, 8).map((req) => {
+            {filteredRentalRequests.slice(0, 12).map((req) => {
               const selectedUnitId =
                 offerChaletByReqId[req.id] ||
                 units.find((u) => u.availabilityStatus === 'active')?.id ||
@@ -3397,11 +3680,17 @@ export function OwnerPortal({
               const priceVal =
                 offerPriceByReqId[req.id] ??
                 (selectedUnit ? String(selectedUnit.pricePerNight) : req.maxBudget > 0 ? String(req.maxBudget) : '');
-              const isSent = Boolean(sentOfferReqIds[req.id]);
+              const myExistingOffers = (req.offers ?? []).filter((o) => o.hostId === authUser?.id);
+              const isSent = Boolean(sentOfferReqIds[req.id]) || myExistingOffers.length > 0;
+              const isMarkedHandled = handledRequestIds.includes(req.id) || isSent;
               return (
                 <div
                   key={req.id}
-                  className="rounded-xl border border-stone-200/80 bg-[#FAF9F6] p-4 text-xs"
+                  className={`rounded-xl border p-4 text-xs ${
+                    isMarkedHandled
+                      ? 'border-emerald-200/80 bg-emerald-50/30'
+                      : 'border-stone-200/80 bg-[#FAF9F6]'
+                  }`}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
@@ -3416,6 +3705,11 @@ export function OwnerPortal({
                             ? `الميزانية: ${formatEGP(req.maxBudget)}/ليلة`
                             : 'ميزانية مرنة'}
                         </span>
+                        {isMarkedHandled && (
+                          <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                            {isSent ? 'تم إرسال ترشيح' : 'تم التعامل'}
+                          </span>
+                        )}
                       </div>
                       <p className="mt-1 text-[#4B5563]">
                         {req.bedrooms.toLocaleString('ar-EG')} غرف • {req.guests.toLocaleString('ar-EG')} أفراد
@@ -3424,22 +3718,41 @@ export function OwnerPortal({
                           : ''}
                       </p>
                       {req.notes && <p className="mt-1 text-[#6B7280]">«{req.notes}»</p>}
+                      {myExistingOffers.length > 0 && (
+                        <p className="mt-1 text-[11px] font-semibold text-emerald-800">
+                          ترشيحك المرسل: {myExistingOffers[0].chaletTitle} ({formatEGP(myExistingOffers[0].offeredPrice)})
+                        </p>
+                      )}
                     </div>
 
-                    {req.requesterPhone && (
-                      <a
-                        href={buildWhatsAppPhoneUrl(
-                          req.requesterPhone,
-                          `أهلاً بك يا ${req.requesterName}، شاهدت طلبك على AgzStay (${req.governorate}) ولدي وحدة مناسبة لميزانيتك.`
-                        )}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700"
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {req.requesterPhone && (
+                        <a
+                          href={buildWhatsAppPhoneUrl(
+                            req.requesterPhone,
+                            `أهلاً بك يا ${req.requesterName}، شاهدت طلبك على AgzStay (${req.governorate}) ولدي وحدة مناسبة لميزانيتك.`
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700"
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" />
+                          <span>واتساب العميل</span>
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => toggleHandledRequest(req.id)}
+                        className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition ${
+                          handledRequestIds.includes(req.id)
+                            ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                            : 'border-stone-200 bg-white text-[#1E3A5F] hover:bg-stone-50'
+                        }`}
                       >
-                        <MessageCircle className="h-3.5 w-3.5" />
-                        <span>واتساب العميل</span>
-                      </a>
-                    )}
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>{handledRequestIds.includes(req.id) ? 'تم التعامل ✓' : 'تحديد كـ تم التعامل'}</span>
+                      </button>
+                    </div>
                   </div>
 
                   <div className="mt-3 grid grid-cols-1 gap-2 border-t border-stone-200/70 pt-3 sm:grid-cols-12">
@@ -3746,14 +4059,15 @@ export function OwnerPortal({
                             <Clock className="h-3.5 w-3.5 shrink-0 text-[#C5A880]" />
                           )}
                           <span>
-                            آخر تحديث: <strong>{freshness.formattedDate}</strong> •{' '}
+                            آخر تحديث: <strong>{freshness.formattedDate}</strong> (منذ{' '}
+                            {freshness.daysSinceUpdate.toLocaleString('ar-EG')} يوم) •{' '}
                             {freshness.statusLabel}
                           </span>
                           <button
                             type="button"
                             disabled={refreshingFreshnessUnitId === unit.id}
                             onClick={() => void handleConfirmUnitFreshness(unit)}
-                            className={`rounded-lg px-2 py-0.5 text-[10px] font-bold transition ${
+                            className={`rounded-lg px-2.5 py-1 text-[10px] font-bold transition ${
                               freshness.isStale
                                 ? 'bg-[#1E3A5F] text-white hover:bg-[#172E4D]'
                                 : 'border border-stone-200 bg-white text-[#1E3A5F] hover:bg-stone-100'
@@ -3761,7 +4075,7 @@ export function OwnerPortal({
                           >
                             {refreshingFreshnessUnitId === unit.id
                               ? 'جاري التأكيد...'
-                              : 'تأكيد التحديث الآن'}
+                              : 'تأكيد التوافر والأسعار'}
                           </button>
                         </div>
                       </div>

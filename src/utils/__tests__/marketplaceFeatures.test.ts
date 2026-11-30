@@ -2,13 +2,22 @@ import { describe, expect, it } from 'vitest';
 import type {
   AiLeadInquiryRecord,
   Chalet,
+  ListingReportRecord,
   OwnerVerificationRecord,
   SubscriptionRecord,
+  SupportTicketRecord,
 } from '@/types/chalet';
 import {
+  LOCAL_REVIEWS_STORAGE_KEY,
+  hasRecentLocalReviewForChalet,
+  saveLocalChaletReview,
+} from '@/utils/chaletRatings';
+import {
   buildLeadAlertSummary,
+  buildReportAlertSummary,
   buildSubscriptionAlertSummary,
   buildTelegramShareUrl,
+  buildTicketAlertSummary,
   buildVerificationAlertSummary,
 } from '@/utils/instantAlerts';
 import {
@@ -222,6 +231,7 @@ describe('Marketplace Growth & Feature Helpers', () => {
       expect(leadSummary).toContain('طلب معاينة فيديو مباشرة');
       expect(leadSummary).toContain('شاليه هاسيندا باي');
       expect(leadSummary).toContain('01012345678');
+      expect(leadSummary).toContain('تاريخ الطلب: 2026-06-15');
 
       const tgUrl = buildTelegramShareUrl(leadSummary);
       expect(tgUrl.startsWith('https://t.me/share/url?')).toBe(true);
@@ -238,7 +248,9 @@ describe('Marketplace Growth & Feature Helpers', () => {
         status: 'pending',
         createdAt: '2026-06-15T10:00:00Z',
       };
-      expect(buildSubscriptionAlertSummary(sub)).toContain('باقة البروكر المحترف');
+      const subSummary = buildSubscriptionAlertSummary(sub);
+      expect(subSummary).toContain('باقة البروكر المحترف');
+      expect(subSummary).toContain('2026-06-15');
 
       const ver: OwnerVerificationRecord = {
         id: 'ver-1',
@@ -252,7 +264,86 @@ describe('Marketplace Growth & Feature Helpers', () => {
         rejectionReason: '',
         submittedAt: '2026-06-15T10:00:00Z',
       };
-      expect(buildVerificationAlertSummary(ver)).toContain('29001011234567');
+      const verSummary = buildVerificationAlertSummary(ver);
+      expect(verSummary).toContain('29001011234567');
+      expect(verSummary).toContain('2026-06-15');
+
+      const report: ListingReportRecord = {
+        id: 'rep-1',
+        chaletId: 'u-1',
+        chaletTitle: 'شاليه مراسي',
+        reason: 'بيانات غير دقيقة',
+        details: 'السعر مختلف عند التواصل',
+        status: 'open',
+        createdAt: '2026-06-15T10:00:00Z',
+      };
+      const reportSummary = buildReportAlertSummary(report);
+      expect(reportSummary).toContain('شاليه مراسي');
+      expect(reportSummary).toContain('بيانات غير دقيقة');
+
+      const ticket: SupportTicketRecord = {
+        id: 'tkt-1',
+        ticketCode: 'SUP-2026-001',
+        contactName: 'سارة محمود',
+        contactEmail: 'sara@example.com',
+        contactPhone: '01512345678',
+        category: 'inquiry',
+        subject: 'استفسار عن الحجز',
+        message: 'أحتاج مساعدة في تأكيد الحجز',
+        status: 'open',
+        createdAt: '2026-06-15T10:00:00Z',
+      };
+      const ticketSummary = buildTicketAlertSummary(ticket);
+      expect(ticketSummary).toContain('سارة محمود');
+      expect(ticketSummary).toContain('استفسار عن الحجز');
+    });
+  });
+
+  describe('hasRecentLocalReviewForChalet (Verified Review Duplicate Cooldown)', () => {
+    it('prevents duplicate demo reviews within 30 days while allowing unreviewed units', () => {
+      const store = new Map<string, string>();
+      const originalDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: {
+          getItem: (key: string) => store.get(key) ?? null,
+          setItem: (key: string, val: string) => {
+            store.set(key, val);
+          },
+          removeItem: (key: string) => {
+            store.delete(key);
+          },
+          clear: () => {
+            store.clear();
+          },
+        },
+      });
+
+      try {
+        expect(hasRecentLocalReviewForChalet('demo-chalet-1')).toBe(false);
+
+        saveLocalChaletReview({
+          chaletId: 'demo-chalet-1',
+          reviewerName: 'محمود',
+          rating: 5,
+          comment: 'وحدة ممتازة ونظيفة جداً',
+          isVerifiedInteraction: true,
+          interactionSource: 'local_interaction',
+        });
+
+        expect(store.has(LOCAL_REVIEWS_STORAGE_KEY)).toBe(true);
+        expect(hasRecentLocalReviewForChalet('demo-chalet-1', Date.now())).toBe(true);
+        expect(
+          hasRecentLocalReviewForChalet('demo-chalet-1', Date.now() + 31 * 24 * 60 * 60 * 1000)
+        ).toBe(false);
+        expect(hasRecentLocalReviewForChalet('demo-chalet-2', Date.now())).toBe(false);
+      } finally {
+        if (originalDescriptor) {
+          Object.defineProperty(globalThis, 'localStorage', originalDescriptor);
+        } else {
+          delete (globalThis as { localStorage?: unknown }).localStorage;
+        }
+      }
     });
   });
 });

@@ -142,6 +142,18 @@ export function getLocalReviewsForChalet(chaletId: string): ChaletReviewRecord[]
   return map[chaletId] ?? [];
 }
 
+export function hasRecentLocalReviewForChalet(
+  chaletId: string,
+  nowMs: number = Date.now()
+): boolean {
+  const existing = getLocalReviewsForChalet(chaletId);
+  const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+  return existing.some((rev) => {
+    const ts = new Date(rev.createdAt).getTime();
+    return Number.isFinite(ts) && nowMs - ts <= thirtyDaysMs;
+  });
+}
+
 export function saveLocalChaletReview(params: {
   chaletId: string;
   reviewerName: string;

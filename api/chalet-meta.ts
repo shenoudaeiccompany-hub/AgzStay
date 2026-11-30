@@ -137,7 +137,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           ? `owner_id=eq.${encodeURIComponent(brokerProfile.owner_id)}`
           : '';
         if (ownerFilter) {
-          const chUrl = `${supabaseUrl}/rest/v1/chalets?${ownerFilter}&availability_status=eq.active&select=id,title,images,owner_name,governorate,city,price_per_night&limit=30`;
+          const chUrl = `${supabaseUrl}/rest/v1/chalets?${ownerFilter}&availability_status=eq.active&select=id,owner_id,title,images,owner_name,governorate,city,price_per_night&limit=30`;
           const chRes = await fetch(chUrl, {
             headers: {
               apikey: supabaseKey,
@@ -159,6 +159,42 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
               brokerLocations = Array.from(
                 new Set(cRows.map((r) => r.governorate || r.city || '').filter(Boolean))
               ).slice(0, 3);
+            }
+          }
+        } else if (target.value.includes('--')) {
+          const shortId = target.value.slice(target.value.lastIndexOf('--') + 2).toLowerCase();
+          if (shortId) {
+            const chUrl = `${supabaseUrl}/rest/v1/chalets?availability_status=eq.active&select=id,owner_id,title,images,owner_name,governorate,city,price_per_night&limit=100`;
+            const chRes = await fetch(chUrl, {
+              headers: {
+                apikey: supabaseKey,
+                Authorization: `Bearer ${supabaseKey}`,
+                Accept: 'application/json',
+              },
+            });
+            if (chRes.ok) {
+              const allRows = (await chRes.json()) as ChaletMetaRow[];
+              const matched = Array.isArray(allRows)
+                ? allRows.filter((r) =>
+                    String(r.owner_id ?? '')
+                      .replace(/[^a-zA-Z0-9]/g, '')
+                      .toLowerCase()
+                      .startsWith(shortId)
+                  )
+                : [];
+              if (matched.length > 0) {
+                unitsCount = matched.length;
+                firstBrokerChalet = matched[0] ?? null;
+                const validPrices = matched
+                  .map((r) => Number(r.price_per_night ?? 0))
+                  .filter((p) => Number.isFinite(p) && p > 0);
+                if (validPrices.length > 0) {
+                  minPrice = Math.min(...validPrices);
+                }
+                brokerLocations = Array.from(
+                  new Set(matched.map((r) => r.governorate || r.city || '').filter(Boolean))
+                ).slice(0, 3);
+              }
             }
           }
         }
