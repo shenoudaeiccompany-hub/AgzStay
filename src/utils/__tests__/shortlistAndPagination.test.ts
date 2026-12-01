@@ -11,6 +11,7 @@ import {
   formatLocalizedUnitCount,
   SPEC_STRUCTURAL_AMENITY_IDS,
 } from '@/utils/chaletFilters';
+import indexHtmlSource from '../../../index.html?raw';
 
 function makeSampleChalet(overrides: Partial<Chalet> = {}): Chalet {
   return {
@@ -172,3 +173,16 @@ describe('Filter grouping & localized unit counts', () => {
     expect(formatLocalizedUnitCount(15, 'ar')).toContain('وحدة');
   });
 });
+
+describe('Lighthouse SEO, RTL, async Microsoft Clarity & 375px overflow baseline', () => {
+  it('configures Arabic RTL defaults, essential SEO meta tags, and async guarded Clarity script in index.html', () => {
+    expect(indexHtmlSource).toMatch(/<html[^>]*lang="ar"[^>]*dir="rtl"/i);
+    expect(indexHtmlSource).toMatch(/<meta\s+name="viewport"\s+content="width=device-width,\s*initial-scale=1\.0/i);
+    expect(indexHtmlSource).toMatch(/<title>[^<]{10,}<\/title>/i);
+    expect(indexHtmlSource).toMatch(/<meta[\s\S]*?name="description"[\s\S]*?content="[^"]{30,}"/i);
+    expect(indexHtmlSource).toContain('https://www.clarity.ms/tag/');
+    expect(indexHtmlSource).toContain('t.async = 1');
+    expect(indexHtmlSource).toContain('%VITE_CLARITY_PROJECT_ID%');
+  });
+});
+

@@ -6,11 +6,15 @@
   html {
     font-family: 'IBM Plex Sans Arabic', 'Cairo', system-ui, -apple-system, sans-serif;
     scroll-behavior: smooth;
+    overflow-x: clip;
+    max-width: 100%;
   }
 
   body {
     background-color: #faf9f6;
     color: #1f2937;
+    overflow-x: clip;
+    max-width: 100%;
     @apply antialiased;
   }
 }

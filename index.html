@@ -6,7 +6,8 @@
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="manifest" href="/manifest.json" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#1E3A5F" />
+    <meta name="theme-color" content="#0B3954" />
+    <meta name="robots" content="index, follow" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="mobile-web-app-capable" content="yes" />
@@ -40,6 +41,20 @@
       content="إيجار يومي وأسبوعي وشهري للشاليهات والشقق المفروشة والفاضية في ٢٧ محافظة مصرية مباشرة مع المعلن."
     />
     <meta name="twitter:image" content="/icon-512.png" />
+    <!-- Microsoft Clarity (loads asynchronously only when VITE_CLARITY_PROJECT_ID is configured) -->
+    <script>
+      (function (c, l, a, r, i, t, y) {
+        if (!i || i.indexOf('VITE_CLARITY') !== -1 || i.indexOf('CLARITY_PROJECT_ID') !== -1) return;
+        c[a] = c[a] || function () {
+          (c[a].q = c[a].q || []).push(arguments);
+        };
+        t = l.createElement(r);
+        t.async = 1;
+        t.src = 'https://www.clarity.ms/tag/' + encodeURIComponent(i);
+        y = l.getElementsByTagName(r)[0];
+        y.parentNode.insertBefore(t, y);
+      })(window, document, 'clarity', 'script', '%VITE_CLARITY_PROJECT_ID%');
+    </script>
   </head>
   <body>
     <div id="root"></div>

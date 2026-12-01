@@ -1300,7 +1300,12 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
             )}
             {feedback.text}
           </span>
-          <button type="button" onClick={() => setFeedback(null)} className="p-1">
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            aria-label={isEn ? 'Dismiss notification' : 'إغلاق الإشعار'}
+            className="p-1"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -2887,6 +2892,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
               <button
                 type="button"
                 onClick={() => setEditingUnit(null)}
+                aria-label={isEn ? 'Close edit unit modal' : 'إغلاق نافذة تعديل الوحدة'}
                 className="rounded-lg p-1.5 text-[#6B7280] hover:bg-slate-100"
               >
                 <X className="h-5 w-5" />
@@ -3132,6 +3138,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
               <button
                 type="button"
                 onClick={() => setReceiptPreviewUrl(null)}
+                aria-label={isEn ? 'Close receipt preview' : 'إغلاق معاينة الإيصال'}
                 className="rounded-lg p-1.5 text-[#6B7280] hover:bg-slate-100"
               >
                 <X className="h-5 w-5" />

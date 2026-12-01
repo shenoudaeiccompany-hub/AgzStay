@@ -339,7 +339,7 @@ export function ArabicDateRangeField({
         <div
           role="dialog"
           aria-label={isEn ? 'Select dates from calendar' : 'اختيار التواريخ من التقويم'}
-          className="absolute left-0 right-0 top-[calc(100%+8px)] z-50 mx-auto w-full min-w-[280px] max-w-[360px] rounded-2xl border border-stone-200 bg-white p-4 shadow-xl sm:right-0 sm:left-auto sm:w-[340px]"
+          className="absolute left-0 right-0 top-[calc(100%+8px)] z-50 mx-auto w-[min(340px,calc(100vw-2rem))] max-w-full rounded-2xl border border-stone-200 bg-white p-4 shadow-xl sm:right-0 sm:left-auto sm:w-[340px]"
         >
           <div className="mb-3 flex items-center justify-between gap-2 rounded-xl bg-[#FAF9F6] px-3 py-2 text-xs">
             <span className="font-bold text-[#1E3A5F]">
@@ -464,7 +464,7 @@ export function ArabicSingleDateField({
         <div
           role="dialog"
           aria-label={label}
-          className="absolute left-0 right-0 top-[calc(100%+8px)] z-50 mx-auto w-full min-w-[280px] max-w-[360px] rounded-2xl border border-stone-200 bg-white p-4 shadow-xl sm:right-0 sm:left-auto sm:w-[330px]"
+          className="absolute left-0 right-0 top-[calc(100%+8px)] z-50 mx-auto w-[min(330px,calc(100vw-2rem))] max-w-full rounded-2xl border border-stone-200 bg-white p-4 shadow-xl sm:right-0 sm:left-auto sm:w-[330px]"
         >
           <div className="mb-3 flex items-center justify-between gap-2 rounded-xl bg-[#FAF9F6] px-3 py-2 text-xs">
             <span className="font-bold text-[#1E3A5F]">{label}</span>

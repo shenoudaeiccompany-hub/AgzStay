@@ -1136,6 +1136,7 @@ export function App() {
                     key={chip.key}
                     type="button"
                     onClick={chip.onRemove}
+                    aria-label={isEn ? `Remove filter: ${chip.label}` : `إزالة الفلتر: ${chip.label}`}
                     className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full border border-[#D4A373]/70 bg-[#FAF6F0] px-3 py-1 text-xs font-bold text-[#0B3954] transition hover:bg-[#F3E9D8]"
                   >
                     <span>{chip.label}</span>
@@ -1914,7 +1915,7 @@ export function App() {
       {compareNotice && (
         <div
           role="status"
-          className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-950 shadow-lg"
+          className="fixed bottom-20 left-1/2 z-50 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-center text-xs font-bold text-amber-950 shadow-lg"
         >
           {compareNotice}
         </div>

@@ -2288,6 +2288,7 @@ export function OwnerPortal({
             <button
               type="button"
               onClick={() => setIsProfileEditOpen(false)}
+              aria-label={isEn ? 'Close profile editor' : 'إغلاق تعديل الملف الشخصي'}
               className="rounded-lg p-1 text-[#6B7280] hover:bg-stone-100"
             >
               <X className="h-4 w-4" />
