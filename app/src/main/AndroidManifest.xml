@@ -17,10 +17,32 @@
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
-            android:exported="true">
+            android:exported="true"
+            android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="agzstay.com" />
+                <data android:host="www.agzstay.com" />
+                <data android:pathPrefix="/chalet/" />
+                <data android:pathPrefix="/b/" />
+                <data android:pathPrefix="/shortlist" />
+                <data android:pathPrefix="/north-coast" />
+                <data android:pathPrefix="/ain-sokhna" />
+                <data android:pathPrefix="/el-gouna" />
+                <data android:pathPrefix="/sheikh-zayed" />
+                <data android:pathPrefix="/alexandria" />
+                <data android:pathPrefix="/privacy" />
+                <data android:pathPrefix="/terms" />
+                <data android:pathPrefix="/pricing" />
+                <data android:pathPrefix="/owner" />
             </intent-filter>
         </activity>
     </application>

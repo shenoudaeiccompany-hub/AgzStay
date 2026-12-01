@@ -5,7 +5,15 @@ export type RouteSection =
   | 'pricing'
   | 'owner'
   | 'admin'
-  | 'shortlist';
+  | 'shortlist'
+  | 'privacy'
+  | 'terms'
+  | 'not-found'
+  | 'north-coast'
+  | 'ain-sokhna'
+  | 'el-gouna'
+  | 'sheikh-zayed'
+  | 'alexandria';
 
 export type PropertyType =
   | 'شقة مفروشة'
@@ -117,6 +125,11 @@ export interface Chalet {
   availabilityStatus: ListingAvailabilityStatus;
   createdAt?: string;
   updatedAt?: string;
+  lastConfirmedAt?: string;
+  isSuspended?: boolean;
+  viewsCount?: number;
+  revealsCount?: number;
+  whatsappClicks?: number;
 }
 
 export type SubscriptionPlanId = 'free' | 'starter' | 'pro' | 'enterprise';
@@ -180,6 +193,9 @@ export interface UserProfile {
   advertiserType: AdvertiserTypeCode;
   role: ProfileRole;
   verificationStatus?: string;
+  isSuspended?: boolean;
+  suspendedReason?: string;
+  suspendedAt?: string;
 }
 
 export interface AuthUserSummary {
@@ -255,12 +271,31 @@ export interface ChaletViewStat {
   chaletId: string;
   totalViews: number;
   viewsLast7Days: number;
+  revealsCount?: number;
+  whatsappClicks?: number;
 }
 
 export interface OwnerViewAnalytics {
   totalViews: number;
   viewsLast7Days: number;
+  totalReveals?: number;
+  totalWhatsappClicks?: number;
   perChaletViews: Record<string, ChaletViewStat>;
+}
+
+export interface AdminOwnerSummary {
+  ownerId: string;
+  name: string;
+  phone: string;
+  advertiserType: AdvertiserTypeCode;
+  role: ProfileRole;
+  verificationStatus: string;
+  isSuspended: boolean;
+  suspendedReason: string;
+  suspendedAt?: string;
+  totalUnits: number;
+  activeUnits: number;
+  createdAt?: string;
 }
 
 export interface OwnerRevealStats {

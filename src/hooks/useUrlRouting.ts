@@ -5,20 +5,41 @@ import {
   sanitizeShortlistIds,
   type BrokerShortlistPayload,
 } from '@/utils/brokerShortlist';
+import { getSeoLandingByPath, isSeoLandingSection } from '@/utils/seoLandingRoutes';
 
 function readSectionFromLocation(): RouteSection {
   try {
-    const path = window.location.pathname;
+    const rawPath = window.location.pathname;
+    const cleanPath = rawPath === '/' ? '/' : rawPath.replace(/\/+$/, '') || '/';
     const params = new URLSearchParams(window.location.search);
-    if (path === '/shortlist' || path.startsWith('/shortlist/') || params.has('shortlist')) {
+
+    if (
+      cleanPath === '/shortlist' ||
+      cleanPath.startsWith('/shortlist/') ||
+      params.has('shortlist')
+    ) {
       return 'shortlist';
     }
-    if (path === '/bookings') return 'bookings';
-    if (path === '/support') return 'support';
-    if (path === '/pricing') return 'pricing';
-    if (path === '/owner') return 'owner';
-    if (path === '/admin') return 'admin';
-    return 'home';
+    if (cleanPath === '/bookings') return 'bookings';
+    if (cleanPath === '/support') return 'support';
+    if (cleanPath === '/pricing') return 'pricing';
+    if (cleanPath === '/owner') return 'owner';
+    if (cleanPath === '/admin') return 'admin';
+    if (cleanPath === '/privacy') return 'privacy';
+    if (cleanPath === '/terms') return 'terms';
+
+    const seoMatch = getSeoLandingByPath(cleanPath);
+    if (seoMatch) return seoMatch.slug;
+
+    if (
+      cleanPath === '/' ||
+      cleanPath === '/index.html' ||
+      /^\/(?:unit|chalet|b|host)\/[^/]+$/.test(cleanPath)
+    ) {
+      return 'home';
+    }
+
+    return 'not-found';
   } catch {
     return 'home';
   }
@@ -74,6 +95,11 @@ export function useUrlRouting() {
 
   useEffect(() => {
     try {
+      // Preserve unknown path on 404 screen instead of overwriting URL back to '/'
+      if (activeSection === 'not-found' && !selectedChaletId && !selectedHostKey) {
+        return;
+      }
+
       const url = new URL(window.location.href);
       url.searchParams.delete('unit');
       url.searchParams.delete('chalet');
@@ -116,6 +142,12 @@ export function useUrlRouting() {
           targetPath = '/owner';
         } else if (activeSection === 'admin') {
           targetPath = '/admin';
+        } else if (activeSection === 'privacy') {
+          targetPath = '/privacy';
+        } else if (activeSection === 'terms') {
+          targetPath = '/terms';
+        } else if (isSeoLandingSection(activeSection)) {
+          targetPath = `/${activeSection}`;
         }
       }
 

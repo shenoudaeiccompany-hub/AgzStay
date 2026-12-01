@@ -1,5 +1,6 @@
 import type { Chalet } from '@/types/chalet';
 import { getShortPriceUnitLabel } from '@/data/chalets';
+import type { SeoLandingConfig } from '@/utils/seoLandingRoutes';
 
 const DEFAULT_TITLE =
   'AgzStay - إجازة ستاي | شاليهات، شقق مفروشة، وشقق فاضية للإيجار في مصر';
@@ -15,6 +16,17 @@ function setMetaTag(attr: 'name' | 'property', key: string, content: string): vo
     document.head.appendChild(tag);
   }
   tag.setAttribute('content', content);
+}
+
+function setCanonicalUrl(url: string): void {
+  if (typeof document === 'undefined') return;
+  let link = document.querySelector('link[rel="canonical"]');
+  if (!link) {
+    link = document.createElement('link');
+    link.setAttribute('rel', 'canonical');
+    document.head.appendChild(link);
+  }
+  link.setAttribute('href', url);
 }
 
 function getOriginSafe(): string {
@@ -41,6 +53,7 @@ export function applyDynamicChaletMeta(chalet: Chalet): void {
   const image = chalet.images[0] || `${origin}/icon-512.png`;
 
   document.title = title;
+  setCanonicalUrl(url);
   setMetaTag('name', 'description', description);
   setMetaTag('property', 'og:title', title);
   setMetaTag('property', 'og:description', description);
@@ -80,6 +93,7 @@ export function applyDynamicBrokerMeta(params: {
   const image = params.previewImage || `${origin}/icon-512.png`;
 
   document.title = title;
+  setCanonicalUrl(url);
   setMetaTag('name', 'description', description);
   setMetaTag('property', 'og:title', title);
   setMetaTag('property', 'og:description', description);
@@ -92,10 +106,49 @@ export function applyDynamicBrokerMeta(params: {
   setMetaTag('name', 'twitter:image', image);
 }
 
+export function applySeoLandingMeta(route: SeoLandingConfig, lang: 'ar' | 'en' = 'ar'): void {
+  if (typeof document === 'undefined') return;
+  const origin = getOriginSafe();
+  const isEn = lang === 'en';
+  const title = isEn ? route.metaTitleEn : route.metaTitleAr;
+  const description = isEn ? route.metaDescriptionEn : route.metaDescriptionAr;
+  const url = `${origin}${route.path}`;
+
+  document.title = title;
+  setCanonicalUrl(url);
+  setMetaTag('name', 'description', description);
+  setMetaTag('property', 'og:title', title);
+  setMetaTag('property', 'og:description', description);
+  setMetaTag('property', 'og:url', url);
+  setMetaTag('name', 'twitter:title', title);
+  setMetaTag('name', 'twitter:description', description);
+}
+
+export function applyStaticPageMeta(
+  title: string,
+  description: string,
+  path: string
+): void {
+  if (typeof document === 'undefined') return;
+  const origin = getOriginSafe();
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  const url = `${origin}${cleanPath}`;
+
+  document.title = title;
+  setCanonicalUrl(url);
+  setMetaTag('name', 'description', description);
+  setMetaTag('property', 'og:title', title);
+  setMetaTag('property', 'og:description', description);
+  setMetaTag('property', 'og:url', url);
+  setMetaTag('name', 'twitter:title', title);
+  setMetaTag('name', 'twitter:description', description);
+}
+
 export function resetDefaultMeta(): void {
   if (typeof document === 'undefined') return;
   const origin = getOriginSafe();
   document.title = DEFAULT_TITLE;
+  setCanonicalUrl(`${origin}/`);
   setMetaTag('name', 'description', DEFAULT_DESCRIPTION);
   setMetaTag('property', 'og:title', DEFAULT_TITLE);
   setMetaTag('property', 'og:description', DEFAULT_DESCRIPTION);

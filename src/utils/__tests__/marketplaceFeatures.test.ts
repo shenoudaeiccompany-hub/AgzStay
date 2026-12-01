@@ -64,25 +64,27 @@ describe('Marketplace Growth & Feature Helpers', () => {
   describe('getListingFreshnessInfo (Stale Listing Indicator)', () => {
     const fixedNow = new Date('2026-06-15T12:00:00Z').getTime();
 
-    it('marks units updated within 30 days as fresh', () => {
+    it('marks units updated within 21 days as fresh and within 14 days as recently confirmed', () => {
       const recent = new Date(fixedNow - 10 * 24 * 60 * 60 * 1000).toISOString();
       const info = getListingFreshnessInfo(recent, null, fixedNow);
 
       expect(info.hasTimestamp).toBe(true);
       expect(info.daysSinceUpdate).toBe(10);
       expect(info.isStale).toBe(false);
+      expect(info.isRecentlyConfirmed).toBe(true);
     });
 
-    it('marks units untouched for more than 30 days as stale', () => {
+    it('marks units untouched for more than 21 days as stale', () => {
       const stale = new Date(
         fixedNow - (STALE_LISTING_THRESHOLD_DAYS + 5) * 24 * 60 * 60 * 1000
       ).toISOString();
       const info = getListingFreshnessInfo(stale, null, fixedNow);
 
       expect(info.hasTimestamp).toBe(true);
-      expect(info.daysSinceUpdate).toBe(35);
+      expect(info.daysSinceUpdate).toBe(26);
       expect(info.isStale).toBe(true);
-      expect(info.statusLabel).toContain('٣٥');
+      expect(info.isRecentlyConfirmed).toBe(false);
+      expect(info.statusLabel).toContain('٢٦');
     });
 
     it('falls back gracefully when timestamps are missing or malformed', () => {

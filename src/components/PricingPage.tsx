@@ -945,6 +945,25 @@ export function PricingPage({ onNavigate, onSubscriptionSubmitted }: PricingPage
                     </span>
                   </button>
                 )}
+                <p className="pt-2 text-center text-[11px] leading-relaxed text-[#6B7280]">
+                  {isEn ? 'By creating an account or subscribing, you agree to the ' : 'بإنشاء الحساب أو الاشتراك، أنت توافق على '}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('terms')}
+                    className="font-bold text-[#1E3A5F] underline"
+                  >
+                    {isEn ? 'Terms & Disclaimer' : 'شروط الاستخدام وإخلاء المسؤولية'}
+                  </button>{' '}
+                  {isEn ? 'and ' : 'و'}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('privacy')}
+                    className="font-bold text-[#1E3A5F] underline"
+                  >
+                    {isEn ? 'Privacy Policy' : 'سياسة الخصوصية'}
+                  </button>
+                  .
+                </p>
               </form>
             </div>
           ) : (
@@ -1020,6 +1039,24 @@ export function PricingPage({ onNavigate, onSubscriptionSubmitted }: PricingPage
           )}
         </section>
       )}
+
+      <div className="mt-8 text-center text-xs text-[#6B7280]">
+        <button
+          type="button"
+          onClick={() => onNavigate('terms')}
+          className="font-semibold text-[#1E3A5F] hover:underline"
+        >
+          {isEn ? 'Terms & Marketplace Disclaimer' : 'شروط الاستخدام وإخلاء المسؤولية'}
+        </button>
+        <span className="mx-2 text-stone-300">•</span>
+        <button
+          type="button"
+          onClick={() => onNavigate('privacy')}
+          className="font-semibold text-[#1E3A5F] hover:underline"
+        >
+          {isEn ? 'Privacy Policy' : 'سياسة الخصوصية'}
+        </button>
+      </div>
     </main>
   );
 }

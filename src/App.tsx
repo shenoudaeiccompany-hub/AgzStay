@@ -71,8 +71,16 @@ import { applyLocalDemoRatingsToChalets } from '@/utils/chaletRatings';
 import {
   applyDynamicBrokerMeta,
   applyDynamicChaletMeta,
+  applySeoLandingMeta,
+  applyStaticPageMeta,
   resetDefaultMeta,
 } from '@/utils/dynamicMeta';
+import {
+  getSeoLandingByPath,
+  isSeoLandingSection,
+  SEO_LANDING_BY_SLUG,
+  SEO_LANDING_ROUTES,
+} from '@/utils/seoLandingRoutes';
 import {
   formatCurrency,
   formatDateLocale,
@@ -113,6 +121,15 @@ const SupportCenterPage = lazy(() =>
 const ShortlistPage = lazy(() =>
   import('@/components/ShortlistPage').then((m) => ({ default: m.ShortlistPage }))
 );
+const PrivacyPolicyPage = lazy(() =>
+  import('@/components/LegalPages').then((m) => ({ default: m.PrivacyPolicyPage }))
+);
+const TermsOfUsePage = lazy(() =>
+  import('@/components/LegalPages').then((m) => ({ default: m.TermsOfUsePage }))
+);
+const NotFoundPage = lazy(() =>
+  import('@/components/NotFoundPage').then((m) => ({ default: m.NotFoundPage }))
+);
 const ChaletsMapView = lazy(() =>
   import('@/components/ChaletsMapView').then((m) => ({ default: m.ChaletsMapView }))
 );
@@ -126,6 +143,10 @@ const RentalRequestModal = lazy(() =>
 const CHALETS_PAGE_SIZE = 9;
 const CHALETS_DB_BATCH_SIZE = 12;
 const CHALETS_CACHE_TTL_MS = 45_000;
+const PUBLIC_SUPPORT_EMAIL =
+  (import.meta.env.VITE_SUPPORT_EMAIL as string | undefined)?.trim() || '';
+const PUBLIC_SUPPORT_WHATSAPP =
+  (import.meta.env.VITE_SUPPORT_WHATSAPP as string | undefined)?.replace(/\D/g, '') || '';
 
 function LazySectionLoader() {
   const { lang } = useLanguage();
@@ -159,6 +180,7 @@ export function App() {
   } = useUrlRouting();
 
   const [dbChalets, setDbChalets] = useState<Chalet[]>([]);
+  const [homeOverviewChalets, setHomeOverviewChalets] = useState<Chalet[]>([]);
   const [dbTotalCount, setDbTotalCount] = useState<number>(0);
   const [hasMoreFromDb, setHasMoreFromDb] = useState<boolean>(false);
   const [isLoadingMoreBatch, setIsLoadingMoreBatch] = useState<boolean>(false);
@@ -175,6 +197,8 @@ export function App() {
     Record<string, { ratingAvg: number; ratingCount: number }>
   >({});
   const lastFetchAtRef = useRef<number>(0);
+  const lastFilterKeyRef = useRef<string>('');
+  const fetchSeqRef = useRef<number>(0);
   const inFlightFetchRef = useRef<Promise<void> | null>(null);
   const dbChaletsRef = useRef<Chalet[]>([]);
 
@@ -200,11 +224,44 @@ export function App() {
   const [copiedShortlist, setCopiedShortlist] = useState(false);
   const [isCompareModalOpen, setIsCompareModalOpen] = useState(false);
   const [compareNotice, setCompareNotice] = useState('');
-  const [filters, setFilters] = useState<FilterState>(() =>
-    parseFiltersFromSearch(typeof window !== 'undefined' ? window.location.search : '')
+  const [filters, setFilters] = useState<FilterState>(() => {
+    const parsed = parseFiltersFromSearch(
+      typeof window !== 'undefined' ? window.location.search : ''
+    );
+    if (typeof window !== 'undefined') {
+      const seoMatch = getSeoLandingByPath(window.location.pathname);
+      if (seoMatch) {
+        return { ...parsed, ...seoMatch.filterPreset };
+      }
+    }
+    return parsed;
+  });
+  const [showAllListings, setShowAllListings] = useState(() =>
+    typeof window !== 'undefined' ? Boolean(getSeoLandingByPath(window.location.pathname)) : false
   );
-  const [showAllListings, setShowAllListings] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
+
+  const activeSeoRoute = isSeoLandingSection(activeSection)
+    ? SEO_LANDING_BY_SLUG[activeSection]
+    : null;
+  const prevSeoSlugRef = useRef<string | null>(activeSeoRoute?.slug ?? null);
+
+  useEffect(() => {
+    const nextSlug = activeSeoRoute?.slug ?? null;
+    if (nextSlug && prevSeoSlugRef.current !== nextSlug) {
+      setFilters({
+        ...DEFAULT_FILTERS,
+        ...activeSeoRoute!.filterPreset,
+      });
+      setShowAllListings(true);
+    }
+    prevSeoSlugRef.current = nextSlug;
+  }, [activeSeoRoute]);
+
+  const filtersRef = useRef<FilterState>(filters);
+  filtersRef.current = filters;
+  const favoritesRef = useRef<string[]>(favorites);
+  favoritesRef.current = favorites;
 
   useEffect(() => saveLocalJson(agzstayStorageKeys.favorites, favorites), [favorites]);
 
@@ -238,63 +295,109 @@ export function App() {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
+  const serverFilterKey = useMemo(
+    () =>
+      JSON.stringify({
+        rentalSegment: filters.rentalSegment,
+        governorate: filters.governorate,
+        city: filters.city,
+        areaOrVillage: filters.areaOrVillage,
+        propertyType: filters.propertyType,
+        advertiserRole: filters.advertiserRole,
+        minPrice: filters.minPrice,
+        maxPrice: filters.maxPrice,
+        minBedrooms: filters.minBedrooms,
+        minBathrooms: filters.minBathrooms,
+        minGuests: filters.minGuests,
+        verifiedOnly: filters.verifiedOnly,
+        amenities: filters.amenities,
+        favoritesOnly: filters.favoritesOnly,
+        favoriteIds: filters.favoritesOnly ? favorites : [],
+        sortBy: filters.sortBy,
+        searchQuery: filters.searchQuery.trim(),
+      }),
+    [filters, favorites]
+  );
+
   const loadChalets = useCallback(
     async (initial = false, options?: { force?: boolean }) => {
       const force = options?.force ?? false;
       const now = Date.now();
+      const activeFilters = filtersRef.current;
+      const activeFavorites = favoritesRef.current;
+
       if (
         !force &&
+        lastFilterKeyRef.current === serverFilterKey &&
         dbChaletsRef.current.length > 0 &&
         now - lastFetchAtRef.current < CHALETS_CACHE_TTL_MS
       ) {
         return;
       }
 
-      if (inFlightFetchRef.current) {
+      if (inFlightFetchRef.current && !force) {
         return inFlightFetchRef.current;
       }
 
+      const reqSeq = ++fetchSeqRef.current;
       if (initial) setIsInitialLoading(true);
       else setIsRefreshing(true);
       setLoadError(null);
 
+      const isUnfilteredFeatured =
+        !hasActiveSearchFilters(activeFilters) &&
+        !activeFilters.favoritesOnly &&
+        activeFilters.sortBy === 'featured';
+
       const task = (async () => {
         try {
-          const targetLimit = Math.max(CHALETS_DB_BATCH_SIZE, dbChaletsRef.current.length || CHALETS_DB_BATCH_SIZE);
           const res = await fetchChaletsBatch({
             offset: 0,
-            limit: targetLimit,
+            limit: CHALETS_DB_BATCH_SIZE,
             includeHidden: false,
+            filters: activeFilters,
+            favoriteIds: activeFilters.favoritesOnly ? activeFavorites : undefined,
           });
+          if (reqSeq !== fetchSeqRef.current) return;
+
           if (res.error) {
             setLoadError(res.error);
           } else if (res.data) {
             setDbChalets(res.data.items);
             setDbTotalCount(res.data.totalCount);
             setHasMoreFromDb(res.data.hasMore);
+            if (isUnfilteredFeatured) {
+              setHomeOverviewChalets(res.data.items);
+            }
             lastFetchAtRef.current = Date.now();
+            lastFilterKeyRef.current = serverFilterKey;
           }
         } finally {
-          setIsInitialLoading(false);
-          setIsRefreshing(false);
-          inFlightFetchRef.current = null;
+          if (reqSeq === fetchSeqRef.current) {
+            setIsInitialLoading(false);
+            setIsRefreshing(false);
+            inFlightFetchRef.current = null;
+          }
         }
       })();
 
       inFlightFetchRef.current = task;
       return task;
     },
-    []
+    [serverFilterKey]
   );
 
   const loadMoreDbChalets = useCallback(async () => {
     if (isLoadingMoreBatch || !hasMoreFromDb) return;
     setIsLoadingMoreBatch(true);
     try {
+      const activeFilters = filtersRef.current;
       const res = await fetchChaletsBatch({
         offset: dbChaletsRef.current.length,
         limit: CHALETS_DB_BATCH_SIZE,
         includeHidden: false,
+        filters: activeFilters,
+        favoriteIds: activeFilters.favoritesOnly ? favoritesRef.current : undefined,
       });
       if (!res.error && res.data) {
         setDbChalets((prev) => {
@@ -310,12 +413,26 @@ export function App() {
     }
   }, [hasMoreFromDb, isLoadingMoreBatch]);
 
+  const didMountFetchRef = useRef(false);
   useEffect(() => {
-    void loadChalets(true, { force: true });
-    void fetchResortAmbassadorOwnerIds().then((ids) => {
-      setAmbassadorOwnerIds(ids);
-    });
-  }, [loadChalets]);
+    if (!didMountFetchRef.current) {
+      didMountFetchRef.current = true;
+      void loadChalets(true, { force: true });
+      void fetchResortAmbassadorOwnerIds().then((ids) => {
+        setAmbassadorOwnerIds(ids);
+      });
+      return;
+    }
+
+    const debounceMs =
+      filters.searchQuery.trim() || filters.minPrice !== null || filters.maxPrice !== null
+        ? 250
+        : 0;
+    const timer = window.setTimeout(() => {
+      void loadChalets(false, { force: true });
+    }, debounceMs);
+    return () => window.clearTimeout(timer);
+  }, [loadChalets, serverFilterKey, filters.searchQuery, filters.minPrice, filters.maxPrice]);
 
   // Targeted fetch when a deep-linked chalet ID isn't inside the initial paginated batch
   useEffect(() => {
@@ -359,9 +476,15 @@ export function App() {
     });
   }, [navigateToSection]);
 
-  const allowDemoFallback = import.meta.env.VITE_SHOW_DEMO !== 'false';
+  const allowDemoFallback = import.meta.env.VITE_SHOW_DEMO === 'true';
+  const hasAnyActiveFilter = hasActiveSearchFilters(filters) || filters.favoritesOnly;
   const isUsingFallbackDemos =
-    !isInitialLoading && dbChalets.length === 0 && !hideFallbackDemos && allowDemoFallback;
+    !isInitialLoading &&
+    dbChalets.length === 0 &&
+    homeOverviewChalets.length === 0 &&
+    !hasAnyActiveFilter &&
+    !hideFallbackDemos &&
+    allowDemoFallback;
 
   const allDisplayChalets = useMemo(() => {
     const base =
@@ -379,6 +502,24 @@ export function App() {
     });
   }, [chaletRatingOverrides, dbChalets, isUsingFallbackDemos]);
 
+  const overviewDisplayChalets = useMemo(() => {
+    const source =
+      homeOverviewChalets.length > 0
+        ? homeOverviewChalets
+        : dbChalets.length > 0
+        ? dbChalets
+        : isUsingFallbackDemos
+        ? applyLocalDemoRatingsToChalets(INITIAL_CHALETS)
+        : [];
+    if (Object.keys(chaletRatingOverrides).length === 0) return source;
+    return source.map((chalet) => {
+      const override = chaletRatingOverrides[chalet.id];
+      return override
+        ? { ...chalet, ratingAvg: override.ratingAvg, ratingCount: override.ratingCount }
+        : chalet;
+    });
+  }, [chaletRatingOverrides, dbChalets, homeOverviewChalets, isUsingFallbackDemos]);
+
   const handleRatingUpdated = useCallback(
     (chaletId: string, ratingAvg: number, ratingCount: number) => {
       setChaletRatingOverrides((prev) => ({
@@ -388,19 +529,26 @@ export function App() {
       setDbChalets((prev) =>
         prev.map((c) => (c.id === chaletId ? { ...c, ratingAvg, ratingCount } : c))
       );
+      setHomeOverviewChalets((prev) =>
+        prev.map((c) => (c.id === chaletId ? { ...c, ratingAvg, ratingCount } : c))
+      );
     },
     []
   );
 
   const selectedChalet = useMemo(
-    () => allDisplayChalets.find((c) => c.id === selectedChaletId) ?? null,
-    [allDisplayChalets, selectedChaletId]
+    () =>
+      allDisplayChalets.find((c) => c.id === selectedChaletId) ??
+      overviewDisplayChalets.find((c) => c.id === selectedChaletId) ??
+      null,
+    [allDisplayChalets, overviewDisplayChalets, selectedChaletId]
   );
 
   const selectedHostTarget = useMemo<AdvertiserProfileTarget | null>(() => {
     if (!selectedHostKey) return null;
-    return resolveBrokerTargetFromSlug(allDisplayChalets, selectedHostKey);
-  }, [allDisplayChalets, selectedHostKey]);
+    const pool = allDisplayChalets.length > 0 ? allDisplayChalets : overviewDisplayChalets;
+    return resolveBrokerTargetFromSlug(pool, selectedHostKey);
+  }, [allDisplayChalets, overviewDisplayChalets, selectedHostKey]);
 
   useEffect(() => {
     if (selectedChalet) {
@@ -408,7 +556,8 @@ export function App() {
       return;
     }
     if (selectedHostTarget) {
-      const hostUnits = allDisplayChalets.filter((c) => {
+      const hostPool = allDisplayChalets.length > 0 ? allDisplayChalets : overviewDisplayChalets;
+      const hostUnits = hostPool.filter((c) => {
         if (c.availabilityStatus !== 'active') return false;
         if (selectedHostTarget.ownerId && c.ownerId) {
           return c.ownerId === selectedHostTarget.ownerId;
@@ -439,8 +588,51 @@ export function App() {
       });
       return;
     }
+    if (activeSeoRoute) {
+      applySeoLandingMeta(activeSeoRoute, lang);
+      return;
+    }
+    if (activeSection === 'privacy') {
+      applyStaticPageMeta(
+        isEn ? 'Privacy Policy — AgzStay' : 'سياسة الخصوصية وحماية البيانات — AgzStay',
+        isEn
+          ? 'How AgzStay protects your personal and advertiser contact details.'
+          : 'سياسة الخصوصية وحماية البيانات الشخصية وأرقام التواصل في منصة AgzStay.',
+        '/privacy'
+      );
+      return;
+    }
+    if (activeSection === 'terms') {
+      applyStaticPageMeta(
+        isEn
+          ? 'Terms of Use & Disclaimer — AgzStay'
+          : 'الشروط والأحكام وإخلاء المسؤولية — AgzStay',
+        isEn
+          ? 'AgzStay classifieds marketplace terms, pre-deposit safety rules, and disclaimer.'
+          : 'شروط استخدام منصة AgzStay وإخلاء المسؤولية بكونها منصة إعلانات مبوبة وتواصل مباشر.',
+        '/terms'
+      );
+      return;
+    }
+    if (activeSection === 'not-found') {
+      applyStaticPageMeta(
+        isEn ? 'Page Not Found (404) — AgzStay' : 'الصفحة غير موجودة (404) — AgzStay',
+        isEn ? 'The requested page could not be found on AgzStay.' : 'الصفحة المطلوبة غير متاحة على AgzStay.',
+        '/404'
+      );
+      return;
+    }
     resetDefaultMeta();
-  }, [allDisplayChalets, selectedChalet, selectedHostTarget]);
+  }, [
+    activeSection,
+    activeSeoRoute,
+    allDisplayChalets,
+    isEn,
+    lang,
+    overviewDisplayChalets,
+    selectedChalet,
+    selectedHostTarget,
+  ]);
 
   const handleOpenHostProfileFromChalet = useCallback(
     (chalet: Chalet) => {
@@ -514,13 +706,13 @@ export function App() {
     [allDisplayChalets, favorites, filters]
   );
 
-  const nearbyAlternatives = useMemo(
-    () =>
-      filteredChalets.length === 0 && allDisplayChalets.length > 0
-        ? findNearbySimilarAlternatives(allDisplayChalets, filters, 6)
-        : [],
-    [allDisplayChalets, filteredChalets.length, filters]
-  );
+  const nearbyAlternatives = useMemo(() => {
+    const candidatePool =
+      overviewDisplayChalets.length > 0 ? overviewDisplayChalets : allDisplayChalets;
+    return filteredChalets.length === 0 && candidatePool.length > 0
+      ? findNearbySimilarAlternatives(candidatePool, filters, 6)
+      : [];
+  }, [allDisplayChalets, filteredChalets.length, filters, overviewDisplayChalets]);
 
   const visibleChalets = useMemo(
     () => filteredChalets.slice(0, visibleCount),
@@ -528,7 +720,7 @@ export function App() {
   );
 
   const popularDestinations = useMemo(() => {
-    const activeUnits = allDisplayChalets.filter((c) => c.availabilityStatus === 'active');
+    const activeUnits = overviewDisplayChalets.filter((c) => c.availabilityStatus === 'active');
     const findImage = (matcher: (c: Chalet) => boolean, fallback: string) =>
       activeUnits.find((c) => matcher(c) && c.images[0])?.images[0] || fallback;
 
@@ -652,21 +844,21 @@ export function App() {
       },
     ];
   }, [
-    allDisplayChalets,
     filters.areaOrVillage,
     filters.city,
     filters.governorate,
     isEn,
+    overviewDisplayChalets,
   ]);
 
   const featuredHomeUnits = useMemo(() => {
-    const active = allDisplayChalets.filter((c) => c.availabilityStatus === 'active');
+    const active = overviewDisplayChalets.filter((c) => c.availabilityStatus === 'active');
     const featured = active.filter((c) => c.isFeatured);
     return featured.slice(0, 3);
-  }, [allDisplayChalets]);
+  }, [overviewDisplayChalets]);
 
   const latestHomeUnits = useMemo(() => {
-    const active = allDisplayChalets.filter((c) => c.availabilityStatus === 'active');
+    const active = overviewDisplayChalets.filter((c) => c.availabilityStatus === 'active');
     const featuredIds = new Set(featuredHomeUnits.map((c) => c.id));
     const sortedByDate = [...active].sort((a, b) => {
       const tsA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
@@ -675,11 +867,15 @@ export function App() {
     });
     const nonFeaturedFirst = sortedByDate.filter((c) => !featuredIds.has(c.id));
     return (nonFeaturedFirst.length >= 3 ? nonFeaturedFirst : sortedByDate).slice(0, 3);
-  }, [allDisplayChalets, featuredHomeUnits]);
+  }, [featuredHomeUnits, overviewDisplayChalets]);
 
   const hasActiveFilters = useMemo(() => hasActiveSearchFilters(filters), [filters]);
   const isBrowseMode =
-    hasActiveFilters || showAllListings || viewMode === 'map' || filters.favoritesOnly;
+    hasActiveFilters ||
+    showAllListings ||
+    viewMode === 'map' ||
+    filters.favoritesOnly ||
+    Boolean(activeSeoRoute);
 
   const activeFilterChips = useMemo(() => {
     const chips: { key: string; label: string; onRemove: () => void }[] = [];
@@ -1025,12 +1221,71 @@ export function App() {
             onDataChanged={() => void loadChalets(false, { force: true })}
           />
         </Suspense>
+      ) : activeSection === 'privacy' ? (
+        <Suspense fallback={<LazySectionLoader />}>
+          <PrivacyPolicyPage onNavigate={navigateToSection} />
+        </Suspense>
+      ) : activeSection === 'terms' ? (
+        <Suspense fallback={<LazySectionLoader />}>
+          <TermsOfUsePage onNavigate={navigateToSection} />
+        </Suspense>
+      ) : activeSection === 'not-found' ? (
+        <Suspense fallback={<LazySectionLoader />}>
+          <NotFoundPage
+            onGoHome={resetHomeAndFilters}
+            onExploreUnits={handleBrowseProperties}
+            onNavigate={navigateToSection}
+          />
+        </Suspense>
       ) : (
         <>
+          {activeSeoRoute ? (
+            <section
+              data-testid={`seo-landing-banner-${activeSeoRoute.slug}`}
+              className="border-b border-stone-200/80 bg-white py-8 sm:py-10"
+            >
+              <div className="mx-auto max-w-7xl px-4 sm:px-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[#D4A373]/70 bg-[#FAF6F0] px-3 py-1 text-xs font-bold text-[#0B3954]">
+                    <MapPin className="h-3.5 w-3.5 text-[#D4A373]" />
+                    <span>{isEn ? activeSeoRoute.labelEn : activeSeoRoute.labelAr}</span>
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={resetHomeAndFilters}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3.5 py-1.5 text-xs font-bold text-[#0B3954] transition hover:border-[#D4A373]"
+                  >
+                    <Home className="h-3.5 w-3.5 text-[#D4A373]" />
+                    <span>{isEn ? 'All Egypt Destinations' : 'كل مناطق مصر'}</span>
+                  </button>
+                </div>
+
+                <h1 className="mt-4 text-2xl font-bold text-[#0B3954] sm:text-3xl">
+                  {isEn ? activeSeoRoute.headlineEn : activeSeoRoute.headlineAr}
+                </h1>
+                <p className="mt-2 max-w-3xl text-sm leading-relaxed text-[#6B7280]">
+                  {isEn ? activeSeoRoute.subtitleEn : activeSeoRoute.subtitleAr}
+                </p>
+
+                <div className="mt-4 flex flex-wrap gap-2">
+                  {(isEn ? activeSeoRoute.highlightsEn : activeSeoRoute.highlightsAr).map((item) => (
+                    <span
+                      key={item}
+                      className="rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 py-1 text-xs font-semibold text-[#1F2937]"
+                    >
+                      {item}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </section>
+          ) : null}
+
           {/* 2 & 3. Hero Section + ONE Unified Main Search Engine */}
           <HeroSearch
             filters={filters}
-            allChalets={allDisplayChalets}
+            allChalets={overviewDisplayChalets}
             favorites={favorites}
             onApplyFilters={(nextFilters, opts) => {
               setFilters(nextFilters);
@@ -1469,39 +1724,48 @@ export function App() {
                 ) : filteredChalets.length === 0 ? (
                   <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-10 text-center shadow-xs">
                     <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#FAF9F6] text-[#0B3954]">
-                      {allDisplayChalets.length === 0 ? (
+                      {overviewDisplayChalets.length === 0 && !hasAnyActiveFilter ? (
                         <Home className="h-7 w-7 text-[#D4A373]" />
                       ) : (
                         <Umbrella className="h-7 w-7 text-[#D4A373]" />
                       )}
                     </div>
                     <h3 className="mt-4 text-lg font-bold text-[#1F2937]">
-                      {allDisplayChalets.length === 0
+                      {overviewDisplayChalets.length === 0 && !hasAnyActiveFilter
                         ? isEn
-                          ? 'No units available right now'
-                          : 'لا توجد وحدات متاحة للعرض حالياً'
+                          ? 'No units published yet'
+                          : 'لا توجد وحدات منشورة حالياً'
                         : isEn
                         ? 'No units match your current filters'
                         : 'لا توجد وحدات مطابقة لشروط البحث الحالية'}
                     </h3>
                     <p className="mx-auto mt-2 max-w-lg text-sm text-[#6B7280]">
-                      {allDisplayChalets.length === 0
+                      {overviewDisplayChalets.length === 0 && !hasAnyActiveFilter
                         ? isEn
-                          ? 'Please try refreshing the list or contact support.'
-                          : 'يمكنك إعادة المحاولة لتحديث القائمة أو التواصل معنا.'
+                          ? 'Be the first owner or broker to publish a listing on AgzStay and start receiving direct WhatsApp inquiries.'
+                          : 'كن أول مالك أو مكتب عقاري ينشر وحدته على AgzStay وابدأ في استقبال استفسارات العملاء مباشرة عبر واتساب.'
                         : isEn
                         ? 'Try adjusting the destination, budget, or dates — or broadcast a unit request.'
                         : 'جرّب تعديل المحافظة أو نطاق السعر أو التواريخ المحددة، أو اطلب ترشيح وحدة مناسبة.'}
                     </p>
 
                     <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-                      {allDisplayChalets.length > 0 && (
+                      {hasAnyActiveFilter && (
                         <button
                           type="button"
                           onClick={resetFilters}
                           className="min-h-[44px] rounded-xl bg-[#0B3954] px-5 py-2 text-sm font-bold text-white hover:bg-[#082B40]"
                         >
-                          {isEn ? 'Show All Units' : 'عرض جميع الوحدات'}
+                          {isEn ? 'Clear Filters & Show All' : 'مسح الفلاتر وعرض الكل'}
+                        </button>
+                      )}
+                      {overviewDisplayChalets.length === 0 && !hasAnyActiveFilter && (
+                        <button
+                          type="button"
+                          onClick={() => navigateToSection('owner')}
+                          className="min-h-[44px] rounded-xl bg-[#0B3954] px-5 py-2 text-sm font-bold text-white hover:bg-[#082B40]"
+                        >
+                          {isEn ? 'Publish First Listing' : 'أضف وحدتك الأولى الآن'}
                         </button>
                       )}
                       <button
@@ -1809,33 +2073,29 @@ export function App() {
 
             <div>
               <h4 className="text-xs font-bold text-[#0B3954]">
-                {isEn ? 'Popular Destinations' : 'أبرز الوجهات والفئات'}
+                {isEn ? 'Popular Destinations' : 'صفحات المناطق والوجهات'}
               </h4>
               <ul className="mt-3 space-y-2 text-xs text-[#6B7280]">
-                {popularDestinations
-                  .filter((d) => !d.upcoming)
-                  .slice(0, 4)
-                  .map((dest) => (
-                    <li key={`footer-${dest.id}`}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigateToSection('home');
-                          dest.apply();
-                          scrollToListings();
-                        }}
-                        className="transition hover:text-[#0B3954]"
-                      >
-                        {dest.label}
-                      </button>
-                    </li>
-                  ))}
+                {SEO_LANDING_ROUTES.map((route) => (
+                  <li key={`footer-seo-${route.slug}`}>
+                    <a
+                      href={route.path}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        navigateToSection(route.slug);
+                      }}
+                      className="transition hover:text-[#0B3954]"
+                    >
+                      {isEn ? route.labelEn : route.labelAr}
+                    </a>
+                  </li>
+                ))}
               </ul>
             </div>
 
             <div>
               <h4 className="text-xs font-bold text-[#0B3954]">
-                {isEn ? 'Advertisers & Support' : 'المعلنون والدعم'}
+                {isEn ? 'Advertisers, Support & Legal' : 'المعلنون والدعم والقانونية'}
               </h4>
               <ul className="mt-3 space-y-2 text-xs text-[#6B7280]">
                 <li>
@@ -1865,6 +2125,53 @@ export function App() {
                     {isEn ? 'Contact Support' : 'تواصل معنا'}
                   </button>
                 </li>
+                {PUBLIC_SUPPORT_WHATSAPP && (
+                  <li>
+                    <a
+                      href={`https://wa.me/${PUBLIC_SUPPORT_WHATSAPP}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="transition hover:text-[#0B3954]"
+                    >
+                      {isEn ? 'WhatsApp Support' : 'واتساب الدعم المباشر'}
+                    </a>
+                  </li>
+                )}
+                {PUBLIC_SUPPORT_EMAIL && (
+                  <li>
+                    <a
+                      href={`mailto:${PUBLIC_SUPPORT_EMAIL}`}
+                      dir="ltr"
+                      className="transition hover:text-[#0B3954]"
+                    >
+                      {PUBLIC_SUPPORT_EMAIL}
+                    </a>
+                  </li>
+                )}
+                <li>
+                  <a
+                    href="/privacy"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigateToSection('privacy');
+                    }}
+                    className="transition hover:text-[#0B3954]"
+                  >
+                    {isEn ? 'Privacy Policy' : 'سياسة الخصوصية'}
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href="/terms"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigateToSection('terms');
+                    }}
+                    className="transition hover:text-[#0B3954]"
+                  >
+                    {isEn ? 'Terms & Disclaimer' : 'شروط الاستخدام وإخلاء المسؤولية'}
+                  </a>
+                </li>
                 <li>
                   <button
                     type="button"
@@ -1882,8 +2189,8 @@ export function App() {
             <span>AgzStay — إجازة ستاي © {new Date().getFullYear()}</span>
             <span>
               {isEn
-                ? 'Direct coastal & residential rentals across Egypt'
-                : 'منصة الإيجار المباشر للشاليهات والشقق في مصر'}
+                ? 'Direct coastal & residential rentals classifieds across Egypt'
+                : 'منصة إعلانات الإيجار المباشر للشاليهات والشقق في مصر'}
             </span>
           </div>
         </div>

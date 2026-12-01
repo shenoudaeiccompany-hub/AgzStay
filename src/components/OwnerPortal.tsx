@@ -32,6 +32,7 @@ import {
   Plus,
   RefreshCw,
   Send,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -163,7 +164,12 @@ import {
   buildLeadAlertSummary,
   buildTelegramShareUrl,
 } from '@/utils/instantAlerts';
-import { getListingFreshnessInfo } from '@/utils/listingFreshness';
+import {
+  computeOwnerOnboardingChecklist,
+  findPotentialDuplicateUnit,
+  getListingFreshnessInfo,
+  STALE_LISTING_THRESHOLD_DAYS,
+} from '@/utils/listingFreshness';
 import {
   computeMarketDemandInsights,
   computeSmartPricingInsight,
@@ -357,6 +363,8 @@ export function OwnerPortal({
   const [form, setForm] = useState<UnitFormState>(() => createEmptyUnitForm());
   const [uploadingImages, setUploadingImages] = useState(false);
   const [savingUnit, setSavingUnit] = useState(false);
+  const [duplicateWarningUnit, setDuplicateWarningUnit] = useState<Chalet | null>(null);
+  const [confirmSimilarUnit, setConfirmSimilarUnit] = useState(false);
 
   const [calendarUnitId, setCalendarUnitId] = useState<string | null>(null);
   const [blockStartDate, setBlockStartDate] = useState(() => formatIsoDate(new Date()));
@@ -1038,6 +1046,8 @@ export function OwnerPortal({
       return;
     }
     setEditingUnitId(null);
+    setDuplicateWarningUnit(null);
+    setConfirmSimilarUnit(false);
     setForm(createEmptyUnitForm(profile?.phone ?? '', profile?.advertiserType ?? 'owner'));
     setIsFormOpen(true);
     setFeedback(null);
@@ -1045,6 +1055,8 @@ export function OwnerPortal({
 
   const openEditForm = (unit: Chalet) => {
     setEditingUnitId(unit.id);
+    setDuplicateWarningUnit(null);
+    setConfirmSimilarUnit(false);
     setForm(unitToFormState(unit, profile?.phone ?? ''));
     setIsFormOpen(true);
     setFeedback(null);
@@ -1259,6 +1271,40 @@ export function OwnerPortal({
         ? Number(form.seasonalPriceText)
         : 0;
 
+    if (!editingUnitId) {
+      const dupCheck = findPotentialDuplicateUnit(
+        {
+          title: form.title,
+          governorate: form.governorate,
+          city: form.city,
+          areaOrVillage: form.areaOrVillage,
+          propertyType: form.propertyType,
+          bedrooms: Math.max(0, Number(form.bedrooms) || 1),
+        },
+        units
+      );
+      if (dupCheck.kind === 'exact_title') {
+        setDuplicateWarningUnit(dupCheck.matchedUnit ?? null);
+        setFeedback({
+          type: 'error',
+          text: isEn
+            ? `A listing with the exact same title already exists ("${dupCheck.matchedUnit?.title ?? form.title}"). Please use a distinct title.`
+            : `يوجد إعلان منشور بنفس العنوان بالفعل («${dupCheck.matchedUnit?.title ?? form.title}»). يرجى استخدام عنوان مميز لتجنب تكرار الإعلان.`,
+        });
+        return;
+      }
+      if (dupCheck.kind === 'similar_specs' && !confirmSimilarUnit) {
+        setDuplicateWarningUnit(dupCheck.matchedUnit ?? null);
+        setFeedback({
+          type: 'error',
+          text: isEn
+            ? `Similar unit detected ("${dupCheck.matchedUnit?.title ?? ''}"). Please confirm the checkbox above the Publish button if this is a distinct unit.`
+            : `تم رصد وحدة بمواصفات متطابقة في نفس المنطقة («${dupCheck.matchedUnit?.title ?? ''}»). يرجى تأكيد خيار عدم التكرار أعلى زر النشر قبل المتابعة.`,
+        });
+        return;
+      }
+    }
+
     setSavingUnit(true);
     setFeedback(null);
     try {
@@ -1303,6 +1349,8 @@ export function OwnerPortal({
       });
       setIsFormOpen(false);
       setEditingUnitId(null);
+      setDuplicateWarningUnit(null);
+      setConfirmSimilarUnit(false);
       await loadOwnerData(authUser);
       onDataChanged?.();
     } finally {
@@ -1753,7 +1801,9 @@ export function OwnerPortal({
       }
       const nowIso = res.data ?? new Date().toISOString();
       setUnits((prev) =>
-        prev.map((item) => (item.id === unit.id ? { ...item, updatedAt: nowIso } : item))
+        prev.map((item) =>
+          item.id === unit.id ? { ...item, updatedAt: nowIso, lastConfirmedAt: nowIso } : item
+        )
       );
       setFeedback({
         type: 'success',
@@ -2119,6 +2169,26 @@ export function OwnerPortal({
                 </button>
               </div>
             )}
+
+            <p className="pt-1 text-center text-[11px] leading-relaxed text-[#6B7280]">
+              {isEn ? 'By continuing, you agree to the ' : 'بمتابعتك، فإنك توافق على '}
+              <button
+                type="button"
+                onClick={() => onNavigate('terms')}
+                className="font-bold text-[#0B3954] underline hover:text-[#D4A373]"
+              >
+                {isEn ? 'Terms & Disclaimer' : 'الشروط والأحكام وإخلاء المسؤولية'}
+              </button>
+              {isEn ? ' and ' : ' و'}
+              <button
+                type="button"
+                onClick={() => onNavigate('privacy')}
+                className="font-bold text-[#0B3954] underline hover:text-[#D4A373]"
+              >
+                {isEn ? 'Privacy Policy' : 'سياسة الخصوصية'}
+              </button>
+              .
+            </p>
           </form>
         </div>
       </main>
@@ -2352,6 +2422,172 @@ export function OwnerPortal({
         </form>
       )}
 
+      {/* Owner Account Suspension Alert */}
+      {profile?.isSuspended && (
+        <div
+          data-testid="owner-suspended-banner"
+          role="alert"
+          className="mt-4 flex flex-wrap items-start gap-3 rounded-2xl border border-red-300 bg-red-50 p-4 text-xs text-red-950"
+        >
+          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
+          <div className="flex-1">
+            <h2 className="text-sm font-bold text-red-900">
+              {isEn ? 'Advertiser Account Temporarily Suspended' : 'حساب المعلن مجمّد مؤقتاً'}
+            </h2>
+            <p className="mt-1 leading-relaxed text-red-800">
+              {isEn
+                ? 'Your listings are currently hidden from public search pending administration review.'
+                : 'تم إخفاء وحداتك مؤقتاً من نتائج البحث العامة لحين مراجعة الإدارة.'}
+              {profile.suspendedReason
+                ? isEn
+                  ? ` Reason: ${profile.suspendedReason}`
+                  : ` السبب: ${profile.suspendedReason}`
+                : ''}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Owner 5-Step Onboarding Checklist */}
+      {(() => {
+        const onboarding = computeOwnerOnboardingChecklist({
+          profile,
+          units,
+          verificationStatus: myVerification?.status,
+          subSummary,
+        });
+        const stepLabels: Record<
+          (typeof onboarding.steps)[number]['id'],
+          { ar: string; en: string; action?: () => void; ctaAr?: string; ctaEn?: string }
+        > = {
+          profile: {
+            ar: 'استكمال الاسم ورقم الواتساب بالملف الشخصي',
+            en: 'Complete display name & WhatsApp number',
+            action: () => setIsProfileEditOpen(true),
+            ctaAr: 'تعديل الملف',
+            ctaEn: 'Edit Profile',
+          },
+          first_unit: {
+            ar: 'إضافة ونشر وحدتك الأولى',
+            en: 'Publish your first rental unit',
+            action: openAddForm,
+            ctaAr: 'إضافة وحدة',
+            ctaEn: 'Add Unit',
+          },
+          photos: {
+            ar: 'إضافة ٥ صور واضحة على الأقل لوحدة واحدة',
+            en: 'Upload at least 5 clear photos to a unit',
+            action: () => {
+              if (units[0]) openEditForm(units[0]);
+              else openAddForm();
+            },
+            ctaAr: 'تحديث الصور',
+            ctaEn: 'Add Photos',
+          },
+          pricing_calendar: {
+            ar: 'ضبط السعر أو تحديث تقويم التوافر لوحدتك',
+            en: 'Set pricing rules or confirm unit calendar',
+            action: () => {
+              document
+                .getElementById('owner-units-section')
+                ?.scrollIntoView({ behavior: 'smooth' });
+            },
+            ctaAr: 'مراجعة الوحدات',
+            ctaEn: 'View Units',
+          },
+          verification: {
+            ar: 'توثيق حساب المعلن للحصول على شارة الثقة',
+            en: 'Verify advertiser account for Trust Badge',
+            action: () => {
+              setIsVerificationFormOpen(true);
+              document
+                .getElementById('owner-verification-card')
+                ?.scrollIntoView({ behavior: 'smooth' });
+            },
+            ctaAr: 'توثيق الحساب',
+            ctaEn: 'Verify Now',
+          },
+        };
+
+        return (
+          <section
+            data-testid="owner-onboarding-checklist"
+            aria-label={isEn ? 'Launch Checklist' : 'قائمة الجاهزية والانطلاق'}
+            className="mt-5 rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#0B3954]">
+                  <ListChecks className="h-5 w-5 text-[#D4A373]" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-bold text-[#0B3954]">
+                    {isEn ? 'Host Launch Checklist' : 'قائمة جاهزية المعلن لزيادة الحجوزات'}
+                  </h2>
+                  <p className="text-[11px] text-[#6B7280]">
+                    {onboarding.isAllDone
+                      ? isEn
+                        ? 'All 5 launch steps completed — your listings are optimized for renters.'
+                        : 'ممتاز! أكملت جميع خطوات الجاهزية الخمس لرفع ثقة المستأجرين.'
+                      : isEn
+                      ? `${formatNum(onboarding.completedCount, lang)} of ${formatNum(onboarding.totalCount, lang)} steps completed`
+                      : `تم إنجاز ${formatNum(onboarding.completedCount, lang)} من ${formatNum(onboarding.totalCount, lang)} خطوات`}
+                  </p>
+                </div>
+              </div>
+              <span className="rounded-full bg-[#FAF9F6] px-3 py-1 text-xs font-extrabold text-[#0B3954] ring-1 ring-stone-200">
+                {formatNum(onboarding.completedCount, lang)} / {formatNum(onboarding.totalCount, lang)}
+              </span>
+            </div>
+
+            <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-stone-100">
+              <div
+                className="h-full rounded-full bg-emerald-600 transition-all duration-300"
+                style={{ width: `${onboarding.percent}%` }}
+              />
+            </div>
+
+            {!onboarding.isAllDone && (
+              <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+                {onboarding.steps.map((step) => {
+                  const meta = stepLabels[step.id];
+                  return (
+                    <div
+                      key={step.id}
+                      className={`flex flex-col justify-between gap-2 rounded-xl border p-3 text-xs ${
+                        step.completed
+                          ? 'border-emerald-200 bg-emerald-50/60 text-emerald-950'
+                          : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937]'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2">
+                        <CheckCircle2
+                          className={`mt-0.5 h-4 w-4 shrink-0 ${
+                            step.completed ? 'text-emerald-600' : 'text-stone-300'
+                          }`}
+                        />
+                        <span className="font-semibold leading-snug">
+                          {isEn ? meta.en : meta.ar}
+                        </span>
+                      </div>
+                      {!step.completed && meta.action && (
+                        <button
+                          type="button"
+                          onClick={meta.action}
+                          className="self-start rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-[#0B3954] ring-1 ring-stone-200 hover:bg-stone-100"
+                        >
+                          {isEn ? meta.ctaEn : meta.ctaAr}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        );
+      })()}
+
       {/* Quota & Subscription Dashboard Card (`my_subscription` RPC) */}
       {subSummary && (
         <section
@@ -2580,26 +2816,29 @@ export function OwnerPortal({
             </div>
             <div className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-3 text-center">
               <span className="block text-[11px] font-semibold text-[#6B7280]">
-                {isEn ? 'Total Reveals' : 'كشف الرقم (الكلي)'}
+                {isEn ? 'Phone Reveals' : 'كشف رقم الهاتف'}
               </span>
               <span className="mt-1 block text-xl font-bold text-[#0B3954]">
-                {formatNum(revealStats?.totalReveals ?? 0, lang)}
+                {formatNum(
+                  Math.max(revealStats?.totalReveals ?? 0, viewAnalytics?.totalReveals ?? 0),
+                  lang
+                )}
               </span>
             </div>
-            <div className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-3 text-center">
-              <span className="block text-[11px] font-semibold text-[#6B7280]">
-                {isEn ? 'Last 7 Days' : 'تفاعل آخر ٧ أيام'}
+            <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 px-3 py-3 text-center">
+              <span className="block text-[11px] font-semibold text-emerald-900">
+                {isEn ? 'WhatsApp Clicks' : 'نقرات واتساب'}
               </span>
               <span className="mt-1 block text-xl font-bold text-emerald-700">
-                {formatNum(revealStats?.revealsLast7Days ?? 0, lang)}
+                {formatNum(viewAnalytics?.totalWhatsappClicks ?? 0, lang)}
               </span>
             </div>
             <div className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-3 text-center">
               <span className="block text-[11px] font-semibold text-[#6B7280]">
-                {isEn ? 'Last 30 Days' : 'آخر ٣٠ يوماً'}
+                {isEn ? 'Reveals (7 Days)' : 'كشف الرقم (٧ أيام)'}
               </span>
               <span className="mt-1 block text-xl font-bold text-[#1F2937]">
-                {formatNum(revealStats?.revealsLast30Days ?? 0, lang)}
+                {formatNum(revealStats?.revealsLast7Days ?? 0, lang)}
               </span>
             </div>
           </div>
@@ -2675,6 +2914,7 @@ export function OwnerPortal({
 
         {/* Owner Verification Card */}
         <section
+          id="owner-verification-card"
           aria-label={isEn ? 'Advertiser Verification Status' : 'حالة توثيق المعلن'}
           className="rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs sm:p-6"
         >
@@ -3589,12 +3829,41 @@ export function OwnerPortal({
               )}
             </div>
 
+            {!editingUnitId && duplicateWarningUnit && (
+              <div
+                data-testid="duplicate-warning-box"
+                className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950"
+              >
+                <p className="font-bold">
+                  {isEn
+                    ? `Potential duplicate detected: "${duplicateWarningUnit.title}" (${duplicateWarningUnit.city})`
+                    : `تنبيه: توجد وحدة مشابهة منشورة لديك («${duplicateWarningUnit.title}» — ${duplicateWarningUnit.city})`}
+                </p>
+                <label className="mt-2.5 flex cursor-pointer items-center gap-2 font-semibold">
+                  <input
+                    type="checkbox"
+                    data-testid="duplicate-confirm-checkbox"
+                    checked={confirmSimilarUnit}
+                    onChange={(e) => setConfirmSimilarUnit(e.target.checked)}
+                    className="h-4 w-4 rounded border-amber-400 text-[#0B3954]"
+                  />
+                  <span>
+                    {isEn
+                      ? 'I confirm this is a separate physical unit and not a duplicate listing.'
+                      : 'أؤكد أن هذه وحدة مستقلة ومختلفة وليست إعلاناً مكرراً.'}
+                  </span>
+                </label>
+              </div>
+            )}
+
             <div className="flex flex-wrap justify-end gap-3 border-t border-stone-100 pt-4">
               <button
                 type="button"
                 onClick={() => {
                   setIsFormOpen(false);
                   setEditingUnitId(null);
+                  setDuplicateWarningUnit(null);
+                  setConfirmSimilarUnit(false);
                 }}
                 className="min-h-[44px] rounded-xl border border-stone-200/70 bg-white px-5 py-2 text-xs font-bold text-[#6B7280] hover:bg-slate-50"
               >
@@ -4696,7 +4965,32 @@ export function OwnerPortal({
       </section>
 
       {/* Owner Units List + Quick Portfolio Filters */}
-      <section className="mt-7">
+      <section id="owner-units-section" className="mt-7">
+        {(() => {
+          const staleUnitsCount = units.filter(
+            (u) =>
+              getListingFreshnessInfo(
+                u.lastConfirmedAt || u.updatedAt,
+                u.createdAt,
+                undefined,
+                lang
+              ).isStale
+          ).length;
+          if (staleUnitsCount === 0) return null;
+          return (
+            <div
+              data-testid="stale-units-summary-banner"
+              className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-950"
+            >
+              <span className="inline-flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" />
+                {isEn
+                  ? `${formatNum(staleUnitsCount, lang)} unit${staleUnitsCount === 1 ? '' : 's'} not confirmed in over ${formatNum(STALE_LISTING_THRESHOLD_DAYS, lang)} days — confirm pricing & availability below.`
+                  : `لديك ${formatNum(staleUnitsCount, lang)} ${staleUnitsCount === 1 ? 'وحدة' : 'وحدات'} لم يتم تأكيد توافرها منذ أكثر من ${formatNum(STALE_LISTING_THRESHOLD_DAYS, lang)} يوماً — يُنصح بتأكيد السعر والتقويم للحفاظ على ترتيب الظهور.`}
+              </span>
+            </div>
+          );
+        })()}
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-bold text-[#0B3954]">
             {isEn ? 'My Published Units' : 'وحداتي المنشورة'} ({formatNum(filteredUnits.length, lang)})
@@ -4812,7 +5106,12 @@ export function OwnerPortal({
                   ? 'Not enough similar listings in your city to benchmark yet.'
                   : `Similar listings average ${formatCurrency(pricingInsight.marketAverage, lang)}.`
                 : pricingInsight.adviceAr;
-              const freshness = getListingFreshnessInfo(unit.updatedAt, unit.createdAt, undefined, lang);
+              const freshness = getListingFreshnessInfo(
+                unit.lastConfirmedAt || unit.updatedAt,
+                unit.createdAt,
+                undefined,
+                lang
+              );
               const coBrokerSetting = coBrokeringByUnit[unit.id];
               const icalSetting = icalSettingsByUnit[unit.id];
               const isCoBrokerEnabled = Boolean(
@@ -4890,11 +5189,24 @@ export function OwnerPortal({
                             <Phone className="h-3 w-3 text-[#D4A373]" />
                             {isEn ? 'Phone reveals:' : 'كشف الرقم:'}{' '}
                             {formatNum(revealStats?.perChalet[unit.id]?.totalReveals ?? 0, lang)}
-                            {(revealStats?.perChalet[unit.id]?.revealsLast7Days ?? 0) > 0 && (
-                              <span className="text-emerald-700">
-                                ({formatNum(revealStats!.perChalet[unit.id].revealsLast7Days, lang)}{' '}
-                                {isEn ? 'last 7d' : 'آخر ٧ أيام'})
-                              </span>
+                              {(revealStats?.perChalet[unit.id]?.revealsLast7Days ?? 0) > 0 && (
+                                <span className="text-emerald-700">
+                                  ({formatNum(revealStats!.perChalet[unit.id].revealsLast7Days, lang)}{' '}
+                                  {isEn ? 'last 7d' : 'آخر ٧ أيام'})
+                                </span>
+                              )}
+                          </span>
+                          <span
+                            data-testid="unit-whatsapp-clicks-pill"
+                            className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800"
+                          >
+                            <MessageCircle className="h-3 w-3 text-emerald-600" />
+                            {isEn ? 'WhatsApp:' : 'واتساب:'}{' '}
+                            {formatNum(
+                              viewAnalytics?.perChaletViews[unit.id]?.whatsappClicks ??
+                                unit.whatsappClicks ??
+                                0,
+                              lang
                             )}
                           </span>
                         </div>

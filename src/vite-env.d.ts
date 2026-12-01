@@ -10,6 +10,7 @@ interface ImportMetaEnv {
   readonly VITE_SHOW_DEMO?: string;
   readonly VITE_SUPPORT_EMAIL?: string;
   readonly VITE_SUPPORT_WHATSAPP?: string;
+  readonly VITE_PUBLIC_SITE_URL?: string;
 }
 
 interface ImportMeta {

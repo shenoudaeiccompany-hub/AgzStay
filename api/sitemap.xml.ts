@@ -42,14 +42,21 @@ export default async function handler(req: IncomingMessage, res: VercelResponse)
 
   if (supabaseUrl && supabaseKey) {
     try {
-      const apiUrl = `${supabaseUrl}/rest/v1/chalets?availability_status=eq.active&select=id,updated_at&order=updated_at.desc&limit=500`;
-      const response = await fetch(apiUrl, {
-        headers: {
-          apikey: supabaseKey,
-          Authorization: `Bearer ${supabaseKey}`,
-          Accept: 'application/json',
-        },
-      });
+      const headers = {
+        apikey: supabaseKey,
+        Authorization: `Bearer ${supabaseKey}`,
+        Accept: 'application/json',
+      };
+      let response = await fetch(
+        `${supabaseUrl}/rest/v1/chalets?availability_status=eq.active&is_suspended=eq.false&select=id,updated_at&order=updated_at.desc&limit=500`,
+        { headers }
+      );
+      if (!response.ok) {
+        response = await fetch(
+          `${supabaseUrl}/rest/v1/chalets?availability_status=eq.active&select=id,updated_at&order=updated_at.desc&limit=500`,
+          { headers }
+        );
+      }
       if (response.ok) {
         const rows = (await response.json()) as SitemapRow[];
         if (Array.isArray(rows)) {
@@ -57,12 +64,27 @@ export default async function handler(req: IncomingMessage, res: VercelResponse)
         }
       }
     } catch {
-      // Fallback to root-only sitemap
+      // Fallback to static routes only
     }
   }
 
+  const staticRoutes = [
+    { path: '/', changefreq: 'daily', priority: '1.0' },
+    { path: '/north-coast', changefreq: 'daily', priority: '0.9' },
+    { path: '/ain-sokhna', changefreq: 'daily', priority: '0.9' },
+    { path: '/el-gouna', changefreq: 'daily', priority: '0.9' },
+    { path: '/sheikh-zayed', changefreq: 'daily', priority: '0.9' },
+    { path: '/alexandria', changefreq: 'daily', priority: '0.9' },
+    { path: '/pricing', changefreq: 'weekly', priority: '0.7' },
+    { path: '/privacy', changefreq: 'monthly', priority: '0.4' },
+    { path: '/terms', changefreq: 'monthly', priority: '0.4' },
+  ];
+
   const urlsXml = [
-    `<url><loc>${escapeXml(`${origin}/`)}</loc><changefreq>daily</changefreq><priority>1.0</priority></url>`,
+    ...staticRoutes.map(
+      (route) =>
+        `<url><loc>${escapeXml(`${origin}${route.path}`)}</loc><changefreq>${route.changefreq}</changefreq><priority>${route.priority}</priority></url>`
+    ),
     ...chaletRows.map((row) => {
       const loc = `${origin}/chalet/${encodeURIComponent(row.id)}`;
       const lastmod = row.updated_at

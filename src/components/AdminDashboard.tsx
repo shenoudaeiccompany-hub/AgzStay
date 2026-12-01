@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BadgeCheck,
+  Ban,
   BellRing,
   Building2,
   Check,
@@ -27,6 +28,7 @@ import {
   ShieldAlert,
   Sparkles,
   Trash2,
+  Users,
   X,
   XCircle,
 } from 'lucide-react';
@@ -47,9 +49,11 @@ import {
   type SupabaseUnitsTestResult,
 } from '@/lib/supabase';
 import {
+  adminListOwnerSummariesRpc,
   adminReviewListingReportRpc,
   adminReviewOwnerVerificationRpc,
   adminReviewSubscriptionRpc,
+  adminToggleOwnerSuspensionRpc,
   adminUpdateSupportTicketRpc,
   checkIsAdmin,
   deleteChaletRecord,
@@ -76,6 +80,7 @@ import {
   type AdminAccessDiagnostic,
 } from '@/services/agzstayRepository';
 import type {
+  AdminOwnerSummary,
   AdvertiserRoleLabel,
   AuditLogRecord,
   Chalet,
@@ -141,8 +146,14 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
   const [loginError, setLoginError] = useState('');
 
   const [activeTab, setActiveTab] = useState<
-    'units' | 'subscriptions' | 'verifications' | 'reports' | 'tickets' | 'audit' | 'legacy'
+    'units' | 'owners' | 'subscriptions' | 'verifications' | 'reports' | 'tickets' | 'audit' | 'legacy'
   >('units');
+  const [ownerSummaries, setOwnerSummaries] = useState<AdminOwnerSummary[]>([]);
+  const [ownerSearch, setOwnerSearch] = useState('');
+  const [suspensionReasonByOwnerId, setSuspensionReasonByOwnerId] = useState<
+    Record<string, string>
+  >({});
+  const [togglingOwnerId, setTogglingOwnerId] = useState<string | null>(null);
   const [units, setUnits] = useState<Chalet[]>([]);
   const [visibleUnitsCount, setVisibleUnitsCount] = useState(20);
   const [legacyUserId, setLegacyUserId] = useState('');
@@ -245,6 +256,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
         ticketsRes,
         auditRes,
         webhookRes,
+        ownersRes,
       ] = await Promise.all([
         fetchAllChaletsFromDb(true),
         fetchAllSubscriptionsAdmin(),
@@ -254,6 +266,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
         fetchAdminSupportTicketsPage(0, 20),
         fetchAdminAuditLogsPage(0, 25),
         fetchMyWebhookConfig(),
+        adminListOwnerSummariesRpc(),
       ]);
       if (unitsRes.error) {
         setFeedback({ type: 'error', text: unitsRes.error });
@@ -293,6 +306,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
       if (webhookRes.data) {
         setAdminWebhookUrl(webhookRes.data.webhookUrl);
         setAdminWebhookEnabled(webhookRes.data.isEnabled);
+      }
+      if (!ownersRes.error && ownersRes.data) {
+        setOwnerSummaries(ownersRes.data);
       }
     } finally {
       setLoading(false);
@@ -797,6 +813,37 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
       onDataChanged?.();
     } finally {
       setReviewingReportId(null);
+    }
+  };
+
+  const handleToggleOwnerSuspension = async (
+    ownerId: string,
+    ownerName: string,
+    suspend: boolean
+  ) => {
+    const reason = (suspensionReasonByOwnerId[ownerId] ?? '').trim();
+    setTogglingOwnerId(ownerId);
+    setFeedback(null);
+    try {
+      const res = await adminToggleOwnerSuspensionRpc(ownerId, suspend, reason);
+      if (res.error) {
+        setFeedback({ type: 'error', text: res.error });
+        return;
+      }
+      setFeedback({
+        type: 'success',
+        text: isEn
+          ? suspend
+            ? `Advertiser "${ownerName}" suspended and their units hidden from search.`
+            : `Suspension lifted for "${ownerName}".`
+          : suspend
+          ? `تم تجميد حساب المعلن «${ownerName}» وإخفاء وحداته من البحث.`
+          : `تم فك تجميد حساب المعلن «${ownerName}».`,
+      });
+      await loadAdminData();
+      onDataChanged?.();
+    } finally {
+      setTogglingOwnerId(null);
     }
   };
 
@@ -1553,6 +1600,29 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
 
         <button
           type="button"
+          data-testid="admin-tab-owners"
+          onClick={() => setActiveTab('owners')}
+          className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition ${
+            activeTab === 'owners'
+              ? 'bg-[#0B3954] text-white shadow-xs'
+              : 'bg-white text-[#1F2937] hover:bg-slate-100'
+          }`}
+        >
+          <Users className="h-4 w-4 text-[#D4A373]" />
+          <span>
+            {isEn
+              ? `Advertisers (${formatNum(ownerSummaries.length, lang)})`
+              : `المعلنون (${ownerSummaries.length})`}
+          </span>
+          {ownerSummaries.some((o) => o.isSuspended) && (
+            <span className="rounded-full bg-red-600 px-2 py-0.5 text-[11px] font-bold text-white">
+              {formatNum(ownerSummaries.filter((o) => o.isSuspended).length, lang)}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab('subscriptions')}
           className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition ${
             activeTab === 'subscriptions'
@@ -1816,6 +1886,42 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                         <Trash2 className="h-3.5 w-3.5" />
                         <span>{isEn ? 'Delete' : 'حذف'}</span>
                       </button>
+
+                      {unit.ownerId && (
+                        (() => {
+                          const ownerRec = ownerSummaries.find((o) => o.ownerId === unit.ownerId);
+                          const isOwnerSuspended = Boolean(ownerRec?.isSuspended);
+                          return (
+                            <button
+                              type="button"
+                              disabled={togglingOwnerId === unit.ownerId}
+                              onClick={() =>
+                                void handleToggleOwnerSuspension(
+                                  unit.ownerId!,
+                                  unit.ownerName,
+                                  !isOwnerSuspended
+                                )
+                              }
+                              className={`inline-flex min-h-[38px] items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60 ${
+                                isOwnerSuspended
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                  : 'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                              }`}
+                            >
+                              <Ban className="h-3.5 w-3.5" />
+                              <span>
+                                {isOwnerSuspended
+                                  ? isEn
+                                    ? 'Unsuspend Owner'
+                                    : 'فك تجميد المعلن'
+                                  : isEn
+                                  ? 'Suspend Owner'
+                                  : 'تجميد المعلن'}
+                              </span>
+                            </button>
+                          );
+                        })()
+                      )}
                     </div>
                   </div>
                 );
@@ -2874,6 +2980,150 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
               </span>
             </button>
           </form>
+        </section>
+      )}
+
+      {/* Tab: Advertisers & Suspension Control */}
+      {activeTab === 'owners' && (
+        <section data-testid="admin-owners-section" className="mt-6 space-y-4">
+          <div className="relative max-w-md">
+            <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={ownerSearch}
+              onChange={(e) => setOwnerSearch(e.target.value)}
+              placeholder={
+                isEn
+                  ? 'Search advertisers by name or phone...'
+                  : 'ابحث باسم المعلن أو رقم الهاتف...'
+              }
+              className="h-11 w-full rounded-xl border border-stone-200/70 bg-white pl-3 pr-10 text-xs text-[#1F2937] focus:border-[#0B3954] focus:outline-none sm:text-sm"
+            />
+          </div>
+
+          {(() => {
+            const q = ownerSearch.trim().toLowerCase();
+            const list = ownerSummaries.filter(
+              (o) =>
+                !q ||
+                o.name.toLowerCase().includes(q) ||
+                o.phone.toLowerCase().includes(q) ||
+                o.ownerId.toLowerCase().includes(q)
+            );
+            if (list.length === 0) {
+              return (
+                <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-[#6B7280]">
+                  {isEn
+                    ? 'No advertisers found matching your query.'
+                    : 'لا يوجد معلنون مطابقون لبحثك حالياً.'}
+                </div>
+              );
+            }
+            return (
+              <div className="space-y-3">
+                {list.map((owner) => (
+                  <div
+                    key={owner.ownerId}
+                    className="flex flex-col justify-between gap-4 rounded-2xl border border-stone-200/70 bg-white p-4 shadow-xs lg:flex-row lg:items-center"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                            owner.isSuspended
+                              ? 'bg-red-100 text-red-800'
+                              : 'bg-emerald-50 text-emerald-700'
+                          }`}
+                        >
+                          {owner.isSuspended
+                            ? isEn
+                              ? 'Suspended'
+                              : 'حساب مجمّد'
+                            : isEn
+                            ? 'Active'
+                            : 'نشط'}
+                        </span>
+                        <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-semibold text-[#0B3954]">
+                          {owner.advertiserType === 'broker'
+                            ? isEn
+                              ? 'Broker'
+                              : 'سمسار / مكتب'
+                            : isEn
+                            ? 'Direct Owner'
+                            : 'مالك مباشر'}
+                        </span>
+                        {owner.verificationStatus === 'verified' && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                            <BadgeCheck className="h-3 w-3" />
+                            {isEn ? 'Verified' : 'موثق'}
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="text-base font-bold text-[#1F2937]">{owner.name}</h3>
+                      <p className="text-xs text-[#6B7280]">
+                        <span dir="ltr">{owner.phone || '—'}</span> •{' '}
+                        {isEn
+                          ? `${formatNum(owner.activeUnits, lang)} active / ${formatNum(owner.totalUnits, lang)} total units`
+                          : `${formatNum(owner.activeUnits, lang)} نشطة من إجمالي ${formatNum(owner.totalUnits, lang)} وحدة`}
+                      </p>
+                      {owner.isSuspended && owner.suspendedReason && (
+                        <p className="text-xs font-semibold text-red-700">
+                          {isEn ? `Reason: ${owner.suspendedReason}` : `السبب: ${owner.suspendedReason}`}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {!owner.isSuspended && (
+                        <input
+                          type="text"
+                          value={suspensionReasonByOwnerId[owner.ownerId] ?? ''}
+                          onChange={(e) =>
+                            setSuspensionReasonByOwnerId((prev) => ({
+                              ...prev,
+                              [owner.ownerId]: e.target.value,
+                            }))
+                          }
+                          placeholder={
+                            isEn ? 'Suspension reason (optional)...' : 'سبب التجميد (اختياري)...'
+                          }
+                          className="h-9 min-w-[200px] rounded-xl border border-stone-200 bg-[#FAF9F6] px-3 text-xs text-[#1F2937] focus:border-[#0B3954] focus:outline-none"
+                        />
+                      )}
+                      <button
+                        type="button"
+                        data-testid={`admin-toggle-suspend-${owner.ownerId}`}
+                        disabled={togglingOwnerId === owner.ownerId}
+                        onClick={() =>
+                          void handleToggleOwnerSuspension(
+                            owner.ownerId,
+                            owner.name,
+                            !owner.isSuspended
+                          )
+                        }
+                        className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-bold transition disabled:opacity-60 ${
+                          owner.isSuspended
+                            ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                            : 'bg-red-600 text-white hover:bg-red-700'
+                        }`}
+                      >
+                        <Ban className="h-3.5 w-3.5" />
+                        <span>
+                          {owner.isSuspended
+                            ? isEn
+                              ? 'Lift Suspension'
+                              : 'فك التجميد'
+                            : isEn
+                            ? 'Suspend & Hide Units'
+                            : 'تجميد المعلن وإخفاء وحداته'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
         </section>
       )}
 

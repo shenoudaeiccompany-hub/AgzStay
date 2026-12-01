@@ -47,7 +47,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private companion object {
+        const val APP_ASSETS_ORIGIN = "https://appassets.androidplatform.net"
         val ALLOWED_EXTERNAL_SCHEMES = setOf("http", "https", "tel", "mailto", "whatsapp")
+        val ALLOWED_DEEP_LINK_HOSTS = setOf("agzstay.com", "www.agzstay.com")
+    }
+
+    private fun resolveWebUrlFromIntent(intent: Intent?): String {
+        val data = intent?.data ?: return "$APP_ASSETS_ORIGIN/index.html"
+        val host = data.host?.lowercase()
+        if (data.scheme?.lowercase() == "https" && host != null && host in ALLOWED_DEEP_LINK_HOSTS) {
+            val path = data.encodedPath?.takeIf { it.isNotEmpty() } ?: "/"
+            val query = data.encodedQuery?.let { "?$it" } ?: ""
+            val fragment = data.encodedFragment?.let { "#$it" } ?: ""
+            return "$APP_ASSETS_ORIGIN$path$query$fragment"
+        }
+        return "$APP_ASSETS_ORIGIN/index.html"
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -76,7 +90,20 @@ class MainActivity : AppCompatActivity() {
                     view: WebView,
                     request: WebResourceRequest
                 ): WebResourceResponse? {
-                    return assetLoader.shouldInterceptRequest(request.url)
+                    val uri = request.url
+                    val response = assetLoader.shouldInterceptRequest(uri)
+                    if (response != null) {
+                        return response
+                    }
+                    if (uri.host == "appassets.androidplatform.net") {
+                        val lastSegment = uri.lastPathSegment ?: ""
+                        if (!lastSegment.contains('.')) {
+                            return assetLoader.shouldInterceptRequest(
+                                Uri.parse("$APP_ASSETS_ORIGIN/index.html")
+                            )
+                        }
+                    }
+                    return null
                 }
 
                 override fun shouldOverrideUrlLoading(
@@ -160,9 +187,18 @@ class MainActivity : AppCompatActivity() {
         )
 
         if (savedInstanceState == null) {
-            webView.loadUrl("https://appassets.androidplatform.net/index.html")
+            webView.loadUrl(resolveWebUrlFromIntent(intent))
         } else {
             webView.restoreState(savedInstanceState)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val resolved = resolveWebUrlFromIntent(intent)
+        if (resolved != "$APP_ASSETS_ORIGIN/index.html") {
+            webView.loadUrl(resolved)
         }
     }
 

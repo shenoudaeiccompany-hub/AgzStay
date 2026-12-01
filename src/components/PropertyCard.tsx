@@ -54,6 +54,7 @@ import {
 } from '@/utils/i18nHelpers';
 import { useLanguage } from '@/utils/useLanguage';
 import { buildResponsiveImageAttributes } from '@/utils/imageOptimization';
+import { getListingFreshnessInfo } from '@/utils/listingFreshness';
 import { isResortAmbassadorUnit } from '@/utils/pricingInsights';
 
 interface PropertyCardProps {
@@ -231,6 +232,12 @@ export function PropertyCard({
   const isDirectOwner = property.advertiserRole === 'مالك مباشر';
   const isVerifiedByAgzStay = Boolean(property.isVerified ?? property.ownerVerified);
   const periodWord = localizePriceUnit(property, lang);
+  const freshness = getListingFreshnessInfo(
+    property.lastConfirmedAt || property.updatedAt,
+    property.createdAt,
+    undefined,
+    lang
+  );
 
   const displayRatingAvg = ratingOverride?.ratingAvg ?? property.ratingAvg ?? 0;
   const displayRatingCount = ratingOverride?.ratingCount ?? property.ratingCount ?? 0;
@@ -580,6 +587,16 @@ export function PropertyCard({
             >
               <Award className="h-3.5 w-3.5 text-[#D4A373]" />
               <span>{isEn ? 'Area Expert' : 'خبير المنطقة'}</span>
+            </span>
+          )}
+          {freshness.isRecentlyConfirmed && (
+            <span
+              data-testid="recently-confirmed-badge"
+              title={freshness.statusLabel}
+              className="inline-flex items-center gap-1 rounded-full border border-teal-200 bg-teal-50 px-2.5 py-0.5 text-[11px] font-bold text-teal-800"
+            >
+              <Check className="h-3 w-3 text-teal-600" />
+              <span>{isEn ? 'Recently Confirmed' : 'تم تحديث التوافر حديثاً'}</span>
             </span>
           )}
         </div>

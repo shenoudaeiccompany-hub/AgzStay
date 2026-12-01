@@ -6,6 +6,7 @@ import {
 } from '@/data/subscriptions';
 import { isSupabaseConfigured, requireSupabase, supabase } from '@/lib/supabase';
 import type {
+  AdminOwnerSummary,
   AdvertiserRoleLabel,
   AdvertiserTypeCode,
   AiLeadInquiryRecord,
@@ -26,6 +27,7 @@ import type {
   CoBrokeringMarketplaceItem,
   CoBrokeringSetting,
   DepositType,
+  FilterState,
   ListingAvailabilityStatus,
   ListingReportRecord,
   ListingReportStatus,
@@ -305,6 +307,18 @@ function mapChaletFromRow(row: Record<string, unknown>, ownerPhoneOverride?: str
     availabilityStatus: (row.availability_status as ListingAvailabilityStatus) ?? 'active',
     createdAt: row.created_at ? String(row.created_at) : undefined,
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+    lastConfirmedAt: row.last_confirmed_at ? String(row.last_confirmed_at) : undefined,
+    isSuspended: row.is_suspended !== undefined ? Boolean(row.is_suspended) : undefined,
+    viewsCount:
+      row.views_count !== undefined && row.views_count !== null ? Number(row.views_count) : undefined,
+    revealsCount:
+      row.reveals_count !== undefined && row.reveals_count !== null
+        ? Number(row.reveals_count)
+        : undefined,
+    whatsappClicks:
+      row.whatsapp_clicks !== undefined && row.whatsapp_clicks !== null
+        ? Number(row.whatsapp_clicks)
+        : undefined,
   };
 }
 
@@ -322,6 +336,9 @@ function mapProfileFromRow(row: Record<string, unknown>): UserProfile {
     advertiserType,
     role,
     verificationStatus: row.verification_status ? String(row.verification_status) : undefined,
+    isSuspended: row.is_suspended !== undefined ? Boolean(row.is_suspended) : undefined,
+    suspendedReason: row.suspended_reason ? String(row.suspended_reason) : undefined,
+    suspendedAt: row.suspended_at ? String(row.suspended_at) : undefined,
   };
 }
 
@@ -467,6 +484,40 @@ export async function signInWithEmailPassword(
   }
 }
 
+export function isAndroidWebViewOrigin(): boolean {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      window.location.origin.includes('appassets.androidplatform.net')
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function resolveAuthRedirectUrl(redirectPath = '/owner'): string | undefined {
+  const cleanPath = redirectPath.startsWith('/') ? redirectPath : `/${redirectPath}`;
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      window.location.origin.startsWith('http') &&
+      !window.location.origin.includes('appassets.androidplatform.net')
+    ) {
+      return `${window.location.origin}${cleanPath}`;
+    }
+  } catch {
+    // ignore window origin access issues
+  }
+
+  const configuredPublicOrigin = (import.meta.env.VITE_PUBLIC_SITE_URL ?? '')
+    .trim()
+    .replace(/\/+$/, '');
+  if (configuredPublicOrigin.startsWith('https://') || configuredPublicOrigin.startsWith('http://')) {
+    return `${configuredPublicOrigin}${cleanPath}`;
+  }
+  return undefined;
+}
+
 export async function signInWithGoogleOAuth(
   redirectPath = '/owner'
 ): Promise<RepoResult<boolean>> {
@@ -474,15 +525,7 @@ export async function signInWithGoogleOAuth(
     return { data: null, error: 'تسجيل الدخول عبر Google متاح عند ربط Supabase في البيئة.' };
   }
   try {
-    let redirectTo: string | undefined;
-    if (
-      typeof window !== 'undefined' &&
-      window.location.origin.startsWith('http') &&
-      !window.location.origin.includes('appassets.androidplatform.net')
-    ) {
-      const cleanPath = redirectPath.startsWith('/') ? redirectPath : `/${redirectPath}`;
-      redirectTo = `${window.location.origin}${cleanPath}`;
-    }
+    const redirectTo = resolveAuthRedirectUrl(redirectPath);
 
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
@@ -650,15 +693,7 @@ export async function sendPasswordResetEmail(
   }
 
   try {
-    let redirectTo: string | undefined;
-    if (
-      typeof window !== 'undefined' &&
-      window.location.origin.startsWith('http') &&
-      !window.location.origin.includes('appassets.androidplatform.net')
-    ) {
-      const cleanPath = redirectPath.startsWith('/') ? redirectPath : `/${redirectPath}`;
-      redirectTo = `${window.location.origin}${cleanPath}`;
-    }
+    const redirectTo = resolveAuthRedirectUrl(redirectPath);
 
     const { error } = await supabase.auth.resetPasswordForEmail(
       trimmedEmail,
@@ -722,21 +757,33 @@ export async function fetchMyProfile(): Promise<RepoResult<UserProfile | null>> 
   }
 
   try {
-    const { data, error } = await supabase
+    const extRes = await supabase
       .from('profiles')
-      .select('id, name, phone, advertiser_type, role, verification_status')
+      .select('id, name, phone, advertiser_type, role, verification_status, is_suspended, suspended_reason, suspended_at')
       .eq('id', user.id)
       .maybeSingle();
 
-    if (error) {
+    if (extRes.error) {
+      const fallbackRes = await supabase
+        .from('profiles')
+        .select('id, name, phone, advertiser_type, role, verification_status')
+        .eq('id', user.id)
+        .maybeSingle();
+
+      if (fallbackRes.error) {
+        return {
+          data: null,
+          error: formatSupabaseError(fallbackRes.error, 'تعذر تحميل بيانات الملف الشخصي.'),
+        };
+      }
       return {
-        data: null,
-        error: formatSupabaseError(error, 'تعذر تحميل بيانات الملف الشخصي.'),
+        data: fallbackRes.data ? mapProfileFromRow(fallbackRes.data as Record<string, unknown>) : null,
+        error: null,
       };
     }
 
     return {
-      data: data ? mapProfileFromRow(data as Record<string, unknown>) : null,
+      data: extRes.data ? mapProfileFromRow(extRes.data as Record<string, unknown>) : null,
       error: null,
     };
   } catch (err) {
@@ -1173,14 +1220,73 @@ async function fetchRatingSummariesMap(
   }
 }
 
+interface GrowthMetricsRow {
+  lastConfirmedAt?: string;
+  isSuspended?: boolean;
+  viewsCount?: number;
+  revealsCount?: number;
+  whatsappClicks?: number;
+}
+
+let growthColumnsSupported = true;
+let suspendedColumnSupported = true;
+
+async function fetchGrowthMetricsMap(
+  chaletIds?: string[]
+): Promise<Record<string, GrowthMetricsRow>> {
+  if (!isSupabaseConfigured || !supabase || !growthColumnsSupported) return {};
+  if (chaletIds && chaletIds.length === 0) return {};
+  try {
+    let query = supabase
+      .from('chalets')
+      .select('id, last_confirmed_at, is_suspended, views_count, reveals_count, whatsapp_clicks');
+    if (chaletIds && chaletIds.length > 0) {
+      query = query.in('id', chaletIds);
+    }
+    const { data, error } = await query;
+    if (error) {
+      if (error.code === '42703' || error.message?.includes('last_confirmed_at')) {
+        growthColumnsSupported = false;
+      }
+      return {};
+    }
+    if (!Array.isArray(data)) return {};
+    const out: Record<string, GrowthMetricsRow> = {};
+    for (const row of data as Record<string, unknown>[]) {
+      if (!row.id) continue;
+      out[String(row.id)] = {
+        lastConfirmedAt: row.last_confirmed_at ? String(row.last_confirmed_at) : undefined,
+        isSuspended: row.is_suspended !== undefined ? Boolean(row.is_suspended) : undefined,
+        viewsCount:
+          row.views_count !== undefined && row.views_count !== null
+            ? Number(row.views_count)
+            : undefined,
+        revealsCount:
+          row.reveals_count !== undefined && row.reveals_count !== null
+            ? Number(row.reveals_count)
+            : undefined,
+        whatsappClicks:
+          row.whatsapp_clicks !== undefined && row.whatsapp_clicks !== null
+            ? Number(row.whatsapp_clicks)
+            : undefined,
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 function enrichChalet(
   chalet: Chalet,
   pricingMap: Record<string, PricingRuleRow>,
-  ratingsMap: Record<string, RatingSummaryRow>
+  ratingsMap: Record<string, RatingSummaryRow>,
+  growthMap: Record<string, GrowthMetricsRow> = {}
 ): Chalet {
   const pricing = pricingMap[chalet.id];
   const rating = ratingsMap[chalet.id];
-  if (!pricing && !rating) return chalet;
+  const growth = growthMap[chalet.id];
+  if (!pricing && !rating && !growth) return chalet;
   return {
     ...chalet,
     weekendPrice: pricing?.weekendPrice,
@@ -1190,6 +1296,11 @@ function enrichChalet(
     seasonalEnd: pricing?.seasonalEnd,
     ratingAvg: rating?.ratingAvg,
     ratingCount: rating?.ratingCount,
+    lastConfirmedAt: growth?.lastConfirmedAt ?? chalet.lastConfirmedAt,
+    isSuspended: growth?.isSuspended ?? chalet.isSuspended,
+    viewsCount: growth?.viewsCount ?? chalet.viewsCount,
+    revealsCount: growth?.revealsCount ?? chalet.revealsCount,
+    whatsappClicks: growth?.whatsappClicks ?? chalet.whatsappClicks,
   };
 }
 
@@ -1199,32 +1310,132 @@ export interface PaginatedChaletsResult {
   hasMore: boolean;
 }
 
+function sanitizePostgrestSearchTerm(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[%_,()*\\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+}
+
 export async function fetchChaletsBatch({
   offset = 0,
   limit = 12,
   includeHidden = false,
+  filters,
+  favoriteIds,
 }: {
   offset?: number;
   limit?: number;
   includeHidden?: boolean;
+  filters?: Partial<FilterState>;
+  favoriteIds?: string[];
 } = {}): Promise<RepoResult<PaginatedChaletsResult>> {
   if (!isSupabaseConfigured || !supabase) {
     return { data: { items: [], totalCount: 0, hasMore: false }, error: null };
   }
+
+  if (filters?.favoritesOnly && (!favoriteIds || favoriteIds.length === 0)) {
+    return { data: { items: [], totalCount: 0, hasMore: false }, error: null };
+  }
+
   const safeOffset = Math.max(0, Math.floor(offset));
   const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
-  try {
-    let query = supabase
+  const client = supabase;
+
+  const buildQuery = (withSuspendedCheck: boolean) => {
+    let query = client
       .from('chalets')
       .select(CHALET_PUBLIC_SELECT_COLUMNS, { count: 'exact' });
+
     if (!includeHidden) {
       query = query.eq('availability_status', 'active');
+      if (withSuspendedCheck) {
+        query = query.eq('is_suspended', false);
+      }
     }
-    const { data, count, error } = await query
-      .order('is_featured', { ascending: false })
-      .order('created_at', { ascending: false })
-      .range(safeOffset, safeOffset + safeLimit - 1);
 
+    if (filters) {
+      if (filters.rentalSegment === 'monthly') {
+        query = query.eq('property_type', 'شقة فاضية');
+      } else if (filters.rentalSegment === 'vacation') {
+        query = query.neq('property_type', 'شقة فاضية');
+      }
+
+      if (filters.governorate && filters.governorate !== 'الكل') {
+        query = query.eq('governorate', filters.governorate);
+      }
+      if (filters.city && filters.city !== 'الكل') {
+        query = query.eq('city', filters.city);
+      }
+      if (filters.areaOrVillage && filters.areaOrVillage !== 'الكل') {
+        query = query.eq('area_or_village', filters.areaOrVillage);
+      }
+      if (filters.propertyType && filters.propertyType !== 'الكل') {
+        query = query.eq('property_type', filters.propertyType);
+      }
+      if (filters.advertiserRole && filters.advertiserRole !== 'الكل') {
+        query = query.eq('advertiser_role', filters.advertiserRole);
+      }
+      if (filters.minPrice !== null && filters.minPrice !== undefined && filters.minPrice > 0) {
+        query = query.gte('price_per_night', filters.minPrice);
+      }
+      if (filters.maxPrice !== null && filters.maxPrice !== undefined && filters.maxPrice > 0) {
+        query = query.lte('price_per_night', filters.maxPrice);
+      }
+      if (filters.minBedrooms !== null && filters.minBedrooms !== undefined && filters.minBedrooms > 0) {
+        query = query.gte('bedrooms', filters.minBedrooms);
+      }
+      if (filters.minBathrooms !== null && filters.minBathrooms !== undefined && filters.minBathrooms > 0) {
+        query = query.gte('bathrooms', filters.minBathrooms);
+      }
+      if (filters.minGuests !== null && filters.minGuests !== undefined && filters.minGuests > 0) {
+        query = query.gte('max_guests', filters.minGuests);
+      }
+      if (filters.verifiedOnly) {
+        query = query.eq('owner_verified', true);
+      }
+      if (filters.amenities && filters.amenities.length > 0) {
+        query = query.contains('amenities', filters.amenities);
+      }
+      if (filters.favoritesOnly && favoriteIds && favoriteIds.length > 0) {
+        query = query.in('id', favoriteIds);
+      }
+
+      const cleanSearch = filters.searchQuery ? sanitizePostgrestSearchTerm(filters.searchQuery) : '';
+      if (cleanSearch) {
+        const pattern = `%${cleanSearch}%`;
+        query = query.or(
+          `title.ilike.${pattern},area_or_village.ilike.${pattern},city.ilike.${pattern},governorate.ilike.${pattern},description.ilike.${pattern}`
+        );
+      }
+    }
+
+    query = query.order('is_featured', { ascending: false });
+    if (filters?.sortBy === 'price-asc') {
+      query = query.order('price_per_night', { ascending: true }).order('created_at', { ascending: false });
+    } else if (filters?.sortBy === 'price-desc') {
+      query = query.order('price_per_night', { ascending: false }).order('created_at', { ascending: false });
+    } else {
+      query = query.order('created_at', { ascending: false });
+    }
+
+    return query.range(safeOffset, safeOffset + safeLimit - 1);
+  };
+
+  try {
+    let response = await buildQuery(suspendedColumnSupported);
+    if (
+      response.error &&
+      suspendedColumnSupported &&
+      (response.error.code === '42703' || response.error.message?.includes('is_suspended'))
+    ) {
+      suspendedColumnSupported = false;
+      response = await buildQuery(false);
+    }
+
+    const { data, count, error } = response;
     if (error) {
       return {
         data: null,
@@ -1234,11 +1445,12 @@ export async function fetchChaletsBatch({
 
     const mapped = (data ?? []).map((row) => mapChaletFromRow(row as Record<string, unknown>));
     const batchIds = mapped.map((c) => c.id);
-    const [pricingMap, ratingsMap] = await Promise.all([
+    const [pricingMap, ratingsMap, growthMap] = await Promise.all([
       fetchPricingRulesMap(batchIds),
       fetchRatingSummariesMap(batchIds),
+      fetchGrowthMetricsMap(batchIds),
     ]);
-    const items = mapped.map((c) => enrichChalet(c, pricingMap, ratingsMap));
+    const items = mapped.map((c) => enrichChalet(c, pricingMap, ratingsMap, growthMap));
     const totalCount = typeof count === 'number' ? count : safeOffset + items.length;
     const hasMore = safeOffset + items.length < totalCount;
 
@@ -1277,13 +1489,14 @@ export async function fetchChaletsByIds(ids: string[]): Promise<RepoResult<Chale
 
     const mapped = (data ?? []).map((row) => mapChaletFromRow(row as Record<string, unknown>));
     const foundIds = mapped.map((c) => c.id);
-    const [pricingMap, ratingsMap] = await Promise.all([
+    const [pricingMap, ratingsMap, growthMap] = await Promise.all([
       fetchPricingRulesMap(foundIds),
       fetchRatingSummariesMap(foundIds),
+      fetchGrowthMetricsMap(foundIds),
     ]);
     const byId = new Map<string, Chalet>();
     for (const item of mapped) {
-      byId.set(item.id, enrichChalet(item, pricingMap, ratingsMap));
+      byId.set(item.id, enrichChalet(item, pricingMap, ratingsMap, growthMap));
     }
     return {
       data: cleanIds.map((id) => byId.get(id)).filter((c): c is Chalet => Boolean(c)),
@@ -1306,10 +1519,11 @@ export async function fetchAllChaletsFromDb(includeHidden = false): Promise<Repo
     if (!includeHidden) {
       query = query.eq('availability_status', 'active');
     }
-    const [chaletsRes, pricingMap, ratingsMap] = await Promise.all([
+    const [chaletsRes, pricingMap, ratingsMap, growthMap] = await Promise.all([
       query.order('is_featured', { ascending: false }).order('created_at', { ascending: false }),
       fetchPricingRulesMap(),
       fetchRatingSummariesMap(),
+      fetchGrowthMetricsMap(),
     ]);
 
     if (chaletsRes.error) {
@@ -1321,7 +1535,12 @@ export async function fetchAllChaletsFromDb(includeHidden = false): Promise<Repo
 
     return {
       data: (chaletsRes.data ?? []).map((row) =>
-        enrichChalet(mapChaletFromRow(row as Record<string, unknown>), pricingMap, ratingsMap)
+        enrichChalet(
+          mapChaletFromRow(row as Record<string, unknown>),
+          pricingMap,
+          ratingsMap,
+          growthMap
+        )
       ),
       error: null,
     };
@@ -1361,6 +1580,9 @@ export async function fetchOwnerChalets(): Promise<RepoResult<Chalet[]>> {
       };
     }
 
+    const ownerUnitIds = (chaletsRes.data ?? []).map((row) => String((row as Record<string, unknown>).id));
+    const growthMap = await fetchGrowthMetricsMap(ownerUnitIds);
+
     const phoneMap = new Map<string, string>();
     if (!contactsRes.error && Array.isArray(contactsRes.data)) {
       for (const c of contactsRes.data as Record<string, unknown>[]) {
@@ -1372,7 +1594,12 @@ export async function fetchOwnerChalets(): Promise<RepoResult<Chalet[]>> {
 
     const mapped = (chaletsRes.data ?? []).map((row) => {
       const r = row as Record<string, unknown>;
-      return enrichChalet(mapChaletFromRow(r, phoneMap.get(String(r.id))), pricingMap, ratingsMap);
+      return enrichChalet(
+        mapChaletFromRow(r, phoneMap.get(String(r.id))),
+        pricingMap,
+        ratingsMap,
+        growthMap
+      );
     });
 
     return { data: mapped, error: null };
@@ -3380,6 +3607,8 @@ export async function fetchOwnerViewAnalytics(): Promise<RepoResult<OwnerViewAna
   const empty: OwnerViewAnalytics = {
     totalViews: 0,
     viewsLast7Days: 0,
+    totalReveals: 0,
+    totalWhatsappClicks: 0,
     perChaletViews: {},
   };
 
@@ -3394,7 +3623,6 @@ export async function fetchOwnerViewAnalytics(): Promise<RepoResult<OwnerViewAna
   try {
     const { data, error } = await supabase.rpc('get_owner_chalet_analytics');
     if (error) {
-      // Gracefully fallback if migration 011 isn't applied yet
       return { data: empty, error: null };
     }
 
@@ -3410,6 +3638,14 @@ export async function fetchOwnerViewAnalytics(): Promise<RepoResult<OwnerViewAna
         chaletId: cid,
         totalViews: Number(r.total_views ?? 0),
         viewsLast7Days: Number(r.views_last_7_days ?? 0),
+        revealsCount:
+          r.reveals_count !== undefined && r.reveals_count !== null
+            ? Number(r.reveals_count)
+            : undefined,
+        whatsappClicks:
+          r.whatsapp_clicks !== undefined && r.whatsapp_clicks !== null
+            ? Number(r.whatsapp_clicks)
+            : undefined,
       };
     }
 
@@ -3417,12 +3653,116 @@ export async function fetchOwnerViewAnalytics(): Promise<RepoResult<OwnerViewAna
       data: {
         totalViews: Number(obj.total_views ?? 0),
         viewsLast7Days: Number(obj.views_last_7_days ?? 0),
+        totalReveals:
+          obj.total_reveals !== undefined && obj.total_reveals !== null
+            ? Number(obj.total_reveals)
+            : undefined,
+        totalWhatsappClicks:
+          obj.total_whatsapp_clicks !== undefined && obj.total_whatsapp_clicks !== null
+            ? Number(obj.total_whatsapp_clicks)
+            : undefined,
         perChaletViews: perMap,
       },
       error: null,
     };
   } catch {
     return { data: empty, error: null };
+  }
+}
+
+export async function trackChaletConversionRpc(
+  chaletId: string,
+  eventType: 'reveal' | 'whatsapp'
+): Promise<void> {
+  if (!isSupabaseConfigured || !supabase || !chaletId || chaletId.startsWith('demo-')) {
+    return;
+  }
+  try {
+    await supabase.rpc('track_chalet_conversion', {
+      p_chalet_id: chaletId,
+      p_event_type: eventType,
+    });
+  } catch {
+    // Graceful no-op if migration 014 is not yet applied
+  }
+}
+
+export async function adminToggleOwnerSuspensionRpc(
+  ownerId: string,
+  suspend: boolean,
+  reason = ''
+): Promise<RepoResult<{ ownerId: string; isSuspended: boolean; affectedUnits: number }>> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: null, error: 'الاتصال بـ Supabase غير مهيأ.' };
+  }
+  try {
+    const { data, error } = await supabase.rpc('admin_toggle_owner_suspension', {
+      p_owner_id: ownerId,
+      p_suspend: suspend,
+      p_reason: reason.trim(),
+    });
+    if (error) {
+      return {
+        data: null,
+        error: formatSupabaseError(error, 'تعذر تحديث حالة حساب المعلن.'),
+        errorCode: extractErrorCodeKey(error) ?? undefined,
+      };
+    }
+    const obj = (data as Record<string, unknown> | null) ?? {};
+    return {
+      data: {
+        ownerId: String(obj.owner_id ?? ownerId),
+        isSuspended: Boolean(obj.is_suspended ?? suspend),
+        affectedUnits: Number(obj.affected_units ?? 0),
+      },
+      error: null,
+    };
+  } catch (err) {
+    return {
+      data: null,
+      error: formatSupabaseError(err, 'تعذر تحديث حالة حساب المعلن.'),
+    };
+  }
+}
+
+export async function adminListOwnerSummariesRpc(): Promise<RepoResult<AdminOwnerSummary[]>> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: [], error: null };
+  }
+  try {
+    const { data, error } = await supabase.rpc('admin_list_owner_summaries');
+    if (error) {
+      return {
+        data: null,
+        error: formatSupabaseError(error, 'تعذر تحميل قائمة المعلنين.'),
+      };
+    }
+    const rows = Array.isArray(data) ? (data as Record<string, unknown>[]) : [];
+    return {
+      data: rows.map((row) => ({
+        ownerId: String(row.owner_id ?? ''),
+        name: String(row.name ?? 'معلن AgzStay'),
+        phone: String(row.phone ?? ''),
+        advertiserType: row.advertiser_type === 'broker' ? 'broker' : 'owner',
+        role:
+          row.role === 'admin' || row.role === 'owner'
+            ? (row.role as ProfileRole)
+            : 'guest',
+        verificationStatus: String(row.verification_status ?? 'unverified'),
+        isSuspended: Boolean(row.is_suspended),
+        suspendedReason: String(row.suspended_reason ?? ''),
+        suspendedAt: row.suspended_at ? String(row.suspended_at) : undefined,
+        totalUnits: Number(row.total_units ?? 0),
+        activeUnits: Number(row.active_units ?? 0),
+        createdAt: row.created_at ? String(row.created_at) : undefined,
+      })),
+      error: null,
+    };
+  } catch (err) {
+    return {
+      data: null,
+      error: formatSupabaseError(err, 'تعذر تحميل قائمة المعلنين.'),
+    };
   }
 }
 

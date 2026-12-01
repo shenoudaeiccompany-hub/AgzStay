@@ -60,7 +60,9 @@ import {
   submitAiLeadInquiryRpc,
   submitChaletReviewRpc,
   submitListingReportRpc,
+  trackChaletConversionRpc,
 } from '@/services/agzstayRepository';
+import { getListingFreshnessInfo } from '@/utils/listingFreshness';
 import type {
   BookingRecord,
   Chalet,
@@ -692,6 +694,7 @@ export function PropertyDetailPage({
         return null;
       }
       setRevealedPhones((prev) => ({ ...prev, [chalet.id]: res.data }));
+      void trackChaletConversionRpc(chalet.id, 'reveal');
       markLocalChaletInteraction(chalet.id, 'contact_reveal');
       setInteractionStatus((prev) =>
         prev.isVerifiedInteraction
@@ -708,6 +711,7 @@ export function PropertyDetailPage({
     if (hasBlockedConflict) return;
     const phone = await ensureContactPhone();
     if (!phone) return;
+    void trackChaletConversionRpc(chalet.id, 'whatsapp');
     const url = buildWhatsAppPhoneUrl(phone, whatsappMessage);
     window.open(url, '_blank', 'noopener,noreferrer');
   };
@@ -1009,6 +1013,21 @@ export function PropertyDetailPage({
                 >
                   <Award className="h-3.5 w-3.5 text-[#D4A373]" />
                   {isEn ? 'Verified Area Ambassador' : 'خبير المنطقة المعتمد'}
+                </span>
+              )}
+
+              {getListingFreshnessInfo(
+                chalet.lastConfirmedAt || chalet.updatedAt,
+                chalet.createdAt,
+                undefined,
+                lang
+              ).isRecentlyConfirmed && (
+                <span
+                  data-testid="detail-recently-confirmed-badge"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-teal-200 bg-teal-50 px-3 py-1 text-xs font-bold text-teal-800"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5 text-teal-600" />
+                  {isEn ? 'Availability Recently Confirmed' : 'تم تحديث التوافر حديثاً'}
                 </span>
               )}
 
@@ -2631,6 +2650,7 @@ export function PropertyDetailPage({
                     onClick={async () => {
                       const phone = await ensureContactPhone();
                       if (!phone) return;
+                      void trackChaletConversionRpc(chalet.id, 'whatsapp');
                       markBookingWhatsAppConfirmed(confirmedBooking.id);
                       const msg = buildBookingWhatsAppConfirmationMessage(confirmedBooking);
                       window.open(buildWhatsAppPhoneUrl(phone, msg), '_blank', 'noopener,noreferrer');
@@ -2749,6 +2769,7 @@ export function PropertyDetailPage({
                     href={whatsappHref}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={() => void trackChaletConversionRpc(chalet.id, 'whatsapp')}
                     className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-emerald-700"
                   >
                     <MessageCircle className="h-5 w-5" />
@@ -2907,6 +2928,7 @@ export function PropertyDetailPage({
                           onClick={async () => {
                             const phone = await ensureContactPhone();
                             if (!phone) return;
+                            void trackChaletConversionRpc(chalet.id, 'whatsapp');
                             const dateStr = videoTourDate
                               ? formatDateLocale(videoTourDate, lang)
                               : isEn
