@@ -3,12 +3,13 @@ import type {
   AmenityId,
   BookingStatus,
   Chalet,
+  GuestPolicyFilter,
+  ProximityFilter,
   SubscriptionPlan,
   SupportTicketCategory,
   SupportTicketStatus,
   VerificationDocumentType,
 } from '@/types/chalet';
-import type { GuestPolicyFilter, ProximityFilter } from '@/utils/chaletFilters';
 import type { AppLanguage } from '@/utils/useLanguage';
 
 const GOV_EN_MAP: Record<string, string> = {

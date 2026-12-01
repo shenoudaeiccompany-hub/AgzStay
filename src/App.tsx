@@ -5,9 +5,13 @@ import {
   BadgeCheck,
   Calculator,
   CalendarCheck2,
+  Check,
   ChevronLeft,
+  ChevronRight,
+  Copy,
   Home,
   LayoutGrid,
+  ListChecks,
   Map as MapIcon,
   MapPin,
   MessageCircle,
@@ -16,6 +20,7 @@ import {
   ShieldCheck,
   Sparkles,
   Star,
+  Trash2,
   Umbrella,
   X,
 } from 'lucide-react';
@@ -28,12 +33,13 @@ import {
   CompareChaletsModal,
   CompareFloatingBar,
 } from '@/components/CompareChaletsModal';
-import { INITIAL_CHALETS, formatEGP } from '@/data/chalets';
+import { INITIAL_CHALETS } from '@/data/chalets';
 import { useUrlRouting } from '@/hooks/useUrlRouting';
 import { getSupabaseConfigStatus, isSupabaseConfigured } from '@/lib/supabase';
 import {
   agzstayStorageKeys,
-  fetchAllChaletsFromDb,
+  fetchChaletsBatch,
+  fetchChaletsByIds,
   fetchResortAmbassadorOwnerIds,
   loadLocalJson,
   onAuthStateChange,
@@ -46,10 +52,12 @@ import type {
   SortOption,
   ViewMode,
 } from '@/types/chalet';
+import { calculateNightsBetween } from '@/utils/bookingPricing';
 import {
-  calculateNightsBetween,
-  formatArabicDate,
-} from '@/utils/bookingPricing';
+  buildBrokerShortlistUrl,
+  buildShortlistWhatsAppMessage,
+  sanitizeShortlistIds,
+} from '@/utils/brokerShortlist';
 import { buildBrokerSlug, resolveBrokerTargetFromSlug } from '@/utils/brokerCatalog';
 import {
   DEFAULT_FILTERS,
@@ -70,6 +78,7 @@ import {
   formatDateLocale,
   formatNum,
   localizeAdvertiserRole,
+  localizeAmenity,
   localizeCity,
   localizeGovernorate,
   localizeGuestPolicy,
@@ -101,6 +110,9 @@ const MyBookingsPage = lazy(() =>
 const SupportCenterPage = lazy(() =>
   import('@/components/SupportCenterPage').then((m) => ({ default: m.SupportCenterPage }))
 );
+const ShortlistPage = lazy(() =>
+  import('@/components/ShortlistPage').then((m) => ({ default: m.ShortlistPage }))
+);
 const ChaletsMapView = lazy(() =>
   import('@/components/ChaletsMapView').then((m) => ({ default: m.ChaletsMapView }))
 );
@@ -112,6 +124,7 @@ const RentalRequestModal = lazy(() =>
 );
 
 const CHALETS_PAGE_SIZE = 9;
+const CHALETS_DB_BATCH_SIZE = 12;
 const CHALETS_CACHE_TTL_MS = 45_000;
 
 function LazySectionLoader() {
@@ -123,8 +136,8 @@ function LazySectionLoader() {
       role="status"
       aria-live="polite"
     >
-      <div className="inline-flex items-center gap-2 rounded-2xl border border-stone-200/70 bg-white px-5 py-3 text-sm font-bold text-[#1E3A5F] shadow-xs">
-        <RefreshCw className="h-4 w-4 animate-spin text-[#C5A880]" />
+      <div className="inline-flex items-center gap-2 rounded-2xl border border-stone-200/70 bg-white px-5 py-3 text-sm font-bold text-[#0B3954] shadow-xs">
+        <RefreshCw className="h-4 w-4 animate-spin text-[#D4A373]" />
         <span>{isEn ? 'Loading page...' : 'جاري تحميل الصفحة...'}</span>
       </div>
     </div>
@@ -136,7 +149,9 @@ export function App() {
     activeSection,
     selectedChaletId,
     selectedHostKey,
+    shortlistPayload,
     navigateToSection,
+    openShortlist,
     openChaletDetail,
     closeChaletDetail,
     openHostProfile,
@@ -144,6 +159,9 @@ export function App() {
   } = useUrlRouting();
 
   const [dbChalets, setDbChalets] = useState<Chalet[]>([]);
+  const [dbTotalCount, setDbTotalCount] = useState<number>(0);
+  const [hasMoreFromDb, setHasMoreFromDb] = useState<boolean>(false);
+  const [isLoadingMoreBatch, setIsLoadingMoreBatch] = useState<boolean>(false);
   const [isInitialLoading, setIsInitialLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -178,6 +196,8 @@ export function App() {
     loadLocalJson<string[]>(agzstayStorageKeys.favorites, [])
   );
   const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [shortlistIds, setShortlistIds] = useState<string[]>([]);
+  const [copiedShortlist, setCopiedShortlist] = useState(false);
   const [isCompareModalOpen, setIsCompareModalOpen] = useState(false);
   const [compareNotice, setCompareNotice] = useState('');
   const [filters, setFilters] = useState<FilterState>(() =>
@@ -240,11 +260,18 @@ export function App() {
 
       const task = (async () => {
         try {
-          const res = await fetchAllChaletsFromDb(false);
+          const targetLimit = Math.max(CHALETS_DB_BATCH_SIZE, dbChaletsRef.current.length || CHALETS_DB_BATCH_SIZE);
+          const res = await fetchChaletsBatch({
+            offset: 0,
+            limit: targetLimit,
+            includeHidden: false,
+          });
           if (res.error) {
             setLoadError(res.error);
-          } else {
-            setDbChalets(res.data ?? []);
+          } else if (res.data) {
+            setDbChalets(res.data.items);
+            setDbTotalCount(res.data.totalCount);
+            setHasMoreFromDb(res.data.hasMore);
             lastFetchAtRef.current = Date.now();
           }
         } finally {
@@ -260,12 +287,57 @@ export function App() {
     []
   );
 
+  const loadMoreDbChalets = useCallback(async () => {
+    if (isLoadingMoreBatch || !hasMoreFromDb) return;
+    setIsLoadingMoreBatch(true);
+    try {
+      const res = await fetchChaletsBatch({
+        offset: dbChaletsRef.current.length,
+        limit: CHALETS_DB_BATCH_SIZE,
+        includeHidden: false,
+      });
+      if (!res.error && res.data) {
+        setDbChalets((prev) => {
+          const seen = new Set(prev.map((c) => c.id));
+          const additions = res.data!.items.filter((c) => !seen.has(c.id));
+          return [...prev, ...additions];
+        });
+        setDbTotalCount(res.data.totalCount);
+        setHasMoreFromDb(res.data.hasMore);
+      }
+    } finally {
+      setIsLoadingMoreBatch(false);
+    }
+  }, [hasMoreFromDb, isLoadingMoreBatch]);
+
   useEffect(() => {
     void loadChalets(true, { force: true });
     void fetchResortAmbassadorOwnerIds().then((ids) => {
       setAmbassadorOwnerIds(ids);
     });
   }, [loadChalets]);
+
+  // Targeted fetch when a deep-linked chalet ID isn't inside the initial paginated batch
+  useEffect(() => {
+    if (!selectedChaletId || isInitialLoading) return;
+    const exists =
+      dbChaletsRef.current.some((c) => c.id === selectedChaletId) ||
+      INITIAL_CHALETS.some((c) => c.id === selectedChaletId);
+    if (exists) return;
+
+    let active = true;
+    void fetchChaletsByIds([selectedChaletId]).then((res) => {
+      if (!active || !res.data || res.data.length === 0) return;
+      setDbChalets((prev) => {
+        const seen = new Set(prev.map((c) => c.id));
+        const additions = res.data!.filter((c) => !seen.has(c.id));
+        return additions.length > 0 ? [...prev, ...additions] : prev;
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [isInitialLoading, selectedChaletId]);
 
   const openSupportModal = useCallback((bookingId?: string) => {
     setSupportInitialBookingId(bookingId ?? '');
@@ -403,6 +475,35 @@ export function App() {
         }
         setCompareNotice('');
         return [...prev, id];
+      });
+    },
+    [isEn]
+  );
+
+  const shortlistedChalets = useMemo(
+    () =>
+      shortlistIds
+        .map((id) => allDisplayChalets.find((c) => c.id === id))
+        .filter((item): item is Chalet => Boolean(item)),
+    [allDisplayChalets, shortlistIds]
+  );
+
+  const handleToggleShortlist = useCallback(
+    (id: string) => {
+      setShortlistIds((prev) => {
+        if (prev.includes(id)) {
+          return prev.filter((item) => item !== id);
+        }
+        if (prev.length >= 12) {
+          setCompareNotice(
+            isEn
+              ? 'You can add up to 12 units per Smart Shortlist link.'
+              : 'يمكنك إضافة حتى ١٢ وحدة في رابط الترشيح الواحد.'
+          );
+          window.setTimeout(() => setCompareNotice(''), 3000);
+          return prev;
+        }
+        return sanitizeShortlistIds([...prev, id]);
       });
     },
     [isEn]
@@ -665,28 +766,34 @@ export function App() {
     if (filters.minBedrooms !== null) {
       chips.push({
         key: 'beds',
-        label: isEn ? `${filters.minBedrooms}+ Beds` : `${filters.minBedrooms}+ غرف`,
+        label: isEn
+          ? `${formatNum(filters.minBedrooms, lang)}+ Beds`
+          : `${formatNum(filters.minBedrooms, lang)}+ غرف`,
         onRemove: () => setFilters((prev) => ({ ...prev, minBedrooms: null })),
       });
     }
     if (filters.minBathrooms !== null) {
       chips.push({
         key: 'baths',
-        label: isEn ? `${filters.minBathrooms}+ Baths` : `${filters.minBathrooms}+ حمام`,
+        label: isEn
+          ? `${formatNum(filters.minBathrooms, lang)}+ Baths`
+          : `${formatNum(filters.minBathrooms, lang)}+ حمام`,
         onRemove: () => setFilters((prev) => ({ ...prev, minBathrooms: null })),
       });
     }
     if (filters.minGuests !== null) {
       chips.push({
         key: 'guests',
-        label: isEn ? `${filters.minGuests}+ Guests` : `${filters.minGuests}+ أفراد`,
+        label: isEn
+          ? `${formatNum(filters.minGuests, lang)}+ Guests`
+          : `${formatNum(filters.minGuests, lang)}+ أفراد`,
         onRemove: () => setFilters((prev) => ({ ...prev, minGuests: null })),
       });
     }
     if (filters.minRating !== null) {
       chips.push({
         key: 'rating',
-        label: `${filters.minRating}+ ★`,
+        label: `${formatNum(filters.minRating, lang)}+ ★`,
         onRemove: () => setFilters((prev) => ({ ...prev, minRating: null })),
       });
     }
@@ -739,7 +846,7 @@ export function App() {
     for (const am of filters.amenities) {
       chips.push({
         key: `am-${am}`,
-        label: am,
+        label: localizeAmenity(am, lang),
         onRemove: () =>
           setFilters((prev) => ({
             ...prev,
@@ -890,10 +997,25 @@ export function App() {
         <Suspense fallback={<LazySectionLoader />}>
           <OwnerPortal
             onNavigate={navigateToSection}
+            onOpenShortlist={openShortlist}
             onDataChanged={() => void loadChalets(false, { force: true })}
             marketUnits={allDisplayChalets}
             isPasswordRecovery={isPasswordRecovery}
             onPasswordRecoveryComplete={() => setIsPasswordRecovery(false)}
+          />
+        </Suspense>
+      ) : activeSection === 'shortlist' ? (
+        <Suspense fallback={<LazySectionLoader />}>
+          <ShortlistPage
+            ids={shortlistPayload?.ids ?? shortlistIds}
+            title={shortlistPayload?.title}
+            brokerName={shortlistPayload?.brokerName}
+            knownChalets={allDisplayChalets}
+            favorites={favorites}
+            ambassadorOwnerIds={new Set(ambassadorOwnerIds)}
+            onToggleFavorite={handleToggleFavorite}
+            onSelectChalet={(item) => openChaletDetail(item.id)}
+            onBackHome={() => navigateToSection('home')}
           />
         </Suspense>
       ) : activeSection === 'admin' ? (
@@ -1117,7 +1239,11 @@ export function App() {
                         className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-stone-200/80 bg-white px-4 py-2 text-xs font-bold text-[#0B3954] shadow-2xs transition hover:border-[#D4A373]"
                       >
                         <span>{isEn ? 'View All' : 'عرض الكل'}</span>
-                        <ChevronLeft className="h-4 w-4" />
+                        {isEn ? (
+                          <ChevronRight className="h-4 w-4" />
+                        ) : (
+                          <ChevronLeft className="h-4 w-4" />
+                        )}
                       </button>
                     </div>
                     <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
@@ -1127,9 +1253,11 @@ export function App() {
                           property={property}
                           isFavorite={favorites.includes(property.id)}
                           isCompared={compareIds.includes(property.id)}
+                          isShortlisted={shortlistIds.includes(property.id)}
                           ambassadorOwnerIds={ambassadorOwnerIds}
                           onToggleFavorite={handleToggleFavorite}
                           onToggleCompare={handleToggleCompare}
+                          onToggleShortlist={handleToggleShortlist}
                           onOpenHostProfile={handleOpenHostProfileFromChalet}
                           onRatingUpdated={handleRatingUpdated}
                           onSelect={(item) => openChaletDetail(item.id)}
@@ -1163,7 +1291,11 @@ export function App() {
                         className="inline-flex min-h-[40px] items-center gap-1 rounded-xl bg-[#0B3954] px-4 py-2 text-xs font-bold text-white shadow-2xs transition hover:bg-[#082B40]"
                       >
                         <span>{isEn ? 'View All Units' : 'عرض كل الوحدات'}</span>
-                        <ChevronLeft className="h-4 w-4" />
+                        {isEn ? (
+                          <ChevronRight className="h-4 w-4" />
+                        ) : (
+                          <ChevronLeft className="h-4 w-4" />
+                        )}
                       </button>
                     </div>
                     <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
@@ -1173,9 +1305,11 @@ export function App() {
                           property={property}
                           isFavorite={favorites.includes(property.id)}
                           isCompared={compareIds.includes(property.id)}
+                          isShortlisted={shortlistIds.includes(property.id)}
                           ambassadorOwnerIds={ambassadorOwnerIds}
                           onToggleFavorite={handleToggleFavorite}
                           onToggleCompare={handleToggleCompare}
+                          onToggleShortlist={handleToggleShortlist}
                           onOpenHostProfile={handleOpenHostProfileFromChalet}
                           onRatingUpdated={handleRatingUpdated}
                           onSelect={(item) => openChaletDetail(item.id)}
@@ -1205,8 +1339,14 @@ export function App() {
                           ? 'Loading units from database...'
                           : 'جاري تحميل الوحدات من قاعدة البيانات...'
                         : isEn
-                        ? `Showing ${filteredChalets.length} of ${allDisplayChalets.length} units`
-                        : `عرض ${filteredChalets.length.toLocaleString('ar-EG')} وحدة مطابقة من إجمالي ${allDisplayChalets.length.toLocaleString('ar-EG')}`}
+                        ? `Showing ${formatNum(filteredChalets.length, lang)} of ${formatNum(
+                            Math.max(allDisplayChalets.length, dbTotalCount),
+                            lang
+                          )} units`
+                        : `عرض ${formatNum(filteredChalets.length, lang)} وحدة مطابقة من إجمالي ${formatNum(
+                            Math.max(allDisplayChalets.length, dbTotalCount),
+                            lang
+                          )}`}
                     </p>
                   </div>
 
@@ -1410,9 +1550,11 @@ export function App() {
                                 property={alt}
                                 isFavorite={favorites.includes(alt.id)}
                                 isCompared={compareIds.includes(alt.id)}
+                                isShortlisted={shortlistIds.includes(alt.id)}
                                 ambassadorOwnerIds={ambassadorOwnerIds}
                                 onToggleFavorite={handleToggleFavorite}
                                 onToggleCompare={handleToggleCompare}
+                                onToggleShortlist={handleToggleShortlist}
                                 onOpenHostProfile={handleOpenHostProfileFromChalet}
                                 onRatingUpdated={handleRatingUpdated}
                                 onSelect={(item) => openChaletDetail(item.id)}
@@ -1441,9 +1583,11 @@ export function App() {
                           property={property}
                           isFavorite={favorites.includes(property.id)}
                           isCompared={compareIds.includes(property.id)}
+                          isShortlisted={shortlistIds.includes(property.id)}
                           ambassadorOwnerIds={ambassadorOwnerIds}
                           onToggleFavorite={handleToggleFavorite}
                           onToggleCompare={handleToggleCompare}
+                          onToggleShortlist={handleToggleShortlist}
                           onOpenHostProfile={handleOpenHostProfileFromChalet}
                           onRatingUpdated={handleRatingUpdated}
                           onSelect={(item) => openChaletDetail(item.id)}
@@ -1451,23 +1595,41 @@ export function App() {
                       ))}
                     </div>
 
-                    {visibleChalets.length < filteredChalets.length && (
+                    {(visibleChalets.length < filteredChalets.length || hasMoreFromDb) && (
                       <div className="mt-8 text-center">
                         <button
                           type="button"
-                          onClick={() => setVisibleCount((prev) => prev + CHALETS_PAGE_SIZE)}
-                          className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-stone-200/80 bg-white px-6 py-3 text-sm font-bold text-[#0B3954] shadow-xs transition hover:border-[#D4A373] hover:bg-[#FAF9F6]"
+                          disabled={isLoadingMoreBatch}
+                          onClick={() => {
+                            const nextVisible = visibleCount + CHALETS_PAGE_SIZE;
+                            setVisibleCount(nextVisible);
+                            if (hasMoreFromDb && nextVisible >= filteredChalets.length) {
+                              void loadMoreDbChalets();
+                            }
+                          }}
+                          className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-stone-200/80 bg-white px-6 py-3 text-sm font-bold text-[#0B3954] shadow-xs transition hover:border-[#D4A373] hover:bg-[#FAF9F6] disabled:opacity-60"
                         >
+                          {isLoadingMoreBatch && (
+                            <RefreshCw className="h-4 w-4 animate-spin text-[#D4A373]" />
+                          )}
                           <span>
-                            {isEn
-                              ? `Show More Units (${formatNum(
-                                  filteredChalets.length - visibleChalets.length,
-                                  lang
-                                )} left)`
-                              : `عرض المزيد من الوحدات (متبقي ${formatNum(
-                                  filteredChalets.length - visibleChalets.length,
-                                  lang
-                                )} وحدة)`}
+                            {isLoadingMoreBatch
+                              ? isEn
+                                ? 'Loading next batch...'
+                                : 'جاري تحميل الدفعة التالية...'
+                              : visibleChalets.length < filteredChalets.length
+                              ? isEn
+                                ? `Show More Units (${formatNum(
+                                    filteredChalets.length - visibleChalets.length,
+                                    lang
+                                  )} loaded)`
+                                : `عرض المزيد من الوحدات (متبقي ${formatNum(
+                                    filteredChalets.length - visibleChalets.length,
+                                    lang
+                                  )} وحدة)`
+                              : isEn
+                              ? 'Load More Units'
+                              : 'تحميل المزيد من الوحدات'}
                           </span>
                         </button>
                       </div>
@@ -1757,6 +1919,97 @@ export function App() {
           {compareNotice}
         </div>
       )}
+
+      {!selectedChalet &&
+        shortlistedChalets.length > 0 &&
+        (activeSection === 'home' || Boolean(selectedHostTarget)) && (
+          <div
+            className={`fixed inset-x-0 z-40 mx-auto max-w-4xl px-3 sm:px-6 ${
+              comparedChalets.length > 0 ? 'bottom-20' : 'bottom-3'
+            }`}
+            role="region"
+            aria-label={isEn ? 'Smart Shortlist Bar' : 'شريط رابط الترشيح الذكي'}
+          >
+            <div className="flex flex-col gap-2.5 rounded-2xl border border-[#D4A373] bg-white p-3 text-[#0B3954] shadow-xl sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B3954] px-3 py-1 text-xs font-bold text-white">
+                  <ListChecks className="h-4 w-4 text-[#D4A373]" />
+                  <span>
+                    {isEn
+                      ? `Smart Shortlist (${formatNum(shortlistedChalets.length, lang)})`
+                      : `رابط الترشيح الذكي (${formatNum(shortlistedChalets.length, lang)})`}
+                  </span>
+                </span>
+                <span className="text-[11px] font-semibold text-[#6B7280]">
+                  {isEn
+                    ? 'Ready to send as one curated client link'
+                    : 'جاهز للإرسال للعميل في رابط واحد منسّق'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = buildBrokerShortlistUrl({ ids: shortlistIds });
+                    void navigator.clipboard?.writeText(url);
+                    setCopiedShortlist(true);
+                    window.setTimeout(() => setCopiedShortlist(false), 2200);
+                  }}
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-stone-200 bg-[#FAF9F6] px-3 py-1.5 text-xs font-bold text-[#0B3954] hover:border-[#D4A373]"
+                >
+                  {copiedShortlist ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5 text-[#D4A373]" />
+                  )}
+                  <span>
+                    {copiedShortlist
+                      ? isEn
+                        ? 'Copied'
+                        : 'تم النسخ'
+                      : isEn
+                      ? 'Copy Link'
+                      : 'نسخ الرابط'}
+                  </span>
+                </button>
+
+                <a
+                  href={`https://wa.me/?text=${encodeURIComponent(
+                    buildShortlistWhatsAppMessage({
+                      chalets: shortlistedChalets,
+                      shareUrl: buildBrokerShortlistUrl({ ids: shortlistIds }),
+                      lang,
+                    })
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  <span>{isEn ? 'WhatsApp' : 'واتساب'}</span>
+                </a>
+
+                <button
+                  type="button"
+                  onClick={() => openShortlist({ ids: shortlistIds })}
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-[#0B3954] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#082B40]"
+                >
+                  <span>{isEn ? 'Open' : 'معاينة'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShortlistIds([])}
+                  aria-label={isEn ? 'Clear shortlist' : 'مسح الترشيح'}
+                  className="inline-flex min-h-[36px] items-center justify-center rounded-xl border border-stone-200 px-2.5 text-xs font-semibold text-[#6B7280] hover:bg-stone-100"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
       {!selectedChalet && (activeSection === 'home' || Boolean(selectedHostTarget)) && (
         <CompareFloatingBar

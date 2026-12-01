@@ -44,13 +44,7 @@ import { PropertyCard } from '@/components/PropertyCard';
 import { ShareChaletButton } from '@/components/ShareChaletButton';
 import { StarRatingDisplay, StarRatingPicker } from '@/components/StarRating';
 import { copyChaletLink, getChaletShareUrl } from '@/utils/shareChalet';
-import {
-  formatEGP,
-  getAmenityLabel,
-  getPriceUnitLabel,
-  getShortPriceUnitLabel,
-  isMonthlyOnlyProperty,
-} from '@/data/chalets';
+import { isMonthlyOnlyProperty } from '@/data/chalets';
 import {
   createBookingViaRpc,
   dispatchWebhookAlert,
@@ -88,14 +82,12 @@ import {
   calculateInformationalQuote,
   calculateNightsBetween,
   findConflictingDates,
-  formatArabicDate,
   formatIsoDate,
   getBlockedDatesSet,
 } from '@/utils/bookingPricing';
 import {
   INFRASTRUCTURE_AMENITIES,
   extractChaletFeesFromRules,
-  getGuestPolicyLabel,
   resolveChaletGuestPolicy,
 } from '@/utils/chaletFilters';
 import {
@@ -113,8 +105,20 @@ import {
   hasRecentLocalReviewForChalet,
   saveLocalChaletReview,
 } from '@/utils/chaletRatings';
+import {
+  formatCurrency,
+  formatDateLocale,
+  formatNum,
+  localizeAmenity,
+  localizeCity,
+  localizeGovernorate,
+  localizeGuestPolicy,
+  localizePriceUnit,
+  localizePropertyType,
+} from '@/utils/i18nHelpers';
 import { isResortAmbassadorUnit } from '@/utils/pricingInsights';
 import { estimateTripTotalCost } from '@/utils/tripCostEstimator';
+import { useLanguage } from '@/utils/useLanguage';
 
 interface PropertyDetailPageProps {
   chalet: Chalet;
@@ -136,6 +140,9 @@ interface PropertyDetailPageProps {
 const EXACT_RENTER_SECURITY_WARNING =
   'تنبيه أمني هام للمستأجر: لا تقم بدفع أي مبالغ مالية أو جدية حجز للمكاتب أو المُلاك إلا بعد التواصل على واتساب ومعرفة كافة التفاصيل، وإجراء المعاينة الفعلية للوحدة أو عند استلام المفتاح والتأكد الكامل من هوية الشخص الذي تتعامل معه.';
 
+const EXACT_RENTER_SECURITY_WARNING_EN =
+  'Important Renter Safety Notice: Never transfer any money or booking deposit to agencies or owners before contacting them on WhatsApp to confirm all details, inspecting the unit in person (or at key handover), and verifying the identity of the person you are dealing with.';
+
 export function PropertyDetailPage({
   chalet,
   allChalets = [],
@@ -152,6 +159,8 @@ export function PropertyDetailPage({
   onOpenHostProfile,
   onRatingUpdated,
 }: PropertyDetailPageProps) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
   const isResortAmbassador = isResortAmbassadorUnit(chalet, ambassadorOwnerIds);
   const [activeImageIndex, setActiveImageIndex] = useState(0);
   const [imageError, setImageError] = useState(false);
@@ -365,7 +374,10 @@ export function PropertyDetailPage({
     [guests, isMonthlyOnly, quote.estimatedTotalWithFees, quote.nights, quote.subtotal]
   );
 
-  const guestPolicyLabel = useMemo(() => getGuestPolicyLabel(resolveChaletGuestPolicy(chalet)), [chalet]);
+  const guestPolicyLabel = useMemo(
+    () => localizeGuestPolicy(resolveChaletGuestPolicy(chalet), lang),
+    [chalet, lang]
+  );
 
   const ratingSummary = useMemo(() => {
     if (chalet.isDemo) {
@@ -468,7 +480,11 @@ export function PropertyDetailPage({
     ]
   );
 
-  const locationDisplay = [chalet.governorate, chalet.city, chalet.areaOrVillage]
+  const locationDisplay = [
+    localizeGovernorate(chalet.governorate, lang),
+    localizeCity(chalet.city, lang),
+    chalet.areaOrVillage,
+  ]
     .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
     .join(' • ');
 
@@ -492,22 +508,34 @@ export function PropertyDetailPage({
 
   const validateStepOne = (): string | null => {
     if (!checkIn || checkIn < todayIso) {
-      return 'يرجى اختيار تاريخ وصول صالح من اليوم فصاعداً.';
+      return isEn
+        ? 'Please choose a valid check-in date from today onwards.'
+        : 'يرجى اختيار تاريخ وصول صالح من اليوم فصاعداً.';
     }
     if (!isMonthlyOnly && (!checkOut || calculateNightsBetween(checkIn, checkOut) <= 0)) {
-      return 'يرجى اختيار تاريخ مغادرة بعد تاريخ الوصول بليلة واحدة على الأقل.';
+      return isEn
+        ? 'Please choose a check-out date at least 1 night after check-in.'
+        : 'يرجى اختيار تاريخ مغادرة بعد تاريخ الوصول بليلة واحدة على الأقل.';
     }
     if (hasBlockedConflict) {
-      return 'التواريخ المختارة تتعارض مع مواعيد محجوزة أو مغلقة، يرجى اختيار تواريخ أخرى.';
+      return isEn
+        ? 'Selected dates conflict with booked or blocked dates. Please choose different dates.'
+        : 'التواريخ المختارة تتعارض مع مواعيد محجوزة أو مغلقة، يرجى اختيار تواريخ أخرى.';
     }
     if (!isMonthlyOnly && (guests < 1 || guests > (chalet.maxGuests || 1))) {
-      return `عدد الضيوف يجب أن يكون بين ١ و ${(chalet.maxGuests || 1).toLocaleString('ar-EG')} أفراد.`;
+      return isEn
+        ? `Guest count must be between 1 and ${formatNum(chalet.maxGuests || 1, lang)}.`
+        : `عدد الضيوف يجب أن يكون بين ١ و ${formatNum(chalet.maxGuests || 1, lang)} أفراد.`;
     }
     if (guestName.trim().length < 2) {
-      return 'يرجى كتابة الاسم الكامل (حرفين على الأقل) للمتابعة.';
+      return isEn
+        ? 'Please enter your full name (at least 2 characters) to continue.'
+        : 'يرجى كتابة الاسم الكامل (حرفين على الأقل) للمتابعة.';
     }
     if (!isValidEgyptianMobile(guestPhone)) {
-      return 'يرجى إدخال رقم موبايل مصري صحيح (١١ رقماً يبدأ بـ 010 أو 011 أو 012 أو 015).';
+      return isEn
+        ? 'Please enter a valid Egyptian mobile number (11 digits starting with 010, 011, 012, or 015).'
+        : 'يرجى إدخال رقم موبايل مصري صحيح (١١ رقماً يبدأ بـ 010 أو 011 أو 012 أو 015).';
     }
     return null;
   };
@@ -545,11 +573,19 @@ export function PropertyDetailPage({
   const handleConfirmBookingRequest = async () => {
     setBookingSubmitError('');
     if (!policyAccepted) {
-      setBookingSubmitError('يرجى الموافقة على شروط الإلغاء ومواعيد الدخول والخروج أولاً.');
+      setBookingSubmitError(
+        isEn
+          ? 'Please accept the cancellation policy and check-in/check-out times first.'
+          : 'يرجى الموافقة على شروط الإلغاء ومواعيد الدخول والخروج أولاً.'
+      );
       return;
     }
     if (chalet.isDemo) {
-      setBookingSubmitError('هذه وحدة تجريبية للمعاينة فقط — لإتمام حجز فعلي اختر وحدة منشورة.');
+      setBookingSubmitError(
+        isEn
+          ? 'This is a demo preview listing — please select a live published unit to submit an actual booking.'
+          : 'هذه وحدة تجريبية للمعاينة فقط — لإتمام حجز فعلي اختر وحدة منشورة.'
+      );
       return;
     }
 
@@ -561,7 +597,9 @@ export function PropertyDetailPage({
         ? 'weekly'
         : 'daily';
       const effectiveNotes = isHold24hMode
-        ? [bookingNotes.trim(), '[حجز مبدئي محمي ٢٤ ساعة]'].filter(Boolean).join(' — ')
+        ? [bookingNotes.trim(), isEn ? '[24h Protected Hold]' : '[حجز مبدئي محمي ٢٤ ساعة]']
+            .filter(Boolean)
+            .join(' — ')
         : bookingNotes;
       const res = await createBookingViaRpc({
         chaletId: chalet.id,
@@ -576,7 +614,9 @@ export function PropertyDetailPage({
         channel: 'form',
       });
       if (res.error || !res.data) {
-        setBookingSubmitError(res.error ?? 'تعذر إرسال طلب الحجز الآن.');
+        setBookingSubmitError(
+          res.error ?? (isEn ? 'Could not submit booking request right now.' : 'تعذر إرسال طلب الحجز الآن.')
+        );
         return;
       }
       registerPendingBookingExpiration(
@@ -643,7 +683,12 @@ export function PropertyDetailPage({
     try {
       const res = await revealListingContact(chalet.id);
       if (res.error || !res.data) {
-        setContactError(res.error ?? 'رقم التواصل غير متاح حالياً لهذا الإعلان.');
+        setContactError(
+          res.error ??
+            (isEn
+              ? 'Advertiser phone number is currently unavailable for this listing.'
+              : 'رقم التواصل غير متاح حالياً لهذا الإعلان.')
+        );
         return null;
       }
       setRevealedPhones((prev) => ({ ...prev, [chalet.id]: res.data }));
@@ -678,16 +723,26 @@ export function PropertyDetailPage({
     const cleanName = (videoTourName || guestName).trim();
     const cleanPhone = (videoTourPhone || guestPhone).trim();
     if (cleanName.length < 2) {
-      setVideoTourError('يرجى إدخال اسمك الكامل لتأكيد موعد المعاينة.');
+      setVideoTourError(
+        isEn
+          ? 'Please enter your full name to confirm the tour slot.'
+          : 'يرجى إدخال اسمك الكامل لتأكيد موعد المعاينة.'
+      );
       return;
     }
     if (!isValidEgyptianMobile(cleanPhone)) {
-      setVideoTourError('يرجى إدخال رقم موبايل مصري صحيح (١١ رقماً يبدأ بـ 010/011/012/015).');
+      setVideoTourError(
+        isEn
+          ? 'Please enter a valid Egyptian mobile number (11 digits starting with 010/011/012/015).'
+          : 'يرجى إدخال رقم موبايل مصري صحيح (١١ رقماً يبدأ بـ 010/011/012/015).'
+      );
       return;
     }
     setSubmittingVideoTour(true);
     try {
-      const formattedSlotLabel = `${videoTourDate ? formatArabicDate(videoTourDate) : 'اليوم'} (${videoTourSlot})`;
+      const formattedSlotLabel = `${
+        videoTourDate ? formatDateLocale(videoTourDate, lang) : isEn ? 'Today' : 'اليوم'
+      } (${videoTourSlot})`;
       const summaryText = `طلب معاينة فيديو مباشرة (٥ دقائق) — التاريخ: ${videoTourDate || todayIso} • الوقت: ${videoTourSlot}`;
       if (!chalet.isDemo) {
         const res = await submitAiLeadInquiryRpc({
@@ -719,7 +774,9 @@ export function PropertyDetailPage({
           : { isVerifiedInteraction: true, interactionSource: 'video_tour' }
       );
       setVideoTourSuccess(
-        `تم تسجيل طلب معاينة الفيديو المباشرة (${formattedSlotLabel}) بنجاح! يمكنك أيضاً فتح واتساب لتأكيد المكالمة مع المعلن فوراً.`
+        isEn
+          ? `Live video tour request (${formattedSlotLabel}) submitted! You can also open WhatsApp to confirm immediately.`
+          : `تم تسجيل طلب معاينة الفيديو المباشرة (${formattedSlotLabel}) بنجاح! يمكنك أيضاً فتح واتساب لتأكيد المكالمة مع المعلن فوراً.`
       );
     } finally {
       setSubmittingVideoTour(false);
@@ -744,7 +801,11 @@ export function PropertyDetailPage({
     setReportError('');
     setReportSuccess('');
     if (chalet.isDemo) {
-      setReportError('هذه وحدة تجريبية للمعاينة فقط ولا يمكن إرسال بلاغ عليها.');
+      setReportError(
+        isEn
+          ? 'This is a demo preview unit and cannot be reported.'
+          : 'هذه وحدة تجريبية للمعاينة فقط ولا يمكن إرسال بلاغ عليها.'
+      );
       return;
     }
     setSubmittingReport(true);
@@ -754,7 +815,11 @@ export function PropertyDetailPage({
         setReportError(res.error);
         return;
       }
-      setReportSuccess('تم استلام بلاغك بنجاح وستقوم الإدارة بمراجعة الإعلان قريباً.');
+      setReportSuccess(
+        isEn
+          ? 'Your report was received. Our team will review this listing shortly.'
+          : 'تم استلام بلاغك بنجاح وستقوم الإدارة بمراجعة الإعلان قريباً.'
+      );
       setReportDetails('');
     } finally {
       setSubmittingReport(false);
@@ -766,14 +831,20 @@ export function PropertyDetailPage({
     setReviewError('');
     setReviewSuccess('');
     if (reviewerName.trim().length < 2) {
-      setReviewError('يرجى كتابة اسمك (حرفين على الأقل) قبل إرسال التقييم.');
+      setReviewError(
+        isEn
+          ? 'Please enter your name (at least 2 characters) before submitting.'
+          : 'يرجى كتابة اسمك (حرفين على الأقل) قبل إرسال التقييم.'
+      );
       return;
     }
     setSubmittingReview(true);
     try {
       if (chalet.isDemo) {
         if (hasRecentLocalReviewForChalet(chalet.id)) {
-          setReviewError('لقد قمت بتقييم هذه الوحدة مسبقاً.');
+          setReviewError(
+            isEn ? 'You have already reviewed this listing.' : 'لقد قمت بتقييم هذه الوحدة مسبقاً.'
+          );
           return;
         }
         const { allForChalet } = saveLocalChaletReview({
@@ -796,13 +867,19 @@ export function PropertyDetailPage({
         setReviewerName('');
         setReviewComment('');
         setReviewRating(5);
-        setReviewSuccess('شكراً لك! تم حفظ تقييمك وتحديث متوسط التقييم.');
+        setReviewSuccess(
+          isEn
+            ? 'Thank you! Your review has been saved and the average rating updated.'
+            : 'شكراً لك! تم حفظ تقييمك وتحديث متوسط التقييم.'
+        );
         return;
       }
 
       const res = await submitChaletReviewRpc(chalet.id, reviewerName, reviewRating, reviewComment);
       if (res.error || !res.data) {
-        setReviewError(res.error ?? 'تعذر إضافة التقييم الآن.');
+        setReviewError(
+          res.error ?? (isEn ? 'Could not submit review right now.' : 'تعذر إضافة التقييم الآن.')
+        );
         return;
       }
       const nextReviews = [res.data, ...reviews];
@@ -815,7 +892,9 @@ export function PropertyDetailPage({
       setReviewerName('');
       setReviewComment('');
       setReviewRating(5);
-      setReviewSuccess('شكراً لك! تم إضافة تقييمك بنجاح.');
+      setReviewSuccess(
+        isEn ? 'Thank you! Your review has been published.' : 'شكراً لك! تم إضافة تقييمك بنجاح.'
+      );
     } finally {
       setSubmittingReview(false);
     }
@@ -828,21 +907,21 @@ export function PropertyDetailPage({
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-stone-200/70 bg-white px-4 py-2 text-xs font-semibold text-[#1E3A5F] shadow-xs transition hover:border-stone-300 hover:bg-[#FAF9F6] sm:text-sm"
+          className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-stone-200/70 bg-white px-4 py-2 text-xs font-semibold text-[#0B3954] shadow-xs transition hover:border-stone-300 hover:bg-[#FAF9F6] sm:text-sm"
         >
-          <ArrowRight className="h-4 w-4" />
-          <span>العودة إلى الوحدات</span>
+          <ArrowRight className={`h-4 w-4 ${isEn ? 'rotate-180' : ''}`} />
+          <span>{isEn ? 'Back to Listings' : 'العودة إلى الوحدات'}</span>
         </button>
 
         <div className="flex flex-wrap items-center gap-2">
           {chalet.isFeatured && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-[#C5A880] px-3 py-1 text-xs font-bold text-[#1F2937] shadow-xs">
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#D4A373] px-3 py-1 text-xs font-bold text-[#1F2937] shadow-xs">
               <Sparkles className="h-3.5 w-3.5" />
-              إعلان مميز
+              {isEn ? 'Featured' : 'إعلان مميز'}
             </span>
           )}
-          <span className="rounded-full border border-stone-200/70 bg-white px-3.5 py-1 text-xs font-semibold text-[#1E3A5F] shadow-xs">
-            {chalet.propertyType}
+          <span className="rounded-full border border-stone-200/70 bg-white px-3.5 py-1 text-xs font-semibold text-[#0B3954] shadow-xs">
+            {localizePropertyType(chalet.propertyType, lang)}
           </span>
 
           <button
@@ -851,11 +930,13 @@ export function PropertyDetailPage({
             className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold shadow-xs transition ${
               quickCopied
                 ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
-                : 'border-stone-200/70 bg-white text-[#1E3A5F] hover:bg-[#FAF9F6]'
+                : 'border-stone-200/70 bg-white text-[#0B3954] hover:bg-[#FAF9F6]'
             }`}
           >
             {quickCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-            <span>{quickCopied ? 'تم النسخ' : 'نسخ الرابط'}</span>
+            <span>
+              {quickCopied ? (isEn ? 'Copied' : 'تم النسخ') : isEn ? 'Copy Link' : 'نسخ الرابط'}
+            </span>
           </button>
 
           <ShareChaletButton chalet={chalet} variant="detail" />
@@ -867,7 +948,11 @@ export function PropertyDetailPage({
         <ChaletGallery
           images={chalet.images}
           title={chalet.title}
-          resort={chalet.areaOrVillage || chalet.city || chalet.governorate}
+          resort={
+            chalet.areaOrVillage ||
+            localizeCity(chalet.city, lang) ||
+            localizeGovernorate(chalet.governorate, lang)
+          }
           activeImageIndex={activeImageIndex}
           imageError={imageError}
           onImageError={() => setImageError(true)}
@@ -883,21 +968,27 @@ export function PropertyDetailPage({
           <section className="rounded-2xl border border-stone-200/70 bg-white p-6 shadow-xs sm:p-7">
             <div className="flex flex-wrap items-center gap-2">
               {isBroker ? (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#1E3A5F] px-3 py-1 text-xs font-semibold text-white">
-                  <Briefcase className="h-3.5 w-3.5 text-[#C5A880]" />
-                  مكتب / وسيط
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#0B3954] px-3 py-1 text-xs font-semibold text-white">
+                  <Briefcase className="h-3.5 w-3.5 text-[#D4A373]" />
+                  {isEn ? 'Broker / Agency' : 'مكتب / وسيط'}
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-700 px-3 py-1 text-xs font-semibold text-white">
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  مالك مباشر
+                  {isEn ? 'Direct Owner' : 'مالك مباشر'}
                 </span>
               )}
 
               {chalet.ownerVerified && (
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-800">
                   <BadgeCheck className="h-3.5 w-3.5 text-emerald-600" />
-                  {isBroker ? 'مكتب موثّق' : 'مالك موثّق'}
+                  {isBroker
+                    ? isEn
+                      ? 'Verified Agency'
+                      : 'مكتب موثّق'
+                    : isEn
+                    ? 'Verified Owner'
+                    : 'مالك موثّق'}
                 </span>
               )}
 
@@ -907,27 +998,27 @@ export function PropertyDetailPage({
                   className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-sky-50 px-3 py-1 text-xs font-bold text-sky-900"
                 >
                   <Camera className="h-3.5 w-3.5 text-sky-600" />
-                  صور حقيقية موثقة
+                  {isEn ? 'Verified Live Photos' : 'صور حقيقية موثقة'}
                 </span>
               )}
 
               {isResortAmbassador && (
                 <span
                   data-testid="detail-resort-ambassador-badge"
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[#C5A880] bg-[#FAF6F0] px-3 py-1 text-xs font-bold text-[#1E3A5F]"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#D4A373] bg-[#FAF6F0] px-3 py-1 text-xs font-bold text-[#0B3954]"
                 >
-                  <Award className="h-3.5 w-3.5 text-[#C5A880]" />
-                  خبير المنطقة المعتمد
+                  <Award className="h-3.5 w-3.5 text-[#D4A373]" />
+                  {isEn ? 'Verified Area Ambassador' : 'خبير المنطقة المعتمد'}
                 </span>
               )}
 
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-stone-200/70 bg-[#FAF9F6] px-3 py-1 text-xs font-semibold text-[#1E3A5F]">
-                <Users className="h-3.5 w-3.5 text-[#C5A880]" />
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-stone-200/70 bg-[#FAF9F6] px-3 py-1 text-xs font-semibold text-[#0B3954]">
+                <Users className="h-3.5 w-3.5 text-[#D4A373]" />
                 {guestPolicyLabel}
               </span>
 
               <span className="inline-flex items-center gap-1.5 rounded-full border border-stone-200/70 bg-[#FAF9F6] px-3 py-1 text-xs font-semibold text-[#1F2937]">
-                <MapPin className="h-3.5 w-3.5 text-[#C5A880]" />
+                <MapPin className="h-3.5 w-3.5 text-[#D4A373]" />
                 {locationDisplay}
               </span>
             </div>
@@ -938,7 +1029,7 @@ export function PropertyDetailPage({
               </h1>
               <a
                 href="#reviews-rating-section"
-                className="inline-flex items-center gap-2 rounded-xl border border-stone-200/70 bg-[#FAF6F0] px-3 py-1.5 transition hover:border-[#C5A880]"
+                className="inline-flex items-center gap-2 rounded-xl border border-stone-200/70 bg-[#FAF6F0] px-3 py-1.5 transition hover:border-[#D4A373]"
               >
                 <StarRatingDisplay
                   ratingAvg={effectiveRatingAvg}
@@ -950,40 +1041,47 @@ export function PropertyDetailPage({
 
             <div className="mt-5 grid grid-cols-3 gap-3 rounded-2xl border border-stone-200/70 bg-[#FAF9F6] p-4 text-center">
               <div>
-                <BedDouble className="mx-auto h-5 w-5 text-[#1E3A5F]" />
+                <BedDouble className="mx-auto h-5 w-5 text-[#0B3954]" />
                 <div className="mt-1.5 text-xs font-bold text-[#1F2937] sm:text-sm">
-                  {chalet.bedrooms} غرف نوم
+                  {formatNum(chalet.bedrooms, lang)} {isEn ? 'Bedrooms' : 'غرف نوم'}
                 </div>
               </div>
               <div className="border-x border-stone-200/80">
-                <Bath className="mx-auto h-5 w-5 text-[#1E3A5F]" />
+                <Bath className="mx-auto h-5 w-5 text-[#0B3954]" />
                 <div className="mt-1.5 text-xs font-bold text-[#1F2937] sm:text-sm">
-                  {chalet.bathrooms} حمام
+                  {formatNum(chalet.bathrooms, lang)} {isEn ? 'Bathrooms' : 'حمام'}
                 </div>
               </div>
               <div>
-                <Users className="mx-auto h-5 w-5 text-[#1E3A5F]" />
+                <Users className="mx-auto h-5 w-5 text-[#0B3954]" />
                 <div className="mt-1.5 text-xs font-bold text-[#1F2937] sm:text-sm">
-                  حتى {chalet.maxGuests} أفراد
+                  {isEn ? `Up to ${formatNum(chalet.maxGuests, lang)} Guests` : `حتى ${formatNum(chalet.maxGuests, lang)} أفراد`}
                 </div>
               </div>
             </div>
 
             <div className="mt-6">
-              <h2 className="text-base font-bold text-[#1E3A5F]">تفاصيل الوحدة</h2>
+              <h2 className="text-base font-bold text-[#0B3954]">
+                {isEn ? 'Property Overview' : 'تفاصيل الوحدة'}
+              </h2>
               <p className="mt-2.5 whitespace-pre-line text-sm leading-relaxed text-[#6B7280]">
-                {chalet.description || 'وحدة مميزة متاحة للإيجار المباشر عبر منصة AgzStay.'}
+                {chalet.description ||
+                  (isEn
+                    ? 'Distinctive property available for direct rental on AgzStay.'
+                    : 'وحدة مميزة متاحة للإيجار المباشر عبر منصة AgzStay.')}
               </p>
             </div>
 
             {chalet.amenities.length > 0 && (
               <div className="mt-6 border-t border-stone-100 pt-6">
-                <h2 className="text-base font-bold text-[#1E3A5F]">المرافق والمميزات</h2>
+                <h2 className="text-base font-bold text-[#0B3954]">
+                  {isEn ? 'Amenities & Features' : 'المرافق والمميزات'}
+                </h2>
                 {INFRASTRUCTURE_AMENITIES.some((item) => chalet.amenities.includes(item.id)) && (
                   <div className="mt-3 flex flex-wrap gap-2 rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-3">
                     <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-900">
                       <Zap className="h-3.5 w-3.5 text-emerald-600" />
-                      اعتمادية البنية التحتية:
+                      {isEn ? 'Infrastructure Reliability:' : 'اعتمادية البنية التحتية:'}
                     </span>
                     {INFRASTRUCTURE_AMENITIES.filter((item) =>
                       chalet.amenities.includes(item.id)
@@ -993,7 +1091,7 @@ export function PropertyDetailPage({
                         className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 shadow-2xs"
                       >
                         <CheckCircle2 className="h-3 w-3 text-emerald-600" />
-                        {item.label}
+                        {localizeAmenity(item.id, lang)}
                       </span>
                     ))}
                   </div>
@@ -1004,8 +1102,8 @@ export function PropertyDetailPage({
                       key={amenity}
                       className="inline-flex items-center gap-1.5 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3.5 py-2 text-xs font-semibold text-[#1F2937]"
                     >
-                      <CheckCircle2 className="h-3.5 w-3.5 text-[#C5A880]" />
-                      {getAmenityLabel(amenity)}
+                      <CheckCircle2 className="h-3.5 w-3.5 text-[#D4A373]" />
+                      {localizeAmenity(amenity, lang)}
                     </span>
                   ))}
                 </div>
@@ -1014,11 +1112,13 @@ export function PropertyDetailPage({
 
             {parsedRuleFees.displayRules.length > 0 && (
               <div className="mt-6 border-t border-stone-100 pt-6">
-                <h2 className="text-base font-bold text-[#1E3A5F]">شروط وملاحظات المعلن</h2>
+                <h2 className="text-base font-bold text-[#0B3954]">
+                  {isEn ? 'House Rules & Host Notes' : 'شروط وملاحظات المعلن'}
+                </h2>
                 <ul className="mt-3 space-y-2 text-sm text-[#6B7280]">
                   {parsedRuleFees.displayRules.map((rule, idx) => (
                     <li key={idx} className="flex items-start gap-2.5">
-                      <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#C5A880]" />
+                      <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#D4A373]" />
                       <span>{rule}</span>
                     </li>
                   ))}
@@ -1031,17 +1131,20 @@ export function PropertyDetailPage({
               <div className="mt-6 border-t border-stone-100 pt-6">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h2 className="flex items-center gap-2 text-base font-bold text-[#1E3A5F]">
-                      <Calendar className="h-4 w-4 text-[#C5A880]" />
-                      <span>تقويم التوافر الفوري للوحدة</span>
+                    <h2 className="flex items-center gap-2 text-base font-bold text-[#0B3954]">
+                      <Calendar className="h-4 w-4 text-[#D4A373]" />
+                      <span>{isEn ? 'Live Availability Calendar' : 'تقويم التوافر الفوري للوحدة'}</span>
                     </h2>
                     <p className="mt-0.5 text-xs text-[#6B7280]">
-                      اختر تاريخ الوصول والمغادرة مباشرة من التقويم لحساب عدد الليالي والتكلفة التقديرية فوراً.
+                      {isEn
+                        ? 'Select your check-in and check-out dates on the calendar to compute nights & estimated cost instantly.'
+                        : 'اختر تاريخ الوصول والمغادرة مباشرة من التقويم لحساب عدد الليالي والتكلفة التقديرية فوراً.'}
                     </p>
                   </div>
                   {sortedBlockedDates.length > 0 && (
                     <span className="rounded-full bg-red-50 px-2.5 py-1 text-[11px] font-bold text-red-700">
-                      {sortedBlockedDates.length.toLocaleString('ar-EG')} أيام محجوزة
+                      {formatNum(sortedBlockedDates.length, lang)}{' '}
+                      {isEn ? 'blocked days' : 'أيام محجوزة'}
                     </span>
                   )}
                 </div>
@@ -1058,52 +1161,87 @@ export function PropertyDetailPage({
                 {/* Instant Auto-Calculated Total Summary Directly Below Calendar */}
                 <div
                   data-testid="calendar-auto-total-banner"
-                  className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#C5A880]/70 bg-[#FAF6F0] p-4"
+                  className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#D4A373]/70 bg-[#FAF6F0] p-4"
                 >
                   <div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-[#1E3A5F]">
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-[#0B3954]">
                       <span>
-                        من {formatArabicDate(checkIn)} ← {formatArabicDate(checkOut)}
+                        {isEn ? '' : 'من '}
+                        {formatDateLocale(checkIn, lang)} {isEn ? '→' : '←'}{' '}
+                        {formatDateLocale(checkOut, lang)}
                       </span>
-                      <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#1E3A5F] shadow-2xs">
-                        {quote.nights.toLocaleString('ar-EG')}{' '}
-                        {quote.nights === 1 ? 'ليلة' : 'ليالٍ'}
+                      <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#0B3954] shadow-2xs">
+                        {formatNum(quote.nights, lang)}{' '}
+                        {isEn
+                          ? quote.nights === 1
+                            ? 'night'
+                            : 'nights'
+                          : quote.nights === 1
+                          ? 'ليلة'
+                          : 'ليالٍ'}
                       </span>
                     </div>
                     <p className="mt-1 text-[11px] text-[#6B7280]">
                       {hasBlockedConflict
-                        ? 'الفترة المحددة تتقاطع مع أيام محجوزة — يرجى اختيار تواريخ متاحة.'
+                        ? isEn
+                          ? 'Selected range overlaps blocked dates — please choose available dates.'
+                          : 'الفترة المحددة تتقاطع مع أيام محجوزة — يرجى اختيار تواريخ متاحة.'
                         : quote.hasDynamicPricing
-                        ? `يشمل ${quote.regularNightsCount.toLocaleString('ar-EG')} عادية${
-                            quote.weekendNightsCount > 0
-                              ? ` + ${quote.weekendNightsCount.toLocaleString('ar-EG')} ويك إند`
-                              : ''
-                          }${
-                            quote.seasonalNightsCount > 0
-                              ? ` + ${quote.seasonalNightsCount.toLocaleString('ar-EG')} موسم`
-                              : ''
+                        ? isEn
+                          ? `Includes ${formatNum(quote.regularNightsCount, lang)} regular${
+                              quote.weekendNightsCount > 0
+                                ? ` + ${formatNum(quote.weekendNightsCount, lang)} weekend`
+                                : ''
+                            }${
+                              quote.seasonalNightsCount > 0
+                                ? ` + ${formatNum(quote.seasonalNightsCount, lang)} seasonal`
+                                : ''
+                            }${
+                              quote.cleaningFee > 0
+                                ? ` + cleaning ${formatCurrency(quote.cleaningFee, lang)}`
+                                : ''
+                            }`
+                          : `يشمل ${formatNum(quote.regularNightsCount, lang)} عادية${
+                              quote.weekendNightsCount > 0
+                                ? ` + ${formatNum(quote.weekendNightsCount, lang)} ويك إند`
+                                : ''
+                            }${
+                              quote.seasonalNightsCount > 0
+                                ? ` + ${formatNum(quote.seasonalNightsCount, lang)} موسم`
+                                : ''
+                            }${
+                              quote.cleaningFee > 0
+                                ? ` + نظافة ${formatCurrency(quote.cleaningFee, lang)}`
+                                : ''
+                            }`
+                        : `${formatCurrency(quote.unitPrice, lang)} × ${formatNum(
+                            quote.nights,
+                            lang
+                          )} ${
+                            isEn
+                              ? quote.nights === 1
+                                ? 'night'
+                                : 'nights'
+                              : quote.nights === 1
+                              ? 'ليلة'
+                              : 'ليالٍ'
                           }${
                             quote.cleaningFee > 0
-                              ? ` + نظافة ${formatEGP(quote.cleaningFee)}`
-                              : ''
-                          }`
-                        : `${formatEGP(quote.unitPrice)} × ${quote.nights.toLocaleString('ar-EG')} ${
-                            quote.nights === 1 ? 'ليلة' : 'ليالٍ'
-                          }${
-                            quote.cleaningFee > 0
-                              ? ` + نظافة ${formatEGP(quote.cleaningFee)}`
+                              ? isEn
+                                ? ` + cleaning ${formatCurrency(quote.cleaningFee, lang)}`
+                                : ` + نظافة ${formatCurrency(quote.cleaningFee, lang)}`
                               : ''
                           }`}
                     </p>
                   </div>
 
                   <div className="flex items-center gap-3">
-                    <div className="text-left">
+                    <div className="text-end">
                       <span className="block text-[10px] font-semibold text-[#6B7280]">
-                        التكلفة الإجمالية التلقائية
+                        {isEn ? 'Auto-Calculated Total' : 'التكلفة الإجمالية التلقائية'}
                       </span>
-                      <strong className="text-base font-extrabold text-[#1E3A5F]">
-                        {formatEGP(quote.estimatedTotalWithFees)}
+                      <strong className="text-base font-extrabold text-[#0B3954]">
+                        {formatCurrency(quote.estimatedTotalWithFees, lang)}
                       </strong>
                     </div>
                     <button
@@ -1114,9 +1252,9 @@ export function PropertyDetailPage({
                           block: 'start',
                         })
                       }
-                      className="min-h-[40px] rounded-xl bg-[#1E3A5F] px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#172E4D]"
+                      className="min-h-[40px] rounded-xl bg-[#0B3954] px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#082A3E]"
                     >
-                      تفاصيل السعر والحجز
+                      {isEn ? 'Price & Booking' : 'تفاصيل السعر والحجز'}
                     </button>
                   </div>
                 </div>
@@ -1127,23 +1265,28 @@ export function PropertyDetailPage({
           {/* Interactive Trip Cost Estimator */}
           <section
             data-testid="trip-cost-estimator"
-            aria-label="حاسبة تكلفة الرحلة الشاملة"
-            className="rounded-2xl border border-[#C5A880]/70 bg-white p-6 shadow-xs sm:p-7"
+            aria-label={isEn ? 'All-in Trip Cost Estimator' : 'حاسبة تكلفة الرحلة الشاملة'}
+            className="rounded-2xl border border-[#D4A373]/70 bg-white p-6 shadow-xs sm:p-7"
           >
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-stone-100 pb-4">
               <div className="flex items-start gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#1E3A5F] text-white">
-                  <Calculator className="h-5 w-5 text-[#C5A880]" />
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0B3954] text-white">
+                  <Calculator className="h-5 w-5 text-[#D4A373]" />
                 </div>
                 <div>
-                  <h2 className="text-base font-bold text-[#1E3A5F]">حاسبة تكلفة الرحلة الشاملة</h2>
+                  <h2 className="text-base font-bold text-[#0B3954]">
+                    {isEn ? 'All-in Trip Cost Estimator' : 'حاسبة تكلفة الرحلة الشاملة'}
+                  </h2>
                   <p className="mt-0.5 text-xs text-[#6B7280]">
-                    احسب ميزانية رحلتك الكاملة (الإقامة + النظافة + الانتقال ذهاباً وإياباً + رسوم الشاطئ).
+                    {isEn
+                      ? 'Estimate your complete trip budget (stay + cleaning + round-trip travel + beach access).'
+                      : 'احسب ميزانية رحلتك الكاملة (الإقامة + النظافة + الانتقال ذهاباً وإياباً + رسوم الشاطئ).'}
                   </p>
                 </div>
               </div>
-              <span className="rounded-full bg-[#FAF6F0] px-3 py-1 text-[11px] font-bold text-[#1E3A5F]">
-                المسافة التقديرية: {tripCostEstimate.distanceKmOneWay.toLocaleString('ar-EG')} كم
+              <span className="rounded-full bg-[#FAF6F0] px-3 py-1 text-[11px] font-bold text-[#0B3954]">
+                {isEn ? 'Est. distance:' : 'المسافة التقديرية:'}{' '}
+                {formatNum(tripCostEstimate.distanceKmOneWay, lang)} {isEn ? 'km' : 'كم'}
               </span>
             </div>
 
@@ -1153,7 +1296,7 @@ export function PropertyDetailPage({
                   htmlFor="estimator-nights-input"
                   className="mb-1.5 block text-[11px] font-bold text-[#6B7280]"
                 >
-                  عدد الليالي
+                  {isEn ? 'Nights' : 'عدد الليالي'}
                 </label>
                 <input
                   id="estimator-nights-input"
@@ -1165,7 +1308,7 @@ export function PropertyDetailPage({
                     const v = Math.max(1, Math.min(60, Number(e.target.value) || 1));
                     setEstimatorNightsOverride(v);
                   }}
-                  className="h-[46px] w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs font-bold text-[#1E3A5F] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                  className="h-[46px] w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs font-bold text-[#0B3954] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                 />
               </div>
 
@@ -1174,7 +1317,7 @@ export function PropertyDetailPage({
                   htmlFor="estimator-guests-input"
                   className="mb-1.5 block text-[11px] font-bold text-[#6B7280]"
                 >
-                  عدد الأفراد
+                  {isEn ? 'Guests' : 'عدد الأفراد'}
                 </label>
                 <input
                   id="estimator-guests-input"
@@ -1189,12 +1332,14 @@ export function PropertyDetailPage({
                     );
                     setEstimatorGuestsOverride(v);
                   }}
-                  className="h-[46px] w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs font-bold text-[#1E3A5F] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                  className="h-[46px] w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs font-bold text-[#0B3954] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                 />
               </div>
 
               <div>
-                <span className="mb-1.5 block text-[11px] font-bold text-[#6B7280]">مدينة الانطلاق</span>
+                <span className="mb-1.5 block text-[11px] font-bold text-[#6B7280]">
+                  {isEn ? 'Departure City' : 'مدينة الانطلاق'}
+                </span>
                 <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-stone-200/80 bg-[#FAF9F6] p-1">
                   {(['القاهرة', 'الإسكندرية'] as const).map((cityOpt) => (
                     <button
@@ -1203,57 +1348,71 @@ export function PropertyDetailPage({
                       onClick={() => setDepartureCity(cityOpt)}
                       className={`min-h-[36px] rounded-lg text-xs font-bold transition ${
                         departureCity === cityOpt
-                          ? 'bg-[#1E3A5F] text-white shadow-2xs'
-                          : 'text-[#6B7280] hover:text-[#1E3A5F]'
+                          ? 'bg-[#0B3954] text-white shadow-2xs'
+                          : 'text-[#6B7280] hover:text-[#0B3954]'
                       }`}
                     >
-                      {cityOpt}
+                      {cityOpt === 'القاهرة'
+                        ? isEn
+                          ? 'Cairo'
+                          : 'القاهرة'
+                        : isEn
+                        ? 'Alexandria'
+                        : 'الإسكندرية'}
                     </button>
                   ))}
                 </div>
               </div>
 
               <div>
-                <span className="mb-1.5 block text-[11px] font-bold text-[#6B7280]">وسيلة السفر</span>
+                <span className="mb-1.5 block text-[11px] font-bold text-[#6B7280]">
+                  {isEn ? 'Travel Mode' : 'وسيلة السفر'}
+                </span>
                 <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-stone-200/80 bg-[#FAF9F6] p-1">
                   <button
                     type="button"
                     onClick={() => setTransportMode('car')}
                     className={`inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg text-xs font-bold transition ${
                       transportMode === 'car'
-                        ? 'bg-[#1E3A5F] text-white shadow-2xs'
-                        : 'text-[#6B7280] hover:text-[#1E3A5F]'
+                        ? 'bg-[#0B3954] text-white shadow-2xs'
+                        : 'text-[#6B7280] hover:text-[#0B3954]'
                     }`}
                   >
                     <Car className="h-3.5 w-3.5" />
-                    <span>سيارة</span>
+                    <span>{isEn ? 'Car' : 'سيارة'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setTransportMode('bus')}
                     className={`inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg text-xs font-bold transition ${
                       transportMode === 'bus'
-                        ? 'bg-[#1E3A5F] text-white shadow-2xs'
-                        : 'text-[#6B7280] hover:text-[#1E3A5F]'
+                        ? 'bg-[#0B3954] text-white shadow-2xs'
+                        : 'text-[#6B7280] hover:text-[#0B3954]'
                     }`}
                   >
                     <Bus className="h-3.5 w-3.5" />
-                    <span>أتوبيس</span>
+                    <span>{isEn ? 'Bus' : 'أتوبيس'}</span>
                   </button>
                 </div>
               </div>
 
               <div className="flex items-end sm:col-span-2 lg:col-span-1">
-                <label className="flex h-[46px] w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs font-bold text-[#1E3A5F]">
+                <label className="flex h-[46px] w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs font-bold text-[#0B3954]">
                   <span>
-                    {chalet.includesPasses ? 'تذاكر الشاطئ مشمولة' : 'إضافة تقدير دخول الشاطئ'}
+                    {chalet.includesPasses
+                      ? isEn
+                        ? 'Beach Passes Included'
+                        : 'تذاكر الشاطئ مشمولة'
+                      : isEn
+                      ? 'Include Beach Passes'
+                      : 'إضافة تقدير دخول الشاطئ'}
                   </span>
                   <input
                     type="checkbox"
                     disabled={Boolean(chalet.includesPasses)}
                     checked={chalet.includesPasses ? false : includeBeachPasses}
                     onChange={(e) => setIncludeBeachPasses(e.target.checked)}
-                    className="h-4 w-4 accent-[#1E3A5F]"
+                    className="h-4 w-4 accent-[#0B3954]"
                   />
                 </label>
               </div>
@@ -1261,86 +1420,124 @@ export function PropertyDetailPage({
 
             <div className="mt-4 grid grid-cols-2 gap-2.5 rounded-2xl border border-stone-200/70 bg-[#FAF9F6] p-4 text-xs sm:grid-cols-4">
               <div>
-                <span className="block text-[11px] text-[#6B7280]">الإقامة ({tripCostEstimate.nights} ليالٍ)</span>
-                <strong className="mt-0.5 block text-sm font-bold text-[#1E3A5F]">
-                  {formatEGP(tripCostEstimate.accommodationSubtotal)}
+                <span className="block text-[11px] text-[#6B7280]">
+                  {isEn ? 'Stay' : 'الإقامة'} ({formatNum(tripCostEstimate.nights, lang)}{' '}
+                  {isEn ? 'nights' : 'ليالٍ'})
+                </span>
+                <strong className="mt-0.5 block text-sm font-bold text-[#0B3954]">
+                  {formatCurrency(tripCostEstimate.accommodationSubtotal, lang)}
                 </strong>
               </div>
               <div>
-                <span className="block text-[11px] text-[#6B7280]">النظافة وتجهيز الوحدة</span>
+                <span className="block text-[11px] text-[#6B7280]">
+                  {isEn ? 'Cleaning & Prep' : 'النظافة وتجهيز الوحدة'}
+                </span>
                 <strong className="mt-0.5 block text-sm font-bold text-[#1F2937]">
-                  {tripCostEstimate.cleaningFee > 0 ? formatEGP(tripCostEstimate.cleaningFee) : '٠ ج.م'}
+                  {tripCostEstimate.cleaningFee > 0
+                    ? formatCurrency(tripCostEstimate.cleaningFee, lang)
+                    : formatCurrency(0, lang)}
                 </strong>
               </div>
               <div>
                 <span className="block text-[11px] text-[#6B7280]">
                   {transportMode === 'car'
-                    ? 'وقود وبوابات ذهاب وعودة'
-                    : `تذاكر باص (${effectiveEstimatorGuests} أفراد)`}
+                    ? isEn
+                      ? 'Fuel & Round-Trip Tolls'
+                      : 'وقود وبوابات ذهاب وعودة'
+                    : isEn
+                    ? `Bus Tickets (${formatNum(effectiveEstimatorGuests, lang)} guests)`
+                    : `تذاكر باص (${formatNum(effectiveEstimatorGuests, lang)} أفراد)`}
                 </span>
                 <strong className="mt-0.5 block text-sm font-bold text-[#1F2937]">
-                  {formatEGP(tripCostEstimate.estimatedTransportFee)}
+                  {formatCurrency(tripCostEstimate.estimatedTransportFee, lang)}
                 </strong>
               </div>
               <div>
-                <span className="block text-[11px] text-[#6B7280]">تقدير رسوم الشاطئ</span>
+                <span className="block text-[11px] text-[#6B7280]">
+                  {isEn ? 'Est. Beach Fees' : 'تقدير رسوم الشاطئ'}
+                </span>
                 <strong className="mt-0.5 block text-sm font-bold text-[#1F2937]">
                   {chalet.includesPasses
-                    ? 'شامل مجاناً'
-                    : formatEGP(tripCostEstimate.beachPassesFee)}
+                    ? isEn
+                      ? 'Included Free'
+                      : 'شامل مجاناً'
+                    : formatCurrency(tripCostEstimate.beachPassesFee, lang)}
                 </strong>
               </div>
             </div>
 
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#1E3A5F] px-4 py-3 text-white">
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#0B3954] px-4 py-3 text-white">
               <div>
                 <span className="block text-[11px] text-stone-200">
-                  التكلفة الشاملة التقديرية للرحلة ({effectiveEstimatorGuests.toLocaleString('ar-EG')} أفراد)
+                  {isEn
+                    ? `Estimated Total Trip Budget (${formatNum(effectiveEstimatorGuests, lang)} guests)`
+                    : `التكلفة الشاملة التقديرية للرحلة (${formatNum(effectiveEstimatorGuests, lang)} أفراد)`}
                 </span>
                 <strong className="text-lg font-extrabold text-[#FAF9F6]">
-                  {formatEGP(tripCostEstimate.totalEstimatedCost)}
+                  {formatCurrency(tripCostEstimate.totalEstimatedCost, lang)}
                 </strong>
               </div>
-              <div className="rounded-xl bg-white/10 px-3 py-1.5 text-left">
-                <span className="block text-[10px] text-stone-200">نصيب الفرد التقديري</span>
-                <strong className="text-sm font-extrabold text-[#C5A880]">
-                  {formatEGP(tripCostEstimate.perPersonCost)} / فرد
+              <div className="rounded-xl bg-white/10 px-3 py-1.5 text-end">
+                <span className="block text-[10px] text-stone-200">
+                  {isEn ? 'Estimated Per Person' : 'نصيب الفرد التقديري'}
+                </span>
+                <strong className="text-sm font-extrabold text-[#D4A373]">
+                  {formatCurrency(tripCostEstimate.perPersonCost, lang)} /{' '}
+                  {isEn ? 'guest' : 'فرد'}
                 </strong>
               </div>
             </div>
             <p className="mt-2.5 text-[11px] font-medium text-[#6B7280]">
-              ملاحظة: جميع أرقام الانتقالات ورسوم الشاطئ والتكلفة الإجمالية الواردة أعلاه هي أسعار تقديرية استرشادية للتخطيط فقط وليست سعراً نهائياً مضموناً.
+              {isEn
+                ? 'Note: Travel, beach fees, and total trip costs above are planning estimates only and not guaranteed final quotes.'
+                : 'ملاحظة: جميع أرقام الانتقالات ورسوم الشاطئ والتكلفة الإجمالية الواردة أعلاه هي أسعار تقديرية استرشادية للتخطيط فقط وليست سعراً نهائياً مضموناً.'}
             </p>
           </section>
 
           {/* Advertiser / Office Quick Card */}
           <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs">
             <div className="flex items-center gap-3.5">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#1E3A5F] text-white">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#0B3954] text-white">
                 {isBroker ? (
-                  <Briefcase className="h-5 w-5 text-[#C5A880]" />
+                  <Briefcase className="h-5 w-5 text-[#D4A373]" />
                 ) : (
-                  <ShieldCheck className="h-5 w-5 text-[#C5A880]" />
+                  <ShieldCheck className="h-5 w-5 text-[#D4A373]" />
                 )}
               </div>
               <div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-bold text-[#1E3A5F]">{chalet.ownerName}</span>
+                  <span className="text-sm font-bold text-[#0B3954]">{chalet.ownerName}</span>
                   {chalet.ownerVerified && (
                     <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
                       <BadgeCheck className="h-3.5 w-3.5 text-emerald-600" />
-                      {isBroker ? 'مكتب موثّق' : 'مالك موثّق'}
+                      {isBroker
+                        ? isEn
+                          ? 'Verified Agency'
+                          : 'مكتب موثّق'
+                        : isEn
+                        ? 'Verified Owner'
+                        : 'مالك موثّق'}
                     </span>
                   )}
                   {isResortAmbassador && (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-[#C5A880] bg-[#FAF6F0] px-2.5 py-0.5 text-[11px] font-bold text-[#1E3A5F]">
-                      <Award className="h-3.5 w-3.5 text-[#C5A880]" />
-                      خبير المنطقة المعتمد
+                    <span className="inline-flex items-center gap-1 rounded-full border border-[#D4A373] bg-[#FAF6F0] px-2.5 py-0.5 text-[11px] font-bold text-[#0B3954]">
+                      <Award className="h-3.5 w-3.5 text-[#D4A373]" />
+                      {isEn ? 'Verified Area Ambassador' : 'خبير المنطقة المعتمد'}
                     </span>
                   )}
                 </div>
                 <p className="mt-0.5 text-xs text-[#6B7280]">
-                  {isBroker ? 'مكتب / وسيط عقاري' : 'مالك مباشر'} • تصفح كل وحدات وتقييمات المعلن
+                  {isBroker
+                    ? isEn
+                      ? 'Broker / Agency'
+                      : 'مكتب / وسيط عقاري'
+                    : isEn
+                    ? 'Direct Owner'
+                    : 'مالك مباشر'}{' '}
+                  •{' '}
+                  {isEn
+                    ? 'Browse all listings & reviews from this advertiser'
+                    : 'تصفح كل وحدات وتقييمات المعلن'}
                 </p>
               </div>
             </div>
@@ -1349,9 +1546,9 @@ export function PropertyDetailPage({
               <button
                 type="button"
                 onClick={() => onOpenHostProfile(chalet)}
-                className="min-h-[42px] rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-4 py-2 text-xs font-bold text-[#1E3A5F] transition hover:border-[#C5A880] hover:bg-white"
+                className="min-h-[42px] rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-4 py-2 text-xs font-bold text-[#0B3954] transition hover:border-[#D4A373] hover:bg-white"
               >
-                عرض ملف ووحدات المعلن
+                {isEn ? 'View Advertiser Profile & Units' : 'عرض ملف ووحدات المعلن'}
               </button>
             )}
           </section>
@@ -1361,20 +1558,24 @@ export function PropertyDetailPage({
           {/* Guest Reviews & Ratings Section */}
           <section
             id="reviews-rating-section"
-            aria-label="تقييمات وآراء المستأجرين"
+            aria-label={isEn ? 'Guest reviews & ratings' : 'تقييمات وآراء المستأجرين'}
             className="rounded-2xl border border-stone-200/70 bg-white p-6 shadow-xs sm:p-7"
           >
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-stone-100 pb-5">
               <div>
-                <h2 className="text-base font-bold text-[#1E3A5F]">تقييمات وآراء الزوار</h2>
+                <h2 className="text-base font-bold text-[#0B3954]">
+                  {isEn ? 'Guest Reviews & Ratings' : 'تقييمات وآراء الزوار'}
+                </h2>
                 <p className="mt-0.5 text-xs text-[#6B7280]">
-                  تجارب المستأجرين وتقييمات النجوم للوحدة ومستوى الخدمة
+                  {isEn
+                    ? 'Verified tenant experiences and star ratings for this property'
+                    : 'تجارب المستأجرين وتقييمات النجوم للوحدة ومستوى الخدمة'}
                 </p>
               </div>
-              <div className="rounded-2xl border border-[#C5A880]/60 bg-[#FAF6F0] px-4 py-2.5">
+              <div className="rounded-2xl border border-[#D4A373]/60 bg-[#FAF6F0] px-4 py-2.5">
                 <div className="flex items-center gap-2.5">
                   {effectiveRatingCount > 0 ? (
-                    <span className="text-2xl font-extrabold text-[#1E3A5F]">
+                    <span className="text-2xl font-extrabold text-[#0B3954]">
                       {effectiveRatingAvg.toFixed(1)}
                     </span>
                   ) : null}
@@ -1386,7 +1587,17 @@ export function PropertyDetailPage({
                     />
                     {effectiveRatingCount > 0 && (
                       <span className="mt-0.5 block text-[11px] font-bold text-[#9A7B4F]">
-                        {getArabicRatingLabel(effectiveRatingAvg)}
+                        {isEn
+                          ? effectiveRatingAvg >= 4.8
+                            ? 'Exceptional'
+                            : effectiveRatingAvg >= 4.4
+                            ? 'Wonderful'
+                            : effectiveRatingAvg >= 4.0
+                            ? 'Very Good'
+                            : effectiveRatingAvg >= 3.5
+                            ? 'Good'
+                            : 'Fair'
+                          : getArabicRatingLabel(effectiveRatingAvg)}
                       </span>
                     )}
                   </div>
@@ -1402,18 +1613,18 @@ export function PropertyDetailPage({
                 <div className="space-y-1.5">
                   {starDistribution.map((row) => (
                     <div key={row.stars} className="flex items-center gap-2.5 text-[11px]">
-                      <span className="inline-flex w-10 shrink-0 items-center justify-end gap-0.5 font-bold text-[#1E3A5F]">
-                        <span>{row.stars.toLocaleString('ar-EG')}</span>
-                        <Star className="h-3 w-3 fill-[#C5A880] text-[#C5A880]" />
+                      <span className="inline-flex w-10 shrink-0 items-center justify-end gap-0.5 font-bold text-[#0B3954]">
+                        <span>{formatNum(row.stars, lang)}</span>
+                        <Star className="h-3 w-3 fill-[#D4A373] text-[#D4A373]" />
                       </span>
                       <div className="h-2 flex-1 overflow-hidden rounded-full bg-stone-200/80">
                         <div
-                          className="h-full rounded-full bg-[#C5A880] transition-all duration-300"
+                          className="h-full rounded-full bg-[#D4A373] transition-all duration-300"
                           style={{ width: `${row.percent}%` }}
                         />
                       </div>
-                      <span className="w-10 shrink-0 text-left font-semibold text-[#6B7280]">
-                        {row.count.toLocaleString('ar-EG')}
+                      <span className="w-10 shrink-0 text-end font-semibold text-[#6B7280]">
+                        {formatNum(row.count, lang)}
                       </span>
                     </div>
                   ))}
@@ -1422,11 +1633,17 @@ export function PropertyDetailPage({
             )}
 
             {loadingReviews ? (
-              <div className="py-6 text-center text-xs text-[#6B7280]">جاري تحميل التقييمات...</div>
+              <div className="py-6 text-center text-xs text-[#6B7280]">
+                {isEn ? 'Loading reviews...' : 'جاري تحميل التقييمات...'}
+              </div>
             ) : reviews.length === 0 ? (
               <div className="mt-4 rounded-xl border border-dashed border-stone-200 bg-[#FAF9F6] px-4 py-5 text-center text-xs text-[#6B7280]">
                 {effectiveRatingCount > 0
-                  ? 'أضف أول تعليق مكتوب لتقييم هذه الوحدة ومشاركة تجربتك مع الزوار.'
+                  ? isEn
+                    ? 'Write the first comment to share your experience with this unit.'
+                    : 'أضف أول تعليق مكتوب لتقييم هذه الوحدة ومشاركة تجربتك مع الزوار.'
+                  : isEn
+                  ? 'No reviews yet for this unit — be the first to share your stay!'
                   : 'لا توجد تقييمات مسجلة لهذه الوحدة بعد — كن أول من يشارك تجربته.'}
               </div>
             ) : (
@@ -1438,18 +1655,26 @@ export function PropertyDetailPage({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-bold text-[#1E3A5F]">{rev.reviewerName}</span>
+                        <span className="text-xs font-bold text-[#0B3954]">{rev.reviewerName}</span>
                         {rev.isVerifiedInteraction && (
                           <span
                             data-testid="verified-review-badge"
                             className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800"
                           >
                             <BadgeCheck className="h-3 w-3 text-emerald-600" />
-                            <span>تقييم موثق</span>
+                            <span>{isEn ? 'Verified Review' : 'تقييم موثق'}</span>
                           </span>
                         )}
                         <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-[#9A7B4F]">
-                          {getArabicRatingLabel(rev.rating)}
+                          {isEn
+                            ? rev.rating >= 5
+                              ? 'Exceptional'
+                              : rev.rating >= 4
+                              ? 'Very Good'
+                              : rev.rating >= 3
+                              ? 'Good'
+                              : 'Fair'
+                            : getArabicRatingLabel(rev.rating)}
                         </span>
                       </div>
                       <div className="flex items-center gap-1" dir="ltr">
@@ -1458,7 +1683,7 @@ export function PropertyDetailPage({
                             key={i}
                             className={`h-3.5 w-3.5 ${
                               i < rev.rating
-                                ? 'fill-[#C5A880] text-[#C5A880]'
+                                ? 'fill-[#D4A373] text-[#D4A373]'
                                 : 'text-stone-300'
                             }`}
                           />
@@ -1469,7 +1694,7 @@ export function PropertyDetailPage({
                       <p className="mt-2 text-xs leading-relaxed text-[#4B5563]">{rev.comment}</p>
                     )}
                     <span className="mt-2 block text-[10px] text-[#6B7280]">
-                      {formatArabicDate(rev.createdAt.slice(0, 10))}
+                      {formatDateLocale(rev.createdAt.slice(0, 10), lang)}
                     </span>
                   </article>
                 ))}
@@ -1479,28 +1704,38 @@ export function PropertyDetailPage({
             {/* Add Review Form */}
             <form onSubmit={handleSubmitReview} className="mt-5 border-t border-stone-100 pt-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-xs font-bold text-[#1E3A5F]">أضف تقييمك للوحدة</h3>
+                <h3 className="text-xs font-bold text-[#0B3954]">
+                  {isEn ? 'Add Your Review' : 'أضف تقييمك للوحدة'}
+                </h3>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {interactionStatus.isVerifiedInteraction ? (
                     <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
                       <BadgeCheck className="h-3 w-3 text-emerald-600" />
-                      <span>سيظهر تقييمك بشارة «تقييم موثق» بعد تواصلك أو حجزك</span>
+                      <span>
+                        {isEn
+                          ? 'Your review will carry the "Verified Review" badge'
+                          : 'سيظهر تقييمك بشارة «تقييم موثق» بعد تواصلك أو حجزك'}
+                      </span>
                     </span>
                   ) : (
                     <span className="rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-2.5 py-1 text-[10px] font-semibold text-[#4B5563]">
-                      لتوثيق تقييمك بشارة «تقييم موثق»: اكشف رقم المعلن أو اطلب معاينة فيديو أو احجز الوحدة أولاً — يمكنك إضافة تقييم عادي الآن
+                      {isEn
+                        ? 'To earn the "Verified Review" badge: reveal phone, request a video tour, or book first — you can still post a regular review now'
+                        : 'لتوثيق تقييمك بشارة «تقييم موثق»: اكشف رقم المعلن أو اطلب معاينة فيديو أو احجز الوحدة أولاً — يمكنك إضافة تقييم عادي الآن'}
                     </span>
                   )}
                   {chalet.isDemo && (
                     <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[10px] font-semibold text-[#6B7280]">
-                      معاينة تفاعلية • يُحفظ محلياً
+                      {isEn ? 'Interactive Demo • Saved Locally' : 'معاينة تفاعلية • يُحفظ محلياً'}
                     </span>
                   )}
                 </div>
               </div>
               <div className="mt-3 space-y-3">
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <span className="text-xs font-semibold text-[#6B7280]">التقييم بالنجوم:</span>
+                  <span className="text-xs font-semibold text-[#6B7280]">
+                    {isEn ? 'Star Rating:' : 'التقييم بالنجوم:'}
+                  </span>
                   <StarRatingPicker
                     value={reviewRating}
                     onChange={setReviewRating}
@@ -1517,16 +1752,16 @@ export function PropertyDetailPage({
                     maxLength={60}
                     value={reviewerName}
                     onChange={(e) => setReviewerName(e.target.value)}
-                    placeholder="اسمك (مثال: محمود حسن)"
-                    className="h-10 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                    placeholder={isEn ? 'Your name (e.g. Mahmoud Hassan)' : 'اسمك (مثال: محمود حسن)'}
+                    className="h-10 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                   />
                   <input
                     type="text"
                     maxLength={600}
                     value={reviewComment}
                     onChange={(e) => setReviewComment(e.target.value)}
-                    placeholder="تعليق مختصر عن تجربتك (اختياري)"
-                    className="h-10 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                    placeholder={isEn ? 'Brief comment about your stay (optional)' : 'تعليق مختصر عن تجربتك (اختياري)'}
+                    className="h-10 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                   />
                 </div>
 
@@ -1544,10 +1779,18 @@ export function PropertyDetailPage({
                 <button
                   type="submit"
                   disabled={submittingReview}
-                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#1E3A5F] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#172E4D] disabled:opacity-60"
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#0B3954] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#082A3E] disabled:opacity-60"
                 >
                   {submittingReview && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
-                  <span>{submittingReview ? 'جاري النشر...' : 'نشر التقييم'}</span>
+                  <span>
+                    {submittingReview
+                      ? isEn
+                        ? 'Publishing...'
+                        : 'جاري النشر...'
+                      : isEn
+                      ? 'Submit Review'
+                      : 'نشر التقييم'}
+                  </span>
                 </button>
               </div>
             </form>
@@ -1560,40 +1803,48 @@ export function PropertyDetailPage({
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-stone-100 pb-4">
               <div>
                 <span className="block text-xs font-semibold text-[#6B7280]">
-                  {getPriceUnitLabel(chalet)}
+                  {localizePriceUnit(chalet, lang)}
                 </span>
                 <div className="mt-0.5 flex items-baseline gap-1.5">
-                  <span className="text-2xl font-bold text-[#1E3A5F]">
-                    {formatEGP(quote.unitPrice)}
+                  <span className="text-2xl font-bold text-[#0B3954]">
+                    {formatCurrency(quote.unitPrice, lang)}
                   </span>
                   <span className="text-xs font-semibold text-[#6B7280]">
-                    / {getShortPriceUnitLabel(chalet)}
+                    / {localizePriceUnit(chalet, lang, true)}
                   </span>
                 </div>
                 {!isMonthlyOnly && (
-                  <div className="mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-xl border border-[#C5A880]/70 bg-[#FAF6F0] px-2.5 py-1 text-[11px] font-bold text-[#1E3A5F]">
+                  <div className="mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-xl border border-[#D4A373]/70 bg-[#FAF6F0] px-2.5 py-1 text-[11px] font-bold text-[#0B3954]">
                     <span>
-                      إجمالي {quote.nights.toLocaleString('ar-EG')}{' '}
-                      {quote.nights === 1 ? 'ليلة' : 'ليالٍ'}:
+                      {isEn
+                        ? `Total (${formatNum(quote.nights, lang)} ${
+                            quote.nights === 1 ? 'night' : 'nights'
+                          }):`
+                        : `إجمالي ${formatNum(quote.nights, lang)} ${
+                            quote.nights === 1 ? 'ليلة' : 'ليالٍ'
+                          }:`}
                     </span>
                     <span className="text-xs font-extrabold">
-                      {formatEGP(quote.estimatedTotalWithFees)}
+                      {formatCurrency(quote.estimatedTotalWithFees, lang)}
                     </span>
                     {quote.hasDynamicPricing && (
                       <span className="font-medium text-[#6B7280]">
-                        (متوسط {formatEGP(quote.averageNightlyPrice)}/ليلة)
+                        ({isEn ? 'avg' : 'متوسط'} {formatCurrency(quote.averageNightlyPrice, lang)}/
+                        {isEn ? 'night' : 'ليلة'})
                       </span>
                     )}
                   </div>
                 )}
               </div>
-              <div className="text-left">
-                <span className="block text-[11px] font-medium text-[#6B7280]">المعلن</span>
+              <div className="text-end">
+                <span className="block text-[11px] font-medium text-[#6B7280]">
+                  {isEn ? 'Advertiser' : 'المعلن'}
+                </span>
                 {onOpenHostProfile ? (
                   <button
                     type="button"
                     onClick={() => onOpenHostProfile(chalet)}
-                    className="inline-flex items-center gap-1 text-xs font-bold text-[#1E3A5F] underline-offset-4 hover:underline"
+                    className="inline-flex items-center gap-1 text-xs font-bold text-[#0B3954] underline-offset-4 hover:underline"
                   >
                     <span>{chalet.ownerName}</span>
                     {chalet.ownerVerified && (
@@ -1611,9 +1862,9 @@ export function PropertyDetailPage({
               <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-stone-200/70 bg-[#FAF9F6] p-1.5 text-center text-[11px] font-bold">
                 {(
                   [
-                    { step: 1, label: '١. الوحدة والتواريخ' },
-                    { step: 2, label: '٢. السعر والشروط' },
-                    { step: 3, label: '٣. تأكيد الحجز' },
+                    { step: 1, label: isEn ? '1. Dates & Info' : '١. الوحدة والتواريخ' },
+                    { step: 2, label: isEn ? '2. Price & Terms' : '٢. السعر والشروط' },
+                    { step: 3, label: isEn ? '3. Confirmation' : '٣. تأكيد الحجز' },
                   ] as const
                 ).map((item) => {
                   const active = bookingStep === item.step;
@@ -1623,7 +1874,7 @@ export function PropertyDetailPage({
                       key={item.step}
                       className={`rounded-xl px-2 py-2 transition ${
                         active
-                          ? 'bg-[#1E3A5F] text-white shadow-xs'
+                          ? 'bg-[#0B3954] text-white shadow-xs'
                           : done
                           ? 'bg-emerald-50 text-emerald-800'
                           : 'text-[#6B7280]'
@@ -1642,7 +1893,7 @@ export function PropertyDetailPage({
                 <div className="mt-4 space-y-3.5">
                   {isMonthlyOnly ? (
                     <ArabicSingleDateField
-                      label="تاريخ المعاينة / السكن المقترح"
+                      label={isEn ? 'Preferred Viewing / Move-in Date' : 'تاريخ المعاينة / السكن المقترح'}
                       value={checkIn}
                       minDateIso={todayIso}
                       onChange={(nextIn) => handleDateRangeSelect(nextIn, addDaysIso(nextIn, 30))}
@@ -1664,7 +1915,7 @@ export function PropertyDetailPage({
                         htmlFor="detail-guests"
                         className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
                       >
-                        عدد الأفراد
+                        {isEn ? 'Guests' : 'عدد الأفراد'}
                       </label>
                       <select
                         id="detail-guests"
@@ -1673,11 +1924,12 @@ export function PropertyDetailPage({
                           setGuests(Number(e.target.value));
                           setStepValidationError('');
                         }}
-                        className="h-11 w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                        className="h-11 w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                       >
                         {Array.from({ length: Math.max(1, chalet.maxGuests) }).map((_, i) => (
                           <option key={i + 1} value={i + 1}>
-                            {(i + 1).toLocaleString('ar-EG')} أفراد
+                            {formatNum(i + 1, lang)}{' '}
+                            {isEn ? (i + 1 === 1 ? 'Guest' : 'Guests') : 'أفراد'}
                           </option>
                         ))}
                       </select>
@@ -1690,7 +1942,7 @@ export function PropertyDetailPage({
                         htmlFor="booking-guest-name"
                         className="mb-1 block text-xs font-semibold text-[#6B7280]"
                       >
-                        الاسم الكامل
+                        {isEn ? 'Full Name' : 'الاسم الكامل'}
                       </label>
                       <input
                         id="booking-guest-name"
@@ -1700,8 +1952,8 @@ export function PropertyDetailPage({
                           setGuestName(e.target.value);
                           setStepValidationError('');
                         }}
-                        placeholder="الاسم الثلاثي"
-                        className="h-11 w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                        placeholder={isEn ? 'Your full name' : 'الاسم الثلاثي'}
+                        className="h-11 w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                       />
                     </div>
                     <div>
@@ -1709,7 +1961,7 @@ export function PropertyDetailPage({
                         htmlFor="booking-guest-phone"
                         className="mb-1 block text-xs font-semibold text-[#6B7280]"
                       >
-                        رقم الموبايل المصري
+                        {isEn ? 'Egyptian Mobile Number' : 'رقم الموبايل المصري'}
                       </label>
                       <input
                         id="booking-guest-phone"
@@ -1721,7 +1973,7 @@ export function PropertyDetailPage({
                           setStepValidationError('');
                         }}
                         placeholder="01012345678"
-                        className="h-11 w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-right text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                        className="h-11 w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-start text-xs text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                       />
                     </div>
                   </div>
@@ -1731,7 +1983,7 @@ export function PropertyDetailPage({
                       htmlFor="booking-notes"
                       className="mb-1 block text-xs font-semibold text-[#6B7280]"
                     >
-                      ملاحظات للمعلن (اختياري)
+                      {isEn ? 'Notes for Advertiser (Optional)' : 'ملاحظات للمعلن (اختياري)'}
                     </label>
                     <input
                       id="booking-notes"
@@ -1739,8 +1991,12 @@ export function PropertyDetailPage({
                       maxLength={300}
                       value={bookingNotes}
                       onChange={(e) => setBookingNotes(e.target.value)}
-                      placeholder="وقت الوصول المتوقع أو أي استفسار..."
-                      className="h-11 w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                      placeholder={
+                        isEn
+                          ? 'Expected arrival time or questions...'
+                          : 'وقت الوصول المتوقع أو أي استفسار...'
+                      }
+                      className="h-11 w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                     />
                   </div>
 
@@ -1751,8 +2007,13 @@ export function PropertyDetailPage({
                     >
                       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
                       <span>
-                        عذراً، بعض التواريخ المختارة مغلقة من قِبل المعلن:{' '}
-                        {conflictingDates.map(formatArabicDate).join(' ، ')}. يرجى اختيار تواريخ أخرى.
+                        {isEn
+                          ? `Sorry, some selected dates are blocked by the host: ${conflictingDates
+                              .map((d) => formatDateLocale(d, lang))
+                              .join(', ')}. Please select other dates.`
+                          : `عذراً، بعض التواريخ المختارة مغلقة من قِبل المعلن: ${conflictingDates
+                              .map((d) => formatDateLocale(d, lang))
+                              .join(' ، ')}. يرجى اختيار تواريخ أخرى.`}
                       </span>
                     </div>
                   )}
@@ -1773,15 +2034,20 @@ export function PropertyDetailPage({
                   ((chalet.weekendPrice ?? 0) > 0 || (chalet.seasonalPrice ?? 0) > 0) && (
                     <div className="mt-4 flex flex-wrap gap-2">
                       {(chalet.weekendPrice ?? 0) > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded-xl border border-[#C5A880]/60 bg-[#FAF6F0] px-2.5 py-1 text-[11px] font-bold text-[#1E3A5F]">
-                          الويك إند (خميس/جمعة): {formatEGP(chalet.weekendPrice!)}
+                        <span className="inline-flex items-center gap-1 rounded-xl border border-[#D4A373]/60 bg-[#FAF6F0] px-2.5 py-1 text-[11px] font-bold text-[#0B3954]">
+                          {isEn ? 'Weekend (Thu/Fri):' : 'الويك إند (خميس/جمعة):'}{' '}
+                          {formatCurrency(chalet.weekendPrice!, lang)}
                         </span>
                       )}
                       {(chalet.seasonalPrice ?? 0) > 0 && (
                         <span className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900">
-                          {chalet.seasonalLabel || 'سعر الموسم'}: {formatEGP(chalet.seasonalPrice!)}
+                          {chalet.seasonalLabel || (isEn ? 'Seasonal Rate' : 'سعر الموسم')}:{' '}
+                          {formatCurrency(chalet.seasonalPrice!, lang)}
                           {chalet.seasonalStart && chalet.seasonalEnd
-                            ? ` (${formatArabicDate(chalet.seasonalStart)} - ${formatArabicDate(chalet.seasonalEnd)})`
+                            ? ` (${formatDateLocale(
+                                chalet.seasonalStart,
+                                lang
+                              )} - ${formatDateLocale(chalet.seasonalEnd, lang)})`
                             : ''}
                         </span>
                       )}
@@ -1791,63 +2057,73 @@ export function PropertyDetailPage({
                 {/* Transparent Automatic Cost Calculator */}
                 <div className="mt-4 space-y-2.5 rounded-2xl border border-stone-200/70 bg-[#FAF9F6] p-4 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200/70 pb-2">
-                    <span className="text-[11px] font-bold text-[#1E3A5F]">
-                      حاسبة التكلفة التلقائية الشفافة
+                    <span className="text-[11px] font-bold text-[#0B3954]">
+                      {isEn ? 'Transparent Auto Cost Breakdown' : 'حاسبة التكلفة التلقائية الشفافة'}
                     </span>
                     <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
-                      تحديث تلقائي فوري
+                      {isEn ? 'Live Auto-Update' : 'تحديث تلقائي فوري'}
                     </span>
                   </div>
 
                   {!isMonthlyOnly && (
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-[11px]">
                       <span className="font-semibold text-[#6B7280]">
-                        {formatArabicDate(checkIn)} ← {formatArabicDate(checkOut)}
+                        {formatDateLocale(checkIn, lang)} {isEn ? '→' : '←'}{' '}
+                        {formatDateLocale(checkOut, lang)}
                       </span>
-                      <strong className="text-[#1E3A5F]">
-                        {quote.nights.toLocaleString('ar-EG')}{' '}
-                        {quote.nights === 1 ? 'ليلة' : 'ليالٍ'}
+                      <strong className="text-[#0B3954]">
+                        {formatNum(quote.nights, lang)}{' '}
+                        {isEn
+                          ? quote.nights === 1
+                            ? 'night'
+                            : 'nights'
+                          : quote.nights === 1
+                          ? 'ليلة'
+                          : 'ليالٍ'}
                       </strong>
                     </div>
                   )}
 
                   {isMonthlyOnly ? (
                     <div className="flex items-center justify-between text-[#1F2937]">
-                      <span>الإيجار الشهري المعلن</span>
-                      <strong>{formatEGP(quote.subtotal)}</strong>
+                      <span>{isEn ? 'Listed Monthly Rent' : 'الإيجار الشهري المعلن'}</span>
+                      <strong>{formatCurrency(quote.subtotal, lang)}</strong>
                     </div>
                   ) : quote.hasDynamicPricing ? (
                     <div className="space-y-1.5 text-[#4B5563]">
                       {quote.regularNightsCount > 0 && (
                         <div className="flex items-center justify-between">
                           <span>
-                            {formatEGP(quote.unitPrice)} ×{' '}
-                            {quote.regularNightsCount.toLocaleString('ar-EG')} ليالٍ عادية
+                            {formatCurrency(quote.unitPrice, lang)} ×{' '}
+                            {formatNum(quote.regularNightsCount, lang)}{' '}
+                            {isEn ? 'regular nights' : 'ليالٍ عادية'}
                           </span>
                           <strong className="text-[#1F2937]">
-                            {formatEGP(quote.unitPrice * quote.regularNightsCount)}
+                            {formatCurrency(quote.unitPrice * quote.regularNightsCount, lang)}
                           </strong>
                         </div>
                       )}
                       {quote.weekendNightsCount > 0 && chalet.weekendPrice && (
                         <div className="flex items-center justify-between text-[#9A7B4F]">
                           <span>
-                            {formatEGP(chalet.weekendPrice)} ×{' '}
-                            {quote.weekendNightsCount.toLocaleString('ar-EG')} ليالي ويك إند
+                            {formatCurrency(chalet.weekendPrice, lang)} ×{' '}
+                            {formatNum(quote.weekendNightsCount, lang)}{' '}
+                            {isEn ? 'weekend nights' : 'ليالي ويك إند'}
                           </span>
                           <strong>
-                            {formatEGP(chalet.weekendPrice * quote.weekendNightsCount)}
+                            {formatCurrency(chalet.weekendPrice * quote.weekendNightsCount, lang)}
                           </strong>
                         </div>
                       )}
                       {quote.seasonalNightsCount > 0 && chalet.seasonalPrice && (
                         <div className="flex items-center justify-between text-amber-800">
                           <span>
-                            {formatEGP(chalet.seasonalPrice)} ×{' '}
-                            {quote.seasonalNightsCount.toLocaleString('ar-EG')} ليالي موسم
+                            {formatCurrency(chalet.seasonalPrice, lang)} ×{' '}
+                            {formatNum(quote.seasonalNightsCount, lang)}{' '}
+                            {isEn ? 'seasonal nights' : 'ليالي موسم'}
                           </span>
                           <strong>
-                            {formatEGP(chalet.seasonalPrice * quote.seasonalNightsCount)}
+                            {formatCurrency(chalet.seasonalPrice * quote.seasonalNightsCount, lang)}
                           </strong>
                         </div>
                       )}
@@ -1855,10 +2131,16 @@ export function PropertyDetailPage({
                   ) : (
                     <div className="flex items-center justify-between text-[#4B5563]">
                       <span>
-                        {formatEGP(quote.unitPrice)} × {quote.nights.toLocaleString('ar-EG')}{' '}
-                        {quote.nights === 1 ? 'ليلة' : 'ليالٍ'}
+                        {formatCurrency(quote.unitPrice, lang)} × {formatNum(quote.nights, lang)}{' '}
+                        {isEn
+                          ? quote.nights === 1
+                            ? 'night'
+                            : 'nights'
+                          : quote.nights === 1
+                          ? 'ليلة'
+                          : 'ليالٍ'}
                       </span>
-                      <strong className="text-[#1F2937]">{formatEGP(quote.subtotal)}</strong>
+                      <strong className="text-[#1F2937]">{formatCurrency(quote.subtotal, lang)}</strong>
                     </div>
                   )}
 
@@ -1868,7 +2150,7 @@ export function PropertyDetailPage({
                         type="button"
                         onClick={() => setShowNightlyDetails((prev) => !prev)}
                         aria-expanded={showNightlyDetails}
-                        className="inline-flex items-center gap-1 text-[11px] font-bold text-[#1E3A5F] hover:underline"
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0B3954] hover:underline"
                       >
                         {showNightlyDetails ? (
                           <ChevronUp className="h-3.5 w-3.5" />
@@ -1877,35 +2159,53 @@ export function PropertyDetailPage({
                         )}
                         <span>
                           {showNightlyDetails
-                            ? 'إخفاء تفصيل سعر كل ليلة'
-                            : `عرض تفصيل سعر كل ليلة (${quote.nightlyRates.length.toLocaleString('ar-EG')})`}
+                            ? isEn
+                              ? 'Hide nightly rate breakdown'
+                              : 'إخفاء تفصيل سعر كل ليلة'
+                            : isEn
+                            ? `Show nightly rate breakdown (${formatNum(quote.nightlyRates.length, lang)})`
+                            : `عرض تفصيل سعر كل ليلة (${formatNum(quote.nightlyRates.length, lang)})`}
                         </span>
                       </button>
 
                       {showNightlyDetails && (
                         <div className="mt-2 max-h-44 space-y-1 overflow-y-auto rounded-xl border border-stone-200/70 bg-white p-2.5">
-                          {quote.nightlyRates.map((night) => (
-                            <div
-                              key={night.dateIso}
-                              className="flex items-center justify-between gap-2 border-b border-stone-100 py-1 text-[11px] last:border-b-0"
-                            >
-                              <span className="text-[#4B5563]">
-                                {night.weekdayName} {night.arabicDate}
-                                <span
-                                  className={`mr-1.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                                    night.rateType === 'seasonal'
-                                      ? 'bg-amber-50 text-amber-800'
-                                      : night.rateType === 'weekend'
-                                      ? 'bg-[#FAF6F0] text-[#9A7B4F]'
-                                      : 'bg-stone-100 text-[#6B7280]'
-                                  }`}
-                                >
-                                  {night.rateLabel}
+                          {quote.nightlyRates.map((night) => {
+                            const rateTypeBadge = isEn
+                              ? night.rateType === 'seasonal'
+                                ? 'Seasonal'
+                                : night.rateType === 'weekend'
+                                ? 'Weekend'
+                                : 'Regular'
+                              : night.rateLabel;
+                            const nightLabel = isEn
+                              ? formatDateLocale(night.dateIso, lang)
+                              : `${night.weekdayName} ${night.arabicDate}`;
+                            return (
+                              <div
+                                key={night.dateIso}
+                                className="flex items-center justify-between gap-2 border-b border-stone-100 py-1 text-[11px] last:border-b-0"
+                              >
+                                <span className="text-[#4B5563]">
+                                  {nightLabel}
+                                  <span
+                                    className={`ms-1.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                                      night.rateType === 'seasonal'
+                                        ? 'bg-amber-50 text-amber-800'
+                                        : night.rateType === 'weekend'
+                                        ? 'bg-[#FAF6F0] text-[#9A7B4F]'
+                                        : 'bg-stone-100 text-[#6B7280]'
+                                    }`}
+                                  >
+                                    {rateTypeBadge}
+                                  </span>
                                 </span>
-                              </span>
-                              <strong className="text-[#1E3A5F]">{formatEGP(night.price)}</strong>
-                            </div>
-                          ))}
+                                <strong className="text-[#0B3954]">
+                                  {formatCurrency(night.price, lang)}
+                                </strong>
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -1913,41 +2213,57 @@ export function PropertyDetailPage({
 
                   {quote.cleaningFee > 0 && (
                     <div className="flex items-center justify-between text-[#6B7280]">
-                      <span>رسوم النظافة والتجهيز:</span>
-                      <strong className="text-[#1F2937]">{formatEGP(quote.cleaningFee)}</strong>
+                      <span>{isEn ? 'Cleaning & Prep Fee:' : 'رسوم النظافة والتجهيز:'}</span>
+                      <strong className="text-[#1F2937]">
+                        {formatCurrency(quote.cleaningFee, lang)}
+                      </strong>
                     </div>
                   )}
 
                   {quote.securityDeposit > 0 && (
                     <div className="flex items-center justify-between text-[#6B7280]">
-                      <span>التأمين المسترد عند الاستلام:</span>
+                      <span>
+                        {isEn ? 'Refundable Security Deposit:' : 'التأمين المسترد عند الاستلام:'}
+                      </span>
                       <strong className="text-emerald-700">
-                        {formatEGP(quote.securityDeposit)} (مسترد)
+                        {formatCurrency(quote.securityDeposit, lang)} ({isEn ? 'Refundable' : 'مسترد'})
                       </strong>
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between border-t border-stone-200/70 pt-2 text-[#1E3A5F]">
+                  <div className="flex items-center justify-between border-t border-stone-200/70 pt-2 text-[#0B3954]">
                     <span className="font-bold">
-                      {isMonthlyOnly ? 'الإجمالي الشهري التقديري' : 'الإجمالي التقديري للإقامة'}
+                      {isMonthlyOnly
+                        ? isEn
+                          ? 'Estimated Monthly Total'
+                          : 'الإجمالي الشهري التقديري'
+                        : isEn
+                        ? 'Estimated Stay Total'
+                        : 'الإجمالي التقديري للإقامة'}
                     </span>
                     <strong className="text-base font-extrabold">
-                      {formatEGP(quote.estimatedTotalWithFees)}
+                      {formatCurrency(quote.estimatedTotalWithFees, lang)}
                     </strong>
                   </div>
 
                   <div className="flex items-center justify-between text-[#6B7280]">
-                    <span>جدية الحجز (العربون):</span>
+                    <span>{isEn ? 'Booking Deposit:' : 'جدية الحجز (العربون):'}</span>
                     <strong className="text-[#1F2937]">
                       {quote.hasInformationalDeposit
-                        ? quote.depositDisplayText
+                        ? isEn
+                          ? formatCurrency(quote.depositAmount, lang)
+                          : quote.depositDisplayText
+                        : isEn
+                        ? 'Agreed upon contact'
                         : 'تُحدد عند الاتفاق'}
                     </strong>
                   </div>
 
                   {!isMonthlyOnly && (
                     <p className="rounded-xl bg-white px-3 py-2 text-[11px] leading-relaxed text-[#6B7280]">
-                      تنويه: قد يختلف سعر الليلة بين أيام الأسبوع والويك إند (الخميس والجمعة) والمواسم والأعياد الرسمية؛ يتم احتساب السعر الدقيق تلقائياً فور تغيير التواريخ.
+                      {isEn
+                        ? 'Note: Nightly rates may vary across weekdays, weekends (Thu/Fri), and official holidays; the exact total updates automatically when dates change.'
+                        : 'تنويه: قد يختلف سعر الليلة بين أيام الأسبوع والويك إند (الخميس والجمعة) والمواسم والأعياد الرسمية؛ يتم احتساب السعر الدقيق تلقائياً فور تغيير التواريخ.'}
                     </p>
                   )}
                 </div>
@@ -1955,22 +2271,25 @@ export function PropertyDetailPage({
                 {!isMonthlyOnly && (
                   <div
                     data-testid="group-split-cost-box"
-                    className="mt-3 rounded-2xl border border-[#C5A880]/70 bg-[#FAF6F0] p-3.5 text-xs"
+                    className="mt-3 rounded-2xl border border-[#D4A373]/70 bg-[#FAF6F0] p-3.5 text-xs"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <span className="block text-[11px] font-bold text-[#1E3A5F]">
-                          نصيب الفرد في الليلة ({splitCost.groupSize.toLocaleString('ar-EG')} أفراد)
+                        <span className="block text-[11px] font-bold text-[#0B3954]">
+                          {isEn
+                            ? `Per-Guest Nightly Share (${formatNum(splitCost.groupSize, lang)} guests)`
+                            : `نصيب الفرد في الليلة (${formatNum(splitCost.groupSize, lang)} أفراد)`}
                         </span>
                         <span className="text-[11px] text-[#6B7280]">
-                          إجمالي الفرد لكامل الإقامة:{' '}
+                          {isEn ? 'Per guest full stay:' : 'إجمالي الفرد لكامل الإقامة:'}{' '}
                           <strong className="text-[#1F2937]">
-                            {formatEGP(splitCost.perPersonTotal)}
+                            {formatCurrency(splitCost.perPersonTotal, lang)}
                           </strong>
                         </span>
                       </div>
-                      <strong className="rounded-xl bg-white px-3 py-1.5 text-sm font-extrabold text-[#1E3A5F] shadow-2xs">
-                        {formatEGP(splitCost.perPersonPerNight)} / فرد
+                      <strong className="rounded-xl bg-white px-3 py-1.5 text-sm font-extrabold text-[#0B3954] shadow-2xs">
+                        {formatCurrency(splitCost.perPersonPerNight, lang)} /{' '}
+                        {isEn ? 'guest' : 'فرد'}
                       </strong>
                     </div>
 
@@ -1982,7 +2301,9 @@ export function PropertyDetailPage({
                         className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-3 py-1.5 text-[11px] font-bold text-emerald-800 transition hover:bg-emerald-50"
                       >
                         <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
-                        <span>أرسل تصويت الجروب على واتساب</span>
+                        <span>
+                          {isEn ? 'Send Group Poll on WhatsApp' : 'أرسل تصويت الجروب على واتساب'}
+                        </span>
                       </a>
                       <button
                         type="button"
@@ -1991,14 +2312,22 @@ export function PropertyDetailPage({
                           setGroupPollCopied(true);
                           window.setTimeout(() => setGroupPollCopied(false), 2200);
                         }}
-                        className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
+                        className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-[11px] font-bold text-[#0B3954] hover:bg-stone-50"
                       >
                         {groupPollCopied ? (
                           <Check className="h-3.5 w-3.5 text-emerald-600" />
                         ) : (
-                          <Copy className="h-3.5 w-3.5 text-[#C5A880]" />
+                          <Copy className="h-3.5 w-3.5 text-[#D4A373]" />
                         )}
-                        <span>{groupPollCopied ? 'تم النسخ' : 'نسخ التصويت'}</span>
+                        <span>
+                          {groupPollCopied
+                            ? isEn
+                              ? 'Copied'
+                              : 'تم النسخ'
+                            : isEn
+                            ? 'Copy Poll'
+                            : 'نسخ التصويت'}
+                        </span>
                       </button>
                     </div>
                   </div>
@@ -2011,10 +2340,14 @@ export function PropertyDetailPage({
                         <Lock className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
                         <div>
                           <span className="block font-bold text-emerald-950">
-                            حجز مبدئي محمي ٢٤ ساعة (بدون تحويل مقدم)
+                            {isEn
+                              ? '24h Protected Hold (Zero Upfront Payment)'
+                              : 'حجز مبدئي محمي ٢٤ ساعة (بدون تحويل مقدم)'}
                           </span>
                           <span className="text-[11px] text-emerald-800">
-                            متاح لهذه الوحدة لأنها تابعة لمعلن موثّق.
+                            {isEn
+                              ? 'Available for this listing because it belongs to a verified advertiser.'
+                              : 'متاح لهذه الوحدة لأنها تابعة لمعلن موثّق.'}
                           </span>
                         </div>
                       </div>
@@ -2028,13 +2361,26 @@ export function PropertyDetailPage({
                             : 'border border-emerald-300 bg-white text-emerald-900 hover:bg-emerald-100'
                         }`}
                       >
-                        {isHold24hMode ? 'مفعّل ✓' : 'تفعيل ٢٤ ساعة'}
+                        {isHold24hMode
+                          ? isEn
+                            ? 'Enabled ✓'
+                            : 'مفعّل ✓'
+                          : isEn
+                          ? 'Enable 24h Hold'
+                          : 'تفعيل ٢٤ ساعة'}
                       </button>
                     </div>
 
                     {isHold24hMode && (
                       <ul className="mt-2.5 space-y-1 border-t border-emerald-200/80 pt-2 text-[11px] text-emerald-900">
-                        {get24hHoldProtectionSteps().map((step, idx) => (
+                        {(isEn
+                          ? [
+                              'Locks your selected dates for 24 hours with zero upfront money transfer.',
+                              'Do not send any deposit before contacting the verified host on WhatsApp and reviewing details.',
+                              'Track remaining confirmation time anytime from your "My Bookings" page.',
+                            ]
+                          : get24hHoldProtectionSteps()
+                        ).map((step, idx) => (
                           <li key={idx} className="flex items-start gap-1.5">
                             <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-emerald-700" />
                             <span>{step}</span>
@@ -2049,14 +2395,20 @@ export function PropertyDetailPage({
                   type="button"
                   disabled={hasBlockedConflict || loadingServerQuote}
                   onClick={() => void handleProceedToReview()}
-                  className="mt-4 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#1E3A5F] px-4 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-[#172E4D] disabled:opacity-60"
+                  className="mt-4 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#0B3954] px-4 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-[#082A3E] disabled:opacity-60"
                 >
                   {loadingServerQuote && <RefreshCw className="h-4 w-4 animate-spin" />}
                   <span>
                     {loadingServerQuote
-                      ? 'جاري مراجعة السعر والتوافر...'
+                      ? isEn
+                        ? 'Checking rate & availability...'
+                        : 'جاري مراجعة السعر والتوافر...'
                       : isHold24hMode
-                      ? 'متابعة طلب الحجز المبدئي (٢٤ ساعة)'
+                      ? isEn
+                        ? 'Continue 24h Protected Hold Request'
+                        : 'متابعة طلب الحجز المبدئي (٢٤ ساعة)'
+                      : isEn
+                      ? 'Next Step: Review Price & Terms'
                       : 'الخطوة التالية: مراجعة السعر والشروط'}
                   </span>
                 </button>
@@ -2065,77 +2417,90 @@ export function PropertyDetailPage({
 
             {bookingStep === 2 && (
               <div className="mt-4 space-y-4">
-                <div className="rounded-2xl border border-stone-200/70 bg-[#FAF9F6] p-4 text-xs space-y-2.5">
+                <div className="space-y-2.5 rounded-2xl border border-stone-200/70 bg-[#FAF9F6] p-4 text-xs">
                   <div className="flex items-center justify-between border-b border-stone-200/70 pb-2">
-                    <span className="font-bold text-[#1E3A5F]">ملخص السعر النهائي المعتمد</span>
+                    <span className="font-bold text-[#0B3954]">
+                      {isEn ? 'Verified Final Price Summary' : 'ملخص السعر النهائي المعتمد'}
+                    </span>
                     <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
-                      محتسب من الخادم
+                      {isEn ? 'Server Calculated' : 'محتسب من الخادم'}
                     </span>
                   </div>
 
                   <div className="flex items-center justify-between text-[#6B7280]">
-                    <span>التواريخ:</span>
+                    <span>{isEn ? 'Dates:' : 'التواريخ:'}</span>
                     <span className="font-bold text-[#1F2937]">
-                      {formatArabicDate(checkIn)} ←{' '}
-                      {formatArabicDate(isMonthlyOnly ? addDaysIso(checkIn, 30) : checkOut)}
+                      {formatDateLocale(checkIn, lang)} {isEn ? '→' : '←'}{' '}
+                      {formatDateLocale(isMonthlyOnly ? addDaysIso(checkIn, 30) : checkOut, lang)}
                     </span>
                   </div>
 
                   {!isMonthlyOnly && (
                     <div className="flex items-center justify-between text-[#6B7280]">
-                      <span>عدد الضيوف:</span>
+                      <span>{isEn ? 'Guests:' : 'عدد الضيوف:'}</span>
                       <span className="font-bold text-[#1F2937]">
-                        {guests.toLocaleString('ar-EG')} أفراد
+                        {formatNum(guests, lang)} {isEn ? 'guests' : 'أفراد'}
                       </span>
                     </div>
                   )}
 
                   <div className="flex items-center justify-between text-[#6B7280]">
-                    <span>الإجمالي النهائي:</span>
-                    <strong className="text-base text-[#1E3A5F]">
-                      {formatEGP(serverQuote?.totalPrice ?? quote.subtotal)}
+                    <span>{isEn ? 'Final Total:' : 'الإجمالي النهائي:'}</span>
+                    <strong className="text-base text-[#0B3954]">
+                      {formatCurrency(serverQuote?.totalPrice ?? quote.subtotal, lang)}
                     </strong>
                   </div>
 
                   <div className="flex items-center justify-between text-[#6B7280]">
-                    <span>جدية الحجز (العربون):</span>
+                    <span>{isEn ? 'Booking Deposit:' : 'جدية الحجز (العربون):'}</span>
                     <strong className="text-[#1F2937]">
-                      {formatEGP(serverQuote?.depositAmount ?? quote.depositAmount)}
+                      {formatCurrency(serverQuote?.depositAmount ?? quote.depositAmount, lang)}
                     </strong>
                   </div>
 
                   <div className="flex items-center justify-between text-[#6B7280]">
-                    <span>المتبقي عند الاستلام:</span>
+                    <span>{isEn ? 'Balance at Check-in:' : 'المتبقي عند الاستلام:'}</span>
                     <strong className="text-[#1F2937]">
-                      {formatEGP(
+                      {formatCurrency(
                         serverQuote?.remainingAmount ??
-                          Math.max(0, quote.subtotal - quote.depositAmount)
+                          Math.max(0, quote.subtotal - quote.depositAmount),
+                        lang
                       )}
                     </strong>
                   </div>
                 </div>
 
                 {/* Check-in / Check-out & Cancellation Policy */}
-                <div className="rounded-2xl border border-[#C5A880]/70 bg-[#FAF6F0] p-4 text-xs space-y-2">
-                  <div className="font-bold text-[#1E3A5F]">مواعيد الدخول والخروج وسياسة الإلغاء</div>
+                <div className="space-y-2 rounded-2xl border border-[#D4A373]/70 bg-[#FAF6F0] p-4 text-xs">
+                  <div className="font-bold text-[#0B3954]">
+                    {isEn
+                      ? 'Check-in / Check-out & Cancellation Policy'
+                      : 'مواعيد الدخول والخروج وسياسة الإلغاء'}
+                  </div>
                   <div className="grid grid-cols-2 gap-2 text-[11px]">
                     <div className="rounded-xl bg-white p-2.5">
-                      <span className="block text-[#6B7280]">موعد الدخول</span>
-                      <strong className="text-[#1E3A5F]">
-                        {serverQuote?.checkinTime ?? '١٤:٠٠ (٢:٠٠ عصراً)'}
+                      <span className="block text-[#6B7280]">
+                        {isEn ? 'Check-in Time' : 'موعد الدخول'}
+                      </span>
+                      <strong className="text-[#0B3954]">
+                        {serverQuote?.checkinTime ?? (isEn ? '14:00 (2:00 PM)' : '١٤:٠٠ (٢:٠٠ عصراً)')}
                       </strong>
                     </div>
                     <div className="rounded-xl bg-white p-2.5">
-                      <span className="block text-[#6B7280]">موعد الخروج</span>
-                      <strong className="text-[#1E3A5F]">
-                        {serverQuote?.checkoutTime ?? '١٢:٠٠ (١٢:٠٠ ظهراً)'}
+                      <span className="block text-[#6B7280]">
+                        {isEn ? 'Check-out Time' : 'موعد الخروج'}
+                      </span>
+                      <strong className="text-[#0B3954]">
+                        {serverQuote?.checkoutTime ?? (isEn ? '12:00 (12:00 PM)' : '١٢:٠٠ (١٢:٠٠ ظهراً)')}
                       </strong>
                     </div>
                   </div>
                   <p className="text-[11px] leading-relaxed text-[#4B5563]">
-                    <strong>سياسة الإلغاء:</strong>{' '}
+                    <strong>{isEn ? 'Cancellation Policy:' : 'سياسة الإلغاء:'}</strong>{' '}
                     {serverQuote?.cancellationPolicy ??
-                      'إلغاء مجاني قبل موعد الوصول بـ ١٠ أيام على الأقل؛ بعد ذلك يُخصم مبلغ جدية الحجز (إن وُجد).'}
+                      (isEn
+                        ? 'Free cancellation up to 10 days before check-in; afterwards the booking deposit (if any) applies.'
+                        : 'إلغاء مجاني قبل موعد الوصول بـ ١٠ أيام على الأقل؛ بعد ذلك يُخصم مبلغ جدية الحجز (إن وُجد).')}
                   </p>
                 </div>
 
@@ -2147,24 +2512,30 @@ export function PropertyDetailPage({
                       setPolicyAccepted(e.target.checked);
                       setBookingSubmitError('');
                     }}
-                    className="mt-0.5 h-4 w-4 rounded accent-[#1E3A5F]"
+                    className="mt-0.5 h-4 w-4 rounded accent-[#0B3954]"
                   />
                   <span className="font-semibold leading-relaxed text-[#1F2937]">
-                    أقر بقراءة ملخص السعر ومواعيد الدخول والخروج وشروط الإلغاء والموافقة عليها.
+                    {isEn
+                      ? 'I have read and accept the price breakdown, check-in/out times, and cancellation terms.'
+                      : 'أقر بقراءة ملخص السعر ومواعيد الدخول والخروج وشروط الإلغاء والموافقة عليها.'}
                   </span>
                 </label>
 
                 {!isAuthenticatedUser && !chalet.isDemo && (
                   <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
-                    <p className="font-bold">يتطلب إرسال طلب الحجز الإلكتروني تسجيل الدخول أولاً.</p>
+                    <p className="font-bold">
+                      {isEn
+                        ? 'Submitting an online booking request requires signing in first.'
+                        : 'يتطلب إرسال طلب الحجز الإلكتروني تسجيل الدخول أولاً.'}
+                    </p>
                     <div className="mt-2 flex flex-wrap gap-2">
                       {onNavigate && (
                         <button
                           type="button"
                           onClick={() => onNavigate('bookings')}
-                          className="min-h-[38px] rounded-lg bg-[#1E3A5F] px-3 py-1.5 text-xs font-bold text-white"
+                          className="min-h-[38px] rounded-lg bg-[#0B3954] px-3 py-1.5 text-xs font-bold text-white"
                         >
-                          تسجيل الدخول / حسابي
+                          {isEn ? 'Sign In / My Account' : 'تسجيل الدخول / حسابي'}
                         </button>
                       )}
                     </div>
@@ -2185,18 +2556,26 @@ export function PropertyDetailPage({
                   <button
                     type="button"
                     onClick={() => setBookingStep(1)}
-                    className="min-h-[46px] flex-1 rounded-xl border border-stone-200/80 bg-white px-4 py-2.5 text-xs font-bold text-[#1E3A5F] hover:bg-[#FAF9F6]"
+                    className="min-h-[46px] flex-1 rounded-xl border border-stone-200/80 bg-white px-4 py-2.5 text-xs font-bold text-[#0B3954] hover:bg-[#FAF9F6]"
                   >
-                    تعديل البيانات
+                    {isEn ? 'Edit Details' : 'تعديل البيانات'}
                   </button>
                   <button
                     type="button"
                     disabled={submittingBooking}
                     onClick={() => void handleConfirmBookingRequest()}
-                    className="inline-flex min-h-[46px] flex-[2] items-center justify-center gap-2 rounded-xl bg-[#1E3A5F] px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-[#172E4D] disabled:opacity-60"
+                    className="inline-flex min-h-[46px] flex-[2] items-center justify-center gap-2 rounded-xl bg-[#0B3954] px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-[#082A3E] disabled:opacity-60"
                   >
                     {submittingBooking && <RefreshCw className="h-4 w-4 animate-spin" />}
-                    <span>{submittingBooking ? 'جاري التأكيد...' : 'تأكيد وإرسال طلب الحجز'}</span>
+                    <span>
+                      {submittingBooking
+                        ? isEn
+                          ? 'Submitting...'
+                          : 'جاري التأكيد...'
+                        : isEn
+                        ? 'Confirm & Send Booking Request'
+                        : 'تأكيد وإرسال طلب الحجز'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -2208,35 +2587,41 @@ export function PropertyDetailPage({
                   <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-emerald-600" />
                   <div>
                     <h3 className="text-sm font-extrabold text-emerald-950">
-                      تم إرسال طلب الحجز بنجاح!
+                      {isEn ? 'Booking Request Sent Successfully!' : 'تم إرسال طلب الحجز بنجاح!'}
                     </h3>
                     <p className="mt-1 text-emerald-900">
-                      رقم الحجز: <strong dir="ltr">{confirmedBooking.id}</strong> — الحالة:{' '}
-                      <span className="rounded-full bg-white px-2 py-0.5 font-bold text-[#1E3A5F]">
-                        قيد المراجعة
+                      {isEn ? 'Booking Ref:' : 'رقم الحجز:'}{' '}
+                      <strong dir="ltr">{confirmedBooking.id}</strong> —{' '}
+                      {isEn ? 'Status:' : 'الحالة:'}{' '}
+                      <span className="rounded-full bg-white px-2 py-0.5 font-bold text-[#0B3954]">
+                        {isEn ? 'Under Review' : 'قيد المراجعة'}
                       </span>
                     </p>
                   </div>
                 </div>
 
-                <div className="rounded-xl bg-white p-3 space-y-1.5 text-[#1F2937]">
+                <div className="space-y-1.5 rounded-xl bg-white p-3 text-[#1F2937]">
                   <div className="flex justify-between">
-                    <span className="text-[#6B7280]">التواريخ:</span>
+                    <span className="text-[#6B7280]">{isEn ? 'Dates:' : 'التواريخ:'}</span>
                     <strong>
-                      {formatArabicDate(confirmedBooking.checkIn)} ←{' '}
-                      {formatArabicDate(confirmedBooking.checkOut)}
+                      {formatDateLocale(confirmedBooking.checkIn, lang)} {isEn ? '→' : '←'}{' '}
+                      {formatDateLocale(confirmedBooking.checkOut, lang)}
                     </strong>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-[#6B7280]">الإجمالي المعتمد:</span>
-                    <strong className="text-[#1E3A5F]">
-                      {formatEGP(confirmedBooking.totalPrice)}
+                    <span className="text-[#6B7280]">
+                      {isEn ? 'Confirmed Total:' : 'الإجمالي المعتمد:'}
+                    </span>
+                    <strong className="text-[#0B3954]">
+                      {formatCurrency(confirmedBooking.totalPrice, lang)}
                     </strong>
                   </div>
                 </div>
 
                 <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
-                  يرجى تأكيد الطلب مع المعلن عبر واتساب خلال ٣٠ دقيقة للحفاظ على أولوية التواريخ — يمكنك متابعة العداد التنازلي من صفحة «حجوزاتي».
+                  {isEn
+                    ? 'Please confirm your request with the host via WhatsApp within 30 minutes to keep date priority — track your countdown on "My Bookings".'
+                    : 'يرجى تأكيد الطلب مع المعلن عبر واتساب خلال ٣٠ دقيقة للحفاظ على أولوية التواريخ — يمكنك متابعة العداد التنازلي من صفحة «حجوزاتي».'}
                 </div>
 
                 <div className="flex flex-col gap-2">
@@ -2253,24 +2638,32 @@ export function PropertyDetailPage({
                     className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
                   >
                     <MessageCircle className="h-4 w-4" />
-                    <span>{revealingContact ? 'جاري فتح واتساب...' : 'تأكيد الحجز عبر واتساب الآن'}</span>
+                    <span>
+                      {revealingContact
+                        ? isEn
+                          ? 'Opening WhatsApp...'
+                          : 'جاري فتح واتساب...'
+                        : isEn
+                        ? 'Confirm Booking via WhatsApp Now'
+                        : 'تأكيد الحجز عبر واتساب الآن'}
+                    </span>
                   </button>
                   {onNavigate && (
                     <button
                       type="button"
                       onClick={() => onNavigate('bookings')}
-                      className="min-h-[44px] w-full rounded-xl bg-[#1E3A5F] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#172E4D]"
+                      className="min-h-[44px] w-full rounded-xl bg-[#0B3954] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#082A3E]"
                     >
-                      عرض تفاصيل الحجز في «حجوزاتي»
+                      {isEn ? 'View Booking in "My Bookings"' : 'عرض تفاصيل الحجز في «حجوزاتي»'}
                     </button>
                   )}
                   {onOpenSupport && (
                     <button
                       type="button"
                       onClick={() => onOpenSupport(confirmedBooking.id)}
-                      className="min-h-[42px] w-full rounded-xl border border-stone-200 bg-white px-4 py-2 text-xs font-bold text-[#1E3A5F] hover:bg-[#FAF9F6]"
+                      className="min-h-[42px] w-full rounded-xl border border-stone-200 bg-white px-4 py-2 text-xs font-bold text-[#0B3954] hover:bg-[#FAF9F6]"
                     >
-                      طلب مساعدة أو تعديل لهذا الحجز
+                      {isEn ? 'Request Help or Modification' : 'طلب مساعدة أو تعديل لهذا الحجز'}
                     </button>
                   )}
                 </div>
@@ -2282,31 +2675,35 @@ export function PropertyDetailPage({
               className={`mt-5 rounded-2xl border p-4 text-xs leading-relaxed ${
                 isBroker
                   ? 'border-amber-400 bg-amber-50 text-amber-950 shadow-xs'
-                  : 'border-[#C5A880] bg-[#FAF6F0] text-[#1F2937]'
+                  : 'border-[#D4A373] bg-[#FAF6F0] text-[#1F2937]'
               }`}
               role="note"
             >
               <div className="flex items-start gap-2.5">
                 <ShieldAlert
                   className={`mt-0.5 h-5 w-5 shrink-0 ${
-                    isBroker ? 'text-amber-700' : 'text-[#1E3A5F]'
+                    isBroker ? 'text-amber-700' : 'text-[#0B3954]'
                   }`}
                 />
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-extrabold text-[#1E3A5F]">
-                      تنبيه أمني قبل التواصل أو الدفع
+                    <span className="text-xs font-extrabold text-[#0B3954]">
+                      {isEn ? 'Safety Notice Before Contact or Payment' : 'تنبيه أمني قبل التواصل أو الدفع'}
                     </span>
                     {isBroker && (
                       <span className="rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-950">
-                        معلن: مكتب / وسيط
+                        {isEn ? 'Advertiser: Broker / Agency' : 'معلن: مكتب / وسيط'}
                       </span>
                     )}
                   </div>
-                  <p className="font-semibold leading-relaxed">{EXACT_RENTER_SECURITY_WARNING}</p>
+                  <p className="font-semibold leading-relaxed">
+                    {isEn ? EXACT_RENTER_SECURITY_WARNING_EN : EXACT_RENTER_SECURITY_WARNING}
+                  </p>
                   {isBroker && (
                     <p className="rounded-xl border border-amber-300 bg-white px-3 py-2 text-[11px] font-bold text-amber-950">
-                      تحذير خاص بالوسيط: هذا الإعلان مقدم من مكتب / وسيط عقاري — لا تحوّل أي عربون قبل المعاينة الفعلية للوحدة، ومراجعة إثبات الشخصية والتفويض الرسمي، والاتفاق على كافة الشروط عبر واتساب أولاً.
+                      {isEn
+                        ? 'Broker Warning: This listing is managed by a real estate broker/agency — do not transfer any deposit before inspecting the property, verifying ID & owner authorization, and agreeing on all terms on WhatsApp.'
+                        : 'تحذير خاص بالوسيط: هذا الإعلان مقدم من مكتب / وسيط عقاري — لا تحوّل أي عربون قبل المعاينة الفعلية للوحدة، ومراجعة إثبات الشخصية والتفويض الرسمي، والاتفاق على كافة الشروط عبر واتساب أولاً.'}
                     </p>
                   )}
                 </div>
@@ -2332,16 +2729,18 @@ export function PropertyDetailPage({
                   className="flex min-h-[48px] w-full cursor-not-allowed items-center justify-center gap-2 rounded-xl bg-stone-200 px-4 py-3 text-sm font-bold text-[#6B7280]"
                 >
                   <MessageCircle className="h-5 w-5" />
-                  <span>يرجى اختيار تواريخ متاحة أولاً</span>
+                  <span>
+                    {isEn ? 'Please choose available dates first' : 'يرجى اختيار تواريخ متاحة أولاً'}
+                  </span>
                 </button>
               ) : hasRevealedPhone ? (
                 <div className="space-y-2.5 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="inline-flex items-center gap-1.5 font-bold text-emerald-900">
                       <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                      تم كشف رقم المعلن بنجاح
+                      {isEn ? 'Advertiser Phone Revealed' : 'تم كشف رقم المعلن بنجاح'}
                     </span>
-                    <strong dir="ltr" className="text-sm font-extrabold text-[#1E3A5F]">
+                    <strong dir="ltr" className="text-sm font-extrabold text-[#0B3954]">
                       {effectivePhone}
                     </strong>
                   </div>
@@ -2353,16 +2752,21 @@ export function PropertyDetailPage({
                     className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-emerald-700"
                   >
                     <MessageCircle className="h-5 w-5" />
-                    <span>تواصل عبر واتساب (رسالة جاهزة بالتواريخ)</span>
+                    <span>
+                      {isEn
+                        ? 'Chat on WhatsApp (Pre-filled Dates)'
+                        : 'تواصل عبر واتساب (رسالة جاهزة بالتواريخ)'}
+                    </span>
                   </a>
 
                   <a
                     href={`tel:${effectivePhone}`}
-                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-stone-200/80 bg-white px-4 py-2.5 text-xs font-bold text-[#1E3A5F] transition hover:bg-[#FAF9F6]"
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-stone-200/80 bg-white px-4 py-2.5 text-xs font-bold text-[#0B3954] transition hover:bg-[#FAF9F6]"
                   >
-                    <Phone className="h-4 w-4 text-[#C5A880]" />
+                    <Phone className="h-4 w-4 text-[#D4A373]" />
                     <span>
-                      اتصال هاتفي مباشر (<span dir="ltr">{effectivePhone}</span>)
+                      {isEn ? 'Direct Phone Call' : 'اتصال هاتفي مباشر'} (
+                      <span dir="ltr">{effectivePhone}</span>)
                     </span>
                   </a>
                 </div>
@@ -2372,16 +2776,20 @@ export function PropertyDetailPage({
                     type="button"
                     disabled={revealingContact}
                     onClick={() => void handleRevealPhoneOnly()}
-                    className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#1E3A5F] px-4 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-[#172E4D] disabled:opacity-60"
+                    className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#0B3954] px-4 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-[#082A3E] disabled:opacity-60"
                   >
                     {revealingContact ? (
                       <RefreshCw className="h-5 w-5 animate-spin" />
                     ) : (
-                      <Phone className="h-5 w-5 text-[#C5A880]" />
+                      <Phone className="h-5 w-5 text-[#D4A373]" />
                     )}
                     <span>
                       {revealingContact
-                        ? 'جاري كشف رقم المعلن...'
+                        ? isEn
+                          ? 'Revealing phone number...'
+                          : 'جاري كشف رقم المعلن...'
+                        : isEn
+                        ? 'Reveal Phone & Chat on WhatsApp'
                         : 'كشف رقم هاتف المعلن والتواصل عبر واتساب'}
                     </span>
                   </button>
@@ -2393,13 +2801,17 @@ export function PropertyDetailPage({
                     className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-600 bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-60"
                   >
                     <MessageCircle className="h-4 w-4" />
-                    <span>فتح واتساب مباشرة برسالة استفسار جاهزة</span>
+                    <span>
+                      {isEn
+                        ? 'Open WhatsApp Directly with Pre-filled Inquiry'
+                        : 'فتح واتساب مباشرة برسالة استفسار جاهزة'}
+                    </span>
                   </button>
                 </>
               )}
 
               {/* Live Video Tour 5-Minute Request */}
-              <div className="rounded-2xl border border-[#C5A880]/70 bg-[#FAF6F0]/70 p-3">
+              <div className="rounded-2xl border border-[#D4A373]/70 bg-[#FAF6F0]/70 p-3">
                 <button
                   type="button"
                   data-testid="video-tour-request-button"
@@ -2408,24 +2820,30 @@ export function PropertyDetailPage({
                     setVideoTourSuccess('');
                     setIsVideoTourOpen((prev) => !prev);
                   }}
-                  className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[#1E3A5F]/20 bg-white px-4 py-2 text-xs font-bold text-[#1E3A5F] shadow-2xs transition hover:border-[#1E3A5F] hover:bg-[#FAF9F6]"
+                  className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[#0B3954]/20 bg-white px-4 py-2 text-xs font-bold text-[#0B3954] shadow-2xs transition hover:border-[#0B3954] hover:bg-[#FAF9F6]"
                 >
-                  <Video className="h-4 w-4 text-[#C5A880]" />
-                  <span>طلب معاينة فيديو مباشرة (5 دقائق)</span>
+                  <Video className="h-4 w-4 text-[#D4A373]" />
+                  <span>
+                    {isEn
+                      ? 'Request Live 5-Min Video Tour'
+                      : 'طلب معاينة فيديو مباشرة (5 دقائق)'}
+                  </span>
                 </button>
 
                 {isVideoTourOpen && (
                   <form onSubmit={handleSubmitVideoTour} className="mt-3 space-y-2.5 text-xs">
                     <p className="text-[11px] leading-relaxed text-[#4B5563]">
-                      احجز مكالمة فيديو سريعة (٥ دقائق) لمعاينة الوحدة على الطبيعة عبر واتساب قبل التحويل.
+                      {isEn
+                        ? 'Schedule a quick 5-minute WhatsApp video walkthrough to inspect the unit live before paying.'
+                        : 'احجز مكالمة فيديو سريعة (٥ دقائق) لمعاينة الوحدة على الطبيعة عبر واتساب قبل التحويل.'}
                     </p>
                     <input
                       type="text"
                       required
                       value={videoTourName || guestName}
                       onChange={(e) => setVideoTourName(e.target.value)}
-                      placeholder="اسمك الكامل"
-                      className="h-9 w-full rounded-lg border border-stone-200 bg-white px-3 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                      placeholder={isEn ? 'Your full name' : 'اسمك الكامل'}
+                      className="h-9 w-full rounded-lg border border-stone-200 bg-white px-3 text-xs text-[#1F2937] focus:border-[#0B3954] focus:outline-none"
                     />
                     <input
                       type="tel"
@@ -2434,12 +2852,12 @@ export function PropertyDetailPage({
                       value={videoTourPhone || guestPhone}
                       onChange={(e) => setVideoTourPhone(e.target.value)}
                       placeholder="01012345678"
-                      className="h-9 w-full rounded-lg border border-stone-200 bg-white px-3 text-left text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                      className="h-9 w-full rounded-lg border border-stone-200 bg-white px-3 text-left text-xs text-[#1F2937] focus:border-[#0B3954] focus:outline-none"
                     />
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <div>
                         <label className="mb-1 block text-[10px] font-bold text-[#6B7280]">
-                          اليوم المفضل
+                          {isEn ? 'Preferred Date' : 'اليوم المفضل'}
                         </label>
                         <input
                           type="date"
@@ -2447,22 +2865,30 @@ export function PropertyDetailPage({
                           min={todayIso}
                           value={videoTourDate}
                           onChange={(e) => setVideoTourDate(e.target.value)}
-                          className="h-9 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                          className="h-9 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:outline-none"
                         />
                       </div>
                       <div>
                         <label className="mb-1 block text-[10px] font-bold text-[#6B7280]">
-                          الفترة / الساعة
+                          {isEn ? 'Time Slot' : 'الفترة / الساعة'}
                         </label>
                         <select
                           value={videoTourSlot}
                           onChange={(e) => setVideoTourSlot(e.target.value)}
-                          className="h-9 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                          className="h-9 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:outline-none"
                         >
-                          <option value="١١:٠٠ ص - ٢:٠٠ م">١١:٠٠ ص - ٢:٠٠ م</option>
-                          <option value="٢:٠٠ م - ٥:٠٠ م">٢:٠٠ م - ٥:٠٠ م</option>
-                          <option value="٥:٠٠ م - ٨:٠٠ م">٥:٠٠ م - ٨:٠٠ م</option>
-                          <option value="في أقرب وقت متاح">في أقرب وقت متاح</option>
+                          <option value="١١:٠٠ ص - ٢:٠٠ م">
+                            {isEn ? '11:00 AM - 2:00 PM' : '١١:٠٠ ص - ٢:٠٠ م'}
+                          </option>
+                          <option value="٢:٠٠ م - ٥:٠٠ م">
+                            {isEn ? '2:00 PM - 5:00 PM' : '٢:٠٠ م - ٥:٠٠ م'}
+                          </option>
+                          <option value="٥:٠٠ م - ٨:٠٠ م">
+                            {isEn ? '5:00 PM - 8:00 PM' : '٥:٠٠ م - ٨:٠٠ م'}
+                          </option>
+                          <option value="في أقرب وقت متاح">
+                            {isEn ? 'As soon as possible' : 'في أقرب وقت متاح'}
+                          </option>
                         </select>
                       </div>
                     </div>
@@ -2481,24 +2907,40 @@ export function PropertyDetailPage({
                           onClick={async () => {
                             const phone = await ensureContactPhone();
                             if (!phone) return;
-                            const dateStr = videoTourDate ? formatArabicDate(videoTourDate) : 'اليوم';
-                            const msg = `مرحباً، أطلب معاينة فيديو مباشرة (٥ دقائق) لوحدة "${chalet.title}" على AgzStay في الموعد المقترح: ${dateStr} (${videoTourSlot}).`;
+                            const dateStr = videoTourDate
+                              ? formatDateLocale(videoTourDate, lang)
+                              : isEn
+                              ? 'Today'
+                              : 'اليوم';
+                            const msg = isEn
+                              ? `Hi, I'm requesting a 5-minute live video tour for "${chalet.title}" on AgzStay. Preferred slot: ${dateStr} (${videoTourSlot}).`
+                              : `مرحباً، أطلب معاينة فيديو مباشرة (٥ دقائق) لوحدة "${chalet.title}" على AgzStay في الموعد المقترح: ${dateStr} (${videoTourSlot}).`;
                             window.open(buildWhatsAppPhoneUrl(phone, msg), '_blank', 'noopener,noreferrer');
                           }}
                           className="inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white hover:bg-emerald-700"
                         >
                           <MessageCircle className="h-3.5 w-3.5" />
-                          <span>إرسال موعد المعاينة عبر واتساب</span>
+                          <span>
+                            {isEn ? 'Send Tour Slot via WhatsApp' : 'إرسال موعد المعاينة عبر واتساب'}
+                          </span>
                         </button>
                       </div>
                     ) : (
                       <button
                         type="submit"
                         disabled={submittingVideoTour}
-                        className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3 py-2 font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+                        className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#0B3954] px-3 py-2 font-bold text-white hover:bg-[#082A3E] disabled:opacity-60"
                       >
                         {submittingVideoTour && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
-                        <span>{submittingVideoTour ? 'جاري إرسال الطلب...' : 'تأكيد طلب معاينة الفيديو'}</span>
+                        <span>
+                          {submittingVideoTour
+                            ? isEn
+                              ? 'Sending Request...'
+                              : 'جاري إرسال الطلب...'
+                            : isEn
+                            ? 'Confirm Video Tour Request'
+                            : 'تأكيد طلب معاينة الفيديو'}
+                        </span>
                       </button>
                     )}
                   </form>
@@ -2515,7 +2957,7 @@ export function PropertyDetailPage({
                 className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-[#6B7280] transition hover:bg-red-50 hover:text-red-700"
               >
                 <Flag className="h-3.5 w-3.5" />
-                <span>الإبلاغ عن مخالفة في هذا الإعلان</span>
+                <span>{isEn ? 'Report Listing Violation' : 'الإبلاغ عن مخالفة في هذا الإعلان'}</span>
               </button>
             </div>
           </div>
@@ -2524,14 +2966,19 @@ export function PropertyDetailPage({
 
       {/* Similar Listings Section */}
       {similarChalets.length > 0 && onSelectChalet && (
-        <section aria-label="وحدات مشابهة" className="mt-12 border-t border-stone-200/70 pt-8">
+        <section
+          aria-label={isEn ? 'Similar Listings' : 'وحدات مشابهة'}
+          className="mt-12 border-t border-stone-200/70 pt-8"
+        >
           <div className="mb-5 flex items-center justify-between gap-3">
             <div>
-              <h2 className="text-lg font-bold text-[#1E3A5F] sm:text-xl">
-                وحدات مشابهة في نفس المنطقة أو الفئة
+              <h2 className="text-lg font-bold text-[#0B3954] sm:text-xl">
+                {isEn ? 'Similar Properties Nearby' : 'وحدات مشابهة في نفس المنطقة أو الفئة'}
               </h2>
               <p className="mt-0.5 text-xs text-[#6B7280]">
-                خيارات إضافية قد تناسب ميزانيتك وتواريخك
+                {isEn
+                  ? 'Additional options that may fit your budget and dates'
+                  : 'خيارات إضافية قد تناسب ميزانيتك وتواريخك'}
               </p>
             </div>
           </div>
@@ -2558,18 +3005,24 @@ export function PropertyDetailPage({
             <div>
               <span className="block text-[10px] font-semibold text-[#6B7280]">
                 {isMonthlyOnly
-                  ? 'الإيجار الشهري المعلن'
-                  : `الإجمالي التقديري (${quote.nights.toLocaleString('ar-EG')} ${
+                  ? isEn
+                    ? 'Listed Monthly Rent'
+                    : 'الإيجار الشهري المعلن'
+                  : isEn
+                  ? `Estimated Total (${formatNum(quote.nights, lang)} ${
+                      quote.nights === 1 ? 'night' : 'nights'
+                    })`
+                  : `الإجمالي التقديري (${formatNum(quote.nights, lang)} ${
                       quote.nights === 1 ? 'ليلة' : 'ليالٍ'
                     })`}
               </span>
               <div className="flex items-baseline gap-1.5">
-                <span className="text-base font-extrabold text-[#1E3A5F]">
-                  {formatEGP(quote.estimatedTotalWithFees)}
+                <span className="text-base font-extrabold text-[#0B3954]">
+                  {formatCurrency(quote.estimatedTotalWithFees, lang)}
                 </span>
                 {!isMonthlyOnly && (
                   <span className="text-[10px] font-semibold text-[#6B7280]">
-                    ({formatEGP(quote.unitPrice)} / ليلة)
+                    ({formatCurrency(quote.unitPrice, lang)} / {isEn ? 'night' : 'ليلة'})
                   </span>
                 )}
               </div>
@@ -2582,7 +3035,7 @@ export function PropertyDetailPage({
                 className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700"
               >
                 <MessageCircle className="h-4 w-4" />
-                <span>واتساب سريع</span>
+                <span>{isEn ? 'Quick WhatsApp' : 'واتساب سريع'}</span>
               </a>
             ) : (
               <button
@@ -2592,7 +3045,15 @@ export function PropertyDetailPage({
                 className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-60"
               >
                 <MessageCircle className="h-4 w-4" />
-                <span>{revealingContact ? 'جاري الفتح...' : 'واتساب سريع'}</span>
+                <span>
+                  {revealingContact
+                    ? isEn
+                      ? 'Opening...'
+                      : 'جاري الفتح...'
+                    : isEn
+                    ? 'Quick WhatsApp'
+                    : 'واتساب سريع'}
+                </span>
               </button>
             )}
           </div>
@@ -2624,15 +3085,15 @@ export function PropertyDetailPage({
             <div className="flex items-center justify-between border-b border-stone-100 pb-3">
               <div className="flex items-center gap-2">
                 <Flag className="h-4 w-4 text-red-600" />
-                <h2 id="report-listing-title" className="text-base font-bold text-[#1E3A5F]">
-                  الإبلاغ عن إعلان مخالف
+                <h2 id="report-listing-title" className="text-base font-bold text-[#0B3954]">
+                  {isEn ? 'Report Listing Violation' : 'الإبلاغ عن إعلان مخالف'}
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={() => setIsReportOpen(false)}
                 className="rounded-lg p-1.5 text-[#6B7280] hover:bg-stone-100"
-                aria-label="إغلاق"
+                aria-label={isEn ? 'Close' : 'إغلاق'}
               >
                 <X className="h-5 w-5" />
               </button>
@@ -2645,9 +3106,9 @@ export function PropertyDetailPage({
                 <button
                   type="button"
                   onClick={() => setIsReportOpen(false)}
-                  className="min-h-[42px] w-full rounded-xl bg-[#1E3A5F] px-4 py-2 text-xs font-bold text-white"
+                  className="min-h-[42px] w-full rounded-xl bg-[#0B3954] px-4 py-2 text-xs font-bold text-white"
                 >
-                  حسناً
+                  {isEn ? 'OK' : 'حسناً'}
                 </button>
               </div>
             ) : (
@@ -2657,24 +3118,32 @@ export function PropertyDetailPage({
                     htmlFor="report-reason"
                     className="mb-1.5 block text-xs font-semibold text-slate-700"
                   >
-                    سبب البلاغ
+                    {isEn ? 'Reason' : 'سبب البلاغ'}
                   </label>
                   <select
                     id="report-reason"
                     value={reportReason}
                     onChange={(e) => setReportReason(e.target.value)}
-                    className="h-11 w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                    className="h-11 w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                   >
-                    <option value="سعر مختلف عن الحقيقة">سعر مختلف عن الحقيقة</option>
+                    <option value="سعر مختلف عن الحقيقة">
+                      {isEn ? 'Price differs from reality' : 'سعر مختلف عن الحقيقة'}
+                    </option>
                     <option value="صور أو بيانات غير مطابقة للواقع">
-                      صور أو بيانات غير مطابقة للواقع
+                      {isEn ? 'Photos or info inaccurate' : 'صور أو بيانات غير مطابقة للواقع'}
                     </option>
-                    <option value="رقم لا يرد أو غير صحيح">رقم لا يرد أو غير صحيح</option>
+                    <option value="رقم لا يرد أو غير صحيح">
+                      {isEn ? 'Phone unanswered or invalid' : 'رقم لا يرد أو غير صحيح'}
+                    </option>
                     <option value="اشتباه احتيال أو طلب تحويل مسبق">
-                      اشتباه احتيال أو طلب تحويل مسبق
+                      {isEn
+                        ? 'Suspected scam / upfront transfer demand'
+                        : 'اشتباه احتيال أو طلب تحويل مسبق'}
                     </option>
-                    <option value="وحدة مكررة أو غير متاحة">وحدة مكررة أو غير متاحة</option>
-                    <option value="مخالفة أخرى">مخالفة أخرى</option>
+                    <option value="وحدة مكررة أو غير متاحة">
+                      {isEn ? 'Duplicate or unavailable listing' : 'وحدة مكررة أو غير متاحة'}
+                    </option>
+                    <option value="مخالفة أخرى">{isEn ? 'Other violation' : 'مخالفة أخرى'}</option>
                   </select>
                 </div>
 
@@ -2683,7 +3152,7 @@ export function PropertyDetailPage({
                     htmlFor="report-details"
                     className="mb-1.5 block text-xs font-semibold text-slate-700"
                   >
-                    تفاصيل إضافية (اختياري)
+                    {isEn ? 'Additional Details (Optional)' : 'تفاصيل إضافية (اختياري)'}
                   </label>
                   <textarea
                     id="report-details"
@@ -2691,8 +3160,12 @@ export function PropertyDetailPage({
                     maxLength={500}
                     value={reportDetails}
                     onChange={(e) => setReportDetails(e.target.value)}
-                    placeholder="اكتب أي تفاصيل تساعد الإدارة في التحقق..."
-                    className="w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] p-3 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                    placeholder={
+                      isEn
+                        ? 'Add any details to help our team investigate...'
+                        : 'اكتب أي تفاصيل تساعد الإدارة في التحقق...'
+                    }
+                    className="w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] p-3 text-xs text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                   />
                 </div>
 
@@ -2711,7 +3184,7 @@ export function PropertyDetailPage({
                     onClick={() => setIsReportOpen(false)}
                     className="min-h-[42px] rounded-xl border border-stone-200/70 px-4 py-2 text-xs font-bold text-[#6B7280]"
                   >
-                    إلغاء
+                    {isEn ? 'Cancel' : 'إلغاء'}
                   </button>
                   <button
                     type="submit"
@@ -2719,7 +3192,15 @@ export function PropertyDetailPage({
                     className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-red-600 px-5 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-60"
                   >
                     {submittingReport && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
-                    <span>{submittingReport ? 'جاري الإرسال...' : 'إرسال البلاغ'}</span>
+                    <span>
+                      {submittingReport
+                        ? isEn
+                          ? 'Submitting...'
+                          : 'جاري الإرسال...'
+                        : isEn
+                        ? 'Submit Report'
+                        : 'إرسال البلاغ'}
+                    </span>
                   </button>
                 </div>
               </form>

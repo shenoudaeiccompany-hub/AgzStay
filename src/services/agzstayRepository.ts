@@ -1098,12 +1098,19 @@ interface RatingSummaryRow {
   ratingCount: number;
 }
 
-async function fetchPricingRulesMap(): Promise<Record<string, PricingRuleRow>> {
+async function fetchPricingRulesMap(
+  chaletIds?: string[]
+): Promise<Record<string, PricingRuleRow>> {
   if (!isSupabaseConfigured || !supabase) return {};
+  if (chaletIds && chaletIds.length === 0) return {};
   try {
-    const { data, error } = await supabase
+    let query = supabase
       .from('chalet_pricing_rules')
       .select('chalet_id, weekend_price, seasonal_price, seasonal_label, seasonal_start, seasonal_end');
+    if (chaletIds && chaletIds.length > 0) {
+      query = query.in('chalet_id', chaletIds);
+    }
+    const { data, error } = await query;
     if (error || !Array.isArray(data)) return {};
     const out: Record<string, PricingRuleRow> = {};
     for (const row of data as Record<string, unknown>[]) {
@@ -1128,13 +1135,20 @@ async function fetchPricingRulesMap(): Promise<Record<string, PricingRuleRow>> {
   }
 }
 
-async function fetchRatingSummariesMap(): Promise<Record<string, RatingSummaryRow>> {
+async function fetchRatingSummariesMap(
+  chaletIds?: string[]
+): Promise<Record<string, RatingSummaryRow>> {
   if (!isSupabaseConfigured || !supabase) return {};
+  if (chaletIds && chaletIds.length === 0) return {};
   try {
-    const { data, error } = await supabase
+    let query = supabase
       .from('chalet_reviews')
       .select('chalet_id, rating')
       .eq('is_approved', true);
+    if (chaletIds && chaletIds.length > 0) {
+      query = query.in('chalet_id', chaletIds);
+    }
+    const { data, error } = await query;
     if (error || !Array.isArray(data)) return {};
     const acc = new Map<string, { sum: number; count: number }>();
     for (const row of data as Record<string, unknown>[]) {
@@ -1177,6 +1191,110 @@ function enrichChalet(
     ratingAvg: rating?.ratingAvg,
     ratingCount: rating?.ratingCount,
   };
+}
+
+export interface PaginatedChaletsResult {
+  items: Chalet[];
+  totalCount: number;
+  hasMore: boolean;
+}
+
+export async function fetchChaletsBatch({
+  offset = 0,
+  limit = 12,
+  includeHidden = false,
+}: {
+  offset?: number;
+  limit?: number;
+  includeHidden?: boolean;
+} = {}): Promise<RepoResult<PaginatedChaletsResult>> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: { items: [], totalCount: 0, hasMore: false }, error: null };
+  }
+  const safeOffset = Math.max(0, Math.floor(offset));
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+  try {
+    let query = supabase
+      .from('chalets')
+      .select(CHALET_PUBLIC_SELECT_COLUMNS, { count: 'exact' });
+    if (!includeHidden) {
+      query = query.eq('availability_status', 'active');
+    }
+    const { data, count, error } = await query
+      .order('is_featured', { ascending: false })
+      .order('created_at', { ascending: false })
+      .range(safeOffset, safeOffset + safeLimit - 1);
+
+    if (error) {
+      return {
+        data: null,
+        error: formatSupabaseError(error, 'تعذر تحميل دفعة الوحدات من قاعدة البيانات.'),
+      };
+    }
+
+    const mapped = (data ?? []).map((row) => mapChaletFromRow(row as Record<string, unknown>));
+    const batchIds = mapped.map((c) => c.id);
+    const [pricingMap, ratingsMap] = await Promise.all([
+      fetchPricingRulesMap(batchIds),
+      fetchRatingSummariesMap(batchIds),
+    ]);
+    const items = mapped.map((c) => enrichChalet(c, pricingMap, ratingsMap));
+    const totalCount = typeof count === 'number' ? count : safeOffset + items.length;
+    const hasMore = safeOffset + items.length < totalCount;
+
+    return {
+      data: { items, totalCount, hasMore },
+      error: null,
+    };
+  } catch (err) {
+    return {
+      data: null,
+      error: formatSupabaseError(err, 'تعذر الاتصال بقاعدة البيانات.'),
+    };
+  }
+}
+
+export async function fetchChaletsByIds(ids: string[]): Promise<RepoResult<Chalet[]>> {
+  const cleanIds = Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)));
+  if (cleanIds.length === 0) {
+    return { data: [], error: null };
+  }
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: [], error: null };
+  }
+  try {
+    const { data, error } = await supabase
+      .from('chalets')
+      .select(CHALET_PUBLIC_SELECT_COLUMNS)
+      .in('id', cleanIds);
+
+    if (error) {
+      return {
+        data: null,
+        error: formatSupabaseError(error, 'تعذر تحميل الوحدات المختارة من قاعدة البيانات.'),
+      };
+    }
+
+    const mapped = (data ?? []).map((row) => mapChaletFromRow(row as Record<string, unknown>));
+    const foundIds = mapped.map((c) => c.id);
+    const [pricingMap, ratingsMap] = await Promise.all([
+      fetchPricingRulesMap(foundIds),
+      fetchRatingSummariesMap(foundIds),
+    ]);
+    const byId = new Map<string, Chalet>();
+    for (const item of mapped) {
+      byId.set(item.id, enrichChalet(item, pricingMap, ratingsMap));
+    }
+    return {
+      data: cleanIds.map((id) => byId.get(id)).filter((c): c is Chalet => Boolean(c)),
+      error: null,
+    };
+  } catch (err) {
+    return {
+      data: null,
+      error: formatSupabaseError(err, 'تعذر الاتصال بقاعدة البيانات.'),
+    };
+  }
 }
 
 export async function fetchAllChaletsFromDb(includeHidden = false): Promise<RepoResult<Chalet[]>> {

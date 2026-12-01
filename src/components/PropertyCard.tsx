@@ -11,6 +11,7 @@ import {
   GitCompareArrows,
   Heart,
   Home,
+  ListPlus,
   MapPin,
   RefreshCw,
   Ruler,
@@ -21,7 +22,7 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
-import { formatEGP, getShortPriceUnitLabel, isMonthlyOnlyProperty } from '@/data/chalets';
+import { isMonthlyOnlyProperty } from '@/data/chalets';
 import { ImageLightboxModal } from '@/components/ImageLightboxModal';
 import { ShareChaletButton } from '@/components/ShareChaletButton';
 import { StarRatingDisplay, StarRatingPicker } from '@/components/StarRating';
@@ -43,6 +44,14 @@ import {
   hasRecentLocalReviewForChalet,
   saveLocalChaletReview,
 } from '@/utils/chaletRatings';
+import {
+  formatCurrency,
+  formatNum,
+  localizeCity,
+  localizeGovernorate,
+  localizePriceUnit,
+  localizePropertyType,
+} from '@/utils/i18nHelpers';
 import { useLanguage } from '@/utils/useLanguage';
 import { buildResponsiveImageAttributes } from '@/utils/imageOptimization';
 import { isResortAmbassadorUnit } from '@/utils/pricingInsights';
@@ -51,9 +60,11 @@ interface PropertyCardProps {
   property: Chalet;
   isFavorite: boolean;
   isCompared?: boolean;
-  ambassadorOwnerIds?: string[];
+  isShortlisted?: boolean;
+  ambassadorOwnerIds?: string[] | Set<string>;
   onToggleFavorite: (id: string) => void;
   onToggleCompare?: (id: string) => void;
+  onToggleShortlist?: (id: string) => void;
   onSelect: (property: Chalet) => void;
   onOpenHostProfile?: (property: Chalet) => void;
   onRatingUpdated?: (chaletId: string, ratingAvg: number, ratingCount: number) => void;
@@ -63,16 +74,22 @@ export function PropertyCard({
   property,
   isFavorite,
   isCompared = false,
+  isShortlisted = false,
   ambassadorOwnerIds,
   onToggleFavorite,
   onToggleCompare,
+  onToggleShortlist,
   onSelect,
   onOpenHostProfile,
   onRatingUpdated,
 }: PropertyCardProps) {
   const { lang } = useLanguage();
   const isEn = lang === 'en';
-  const isResortAmbassador = isResortAmbassadorUnit(property, ambassadorOwnerIds);
+  const ambassadorList =
+    ambassadorOwnerIds instanceof Set
+      ? Array.from(ambassadorOwnerIds)
+      : ambassadorOwnerIds;
+  const isResortAmbassador = isResortAmbassadorUnit(property, ambassadorList);
   const images = property.images.length > 0 ? property.images : [''];
   const totalImages = images.length;
 
@@ -145,7 +162,6 @@ export function PropertyCard({
       if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.15) {
         start.horizontalLocked = true;
       } else if (Math.abs(dy) > 12) {
-        // User is scrolling vertically; release horizontal carousel tracking
         touchStartRef.current = null;
         setIsSwiping(false);
         setDragOffsetX(0);
@@ -204,13 +220,17 @@ export function PropertyCard({
     onSelect(property);
   };
 
-  const locationDisplay = [property.governorate, property.city, property.areaOrVillage]
+  const locationDisplay = [
+    localizeGovernorate(property.governorate, lang),
+    localizeCity(property.city, lang),
+    property.areaOrVillage,
+  ]
     .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
     .join(' • ');
 
   const isDirectOwner = property.advertiserRole === 'مالك مباشر';
   const isVerifiedByAgzStay = Boolean(property.isVerified ?? property.ownerVerified);
-  const periodWord = getShortPriceUnitLabel(property);
+  const periodWord = localizePriceUnit(property, lang);
 
   const displayRatingAvg = ratingOverride?.ratingAvg ?? property.ratingAvg ?? 0;
   const displayRatingCount = ratingOverride?.ratingCount ?? property.ratingCount ?? 0;
@@ -222,7 +242,11 @@ export function PropertyCard({
     setQuickRateSuccess('');
 
     if (quickName.trim().length < 2) {
-      setQuickRateError('اكتب اسمك (حرفين على الأقل) لإضافة التقييم.');
+      setQuickRateError(
+        isEn
+          ? 'Please enter your name (at least 2 characters).'
+          : 'اكتب اسمك (حرفين على الأقل) لإضافة التقييم.'
+      );
       return;
     }
 
@@ -230,7 +254,11 @@ export function PropertyCard({
     try {
       if (property.isDemo) {
         if (hasRecentLocalReviewForChalet(property.id)) {
-          setQuickRateError('لقد قمت بتقييم هذه الوحدة مسبقاً.');
+          setQuickRateError(
+            isEn
+              ? 'You have already rated this unit recently.'
+              : 'لقد قمت بتقييم هذه الوحدة مسبقاً.'
+          );
           return;
         }
         const interaction = hasLocalChaletInteraction(property.id);
@@ -259,7 +287,9 @@ export function PropertyCard({
           quickComment
         );
         if (res.error || !res.data) {
-          setQuickRateError(res.error ?? 'تعذر حفظ التقييم حالياً.');
+          setQuickRateError(
+            res.error ?? (isEn ? 'Could not save your rating right now.' : 'تعذر حفظ التقييم حالياً.')
+          );
           return;
         }
         const reviewsRes = await fetchChaletReviews(property.id);
@@ -283,7 +313,7 @@ export function PropertyCard({
       setQuickName('');
       setQuickComment('');
       setQuickRating(5);
-      setQuickRateSuccess('تم تسجيل تقييمك بنجاح!');
+      setQuickRateSuccess(isEn ? 'Thank you! Your rating has been saved.' : 'تم تسجيل تقييمك بنجاح!');
       window.setTimeout(() => {
         setQuickRateSuccess('');
         setIsRateOpen(false);
@@ -297,7 +327,7 @@ export function PropertyCard({
     <article
       onClick={handleCardClick}
       className={`group flex cursor-pointer flex-col rounded-2xl border bg-white shadow-xs transition duration-300 hover:-translate-y-0.5 hover:shadow-md ${
-        property.isFeatured ? 'border-[#C5A880]/80' : 'border-stone-200/70'
+        property.isFeatured ? 'border-[#D4A373]/80' : 'border-stone-200/70'
       }`}
     >
       {/* Interactive Swipeable aspect-[4/3] Carousel Container */}
@@ -348,7 +378,11 @@ export function PropertyCard({
                         src={responsiveImage.src}
                         srcSet={responsiveImage.srcSet}
                         sizes={responsiveImage.sizes}
-                        alt={`${property.title} - صورة ${idx + 1}`}
+                        alt={
+                          isEn
+                            ? `${property.title} - Photo ${idx + 1}`
+                            : `${property.title} - صورة ${idx + 1}`
+                        }
                         width={640}
                         height={480}
                         loading="lazy"
@@ -364,16 +398,13 @@ export function PropertyCard({
                       />
                     </div>
                   ) : (
-                    <div
-                      aria-hidden="true"
-                      className="h-full w-full bg-stone-200/60"
-                    />
+                    <div aria-hidden="true" className="h-full w-full bg-stone-200/60" />
                   )
                 ) : (
-                  <div className="flex h-full w-full flex-col items-center justify-center bg-[#1E3A5F] p-4 text-white">
-                    <Home className="h-10 w-10 text-[#C5A880]" />
+                  <div className="flex h-full w-full flex-col items-center justify-center bg-[#0B3954] p-4 text-white">
+                    <Home className="h-10 w-10 text-[#D4A373]" />
                     <span className="mt-2 text-xs font-semibold">
-                      {property.areaOrVillage || property.governorate}
+                      {property.areaOrVillage || localizeGovernorate(property.governorate, lang)}
                     </span>
                   </div>
                 )}
@@ -386,7 +417,7 @@ export function PropertyCard({
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/55 via-black/15 to-transparent" />
 
         {/* Top Image Badges (Max 2: Property Type + Featured) */}
-        <div className="pointer-events-none absolute right-3 top-3 flex flex-wrap items-center gap-1.5">
+        <div className="pointer-events-none absolute start-3 top-3 flex flex-wrap items-center gap-1.5">
           {property.isFeatured && (
             <span className="inline-flex items-center gap-1 rounded-full bg-[#D4A373] px-2.5 py-1 text-[11px] font-bold text-[#1F2937] shadow-xs">
               <Sparkles className="h-3 w-3" />
@@ -394,22 +425,30 @@ export function PropertyCard({
             </span>
           )}
           <span className="rounded-full bg-white/95 px-2.5 py-1 text-[11px] font-semibold text-[#0B3954] shadow-xs backdrop-blur-sm">
-            {property.propertyType}
+            {localizePropertyType(property.propertyType, lang)}
           </span>
         </div>
 
-        {/* Top-Left Quick Favorite Button */}
+        {/* Top-End Quick Favorite Button */}
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
             onToggleFavorite(property.id);
           }}
-          aria-label={isFavorite ? 'إزالة من المفضلة' : 'إضافة إلى المفضلة'}
-          className="absolute left-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-white/95 text-[#1F2937] shadow-xs backdrop-blur-sm transition hover:scale-105"
+          aria-label={
+            isFavorite
+              ? isEn
+                ? 'Remove from favorites'
+                : 'إزالة من المفضلة'
+              : isEn
+              ? 'Add to favorites'
+              : 'إضافة إلى المفضلة'
+          }
+          className="absolute end-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-white/95 text-[#1F2937] shadow-xs backdrop-blur-sm transition hover:scale-105"
         >
           <Heart
-            className={`h-4 w-4 ${isFavorite ? 'fill-[#C5A880] text-[#C5A880]' : 'text-[#6B7280]'}`}
+            className={`h-4 w-4 ${isFavorite ? 'fill-[#D4A373] text-[#D4A373]' : 'text-[#6B7280]'}`}
           />
         </button>
 
@@ -422,8 +461,8 @@ export function PropertyCard({
                 e.stopPropagation();
                 goToSlide(safeActiveIndex - 1);
               }}
-              aria-label="الصورة السابقة"
-              className="absolute right-2.5 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full bg-white/90 text-[#1E3A5F] shadow-sm backdrop-blur-sm transition hover:bg-white sm:opacity-0 sm:group-hover:opacity-100"
+              aria-label={isEn ? 'Previous photo' : 'الصورة السابقة'}
+              className="absolute right-2.5 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full bg-white/90 text-[#0B3954] shadow-sm backdrop-blur-sm transition hover:bg-white sm:opacity-0 sm:group-hover:opacity-100"
             >
               <ChevronRight className="h-4 w-4" />
             </button>
@@ -433,21 +472,21 @@ export function PropertyCard({
                 e.stopPropagation();
                 goToSlide(safeActiveIndex + 1);
               }}
-              aria-label="الصورة التالية"
-              className="absolute left-2.5 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full bg-white/90 text-[#1E3A5F] shadow-sm backdrop-blur-sm transition hover:bg-white sm:opacity-0 sm:group-hover:opacity-100"
+              aria-label={isEn ? 'Next photo' : 'الصورة التالية'}
+              className="absolute left-2.5 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full bg-white/90 text-[#0B3954] shadow-sm backdrop-blur-sm transition hover:bg-white sm:opacity-0 sm:group-hover:opacity-100"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
           </>
         )}
 
-        {/* Bottom-Right Interactive Pagination Dots */}
+        {/* Bottom-Start Interactive Pagination Dots */}
         {totalImages > 1 && (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="absolute bottom-3 right-3 z-10 flex items-center gap-1.5 rounded-full bg-slate-900/50 px-2.5 py-1.5 backdrop-blur-xs"
+            className="absolute bottom-3 start-3 z-10 flex items-center gap-1.5 rounded-full bg-slate-900/50 px-2.5 py-1.5 backdrop-blur-xs"
             role="tablist"
-            aria-label="التنقل بين صور الوحدة"
+            aria-label={isEn ? 'Unit photo navigation' : 'التنقل بين صور الوحدة'}
           >
             {visibleDots.map((dotIdx) => {
               const isActive = dotIdx === safeActiveIndex;
@@ -457,13 +496,17 @@ export function PropertyCard({
                   type="button"
                   role="tab"
                   aria-selected={isActive}
-                  aria-label={`عرض الصورة ${dotIdx + 1} من ${totalImages}`}
+                  aria-label={
+                    isEn
+                      ? `View photo ${dotIdx + 1} of ${totalImages}`
+                      : `عرض الصورة ${dotIdx + 1} من ${totalImages}`
+                  }
                   onClick={(e) => {
                     e.stopPropagation();
                     goToSlide(dotIdx);
                   }}
                   className={`h-1.5 rounded-full transition-all ${
-                    isActive ? 'w-4 bg-[#C5A880]' : 'w-1.5 bg-white/65 hover:bg-white'
+                    isActive ? 'w-4 bg-[#D4A373]' : 'w-1.5 bg-white/65 hover:bg-white'
                   }`}
                 />
               );
@@ -471,21 +514,25 @@ export function PropertyCard({
           </div>
         )}
 
-        {/* Bottom-Left Zoom-In Detail Inspector Button */}
+        {/* Bottom-End Zoom-In Detail Inspector Button */}
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
             setIsLightboxOpen(true);
           }}
-          aria-label="تكبير الصورة للتركيز على تفاصيل الأثاث والإطلالة"
-          title="تكبير الصورة للمعاينة الدقيقة"
-          className="absolute bottom-2.5 left-3 z-10 inline-flex min-h-[34px] items-center gap-1.5 rounded-full bg-white/95 px-2.5 py-1 text-[11px] font-bold text-[#1E3A5F] shadow-sm backdrop-blur-sm transition hover:bg-white hover:text-[#172E4D]"
+          aria-label={
+            isEn
+              ? 'Zoom photo to inspect details and view'
+              : 'تكبير الصورة للتركيز على تفاصيل الأثاث والإطلالة'
+          }
+          title={isEn ? 'Zoom image' : 'تكبير الصورة للمعاينة الدقيقة'}
+          className="absolute bottom-2.5 end-3 z-10 inline-flex min-h-[34px] items-center gap-1.5 rounded-full bg-white/95 px-2.5 py-1 text-[11px] font-bold text-[#0B3954] shadow-sm backdrop-blur-sm transition hover:bg-white"
         >
-          <ZoomIn className="h-3.5 w-3.5 text-[#C5A880]" />
-          <span>تكبير</span>
+          <ZoomIn className="h-3.5 w-3.5 text-[#D4A373]" />
+          <span>{isEn ? 'Zoom' : 'تكبير'}</span>
           {totalImages > 1 && (
-            <span className="border-r border-stone-200 pr-1.5 text-[10px] font-semibold text-[#6B7280]">
+            <span className="border-s border-stone-200 ps-1.5 text-[10px] font-semibold text-[#6B7280]">
               {safeActiveIndex + 1}/{totalImages}
             </span>
           )}
@@ -510,7 +557,11 @@ export function PropertyCard({
           {isVerifiedByAgzStay && (
             <span
               data-testid="verified-unit-badge"
-              title="تمت مراجعة وتوثيق بيانات المعلن والوحدة"
+              title={
+                isEn
+                  ? 'Advertiser and unit details reviewed & verified'
+                  : 'تمت مراجعة وتوثيق بيانات المعلن والوحدة'
+              }
               className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50/70 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800"
             >
               <BadgeCheck className="h-3.5 w-3.5 text-emerald-600" />
@@ -520,7 +571,11 @@ export function PropertyCard({
           {isResortAmbassador && (
             <span
               data-testid="resort-ambassador-badge"
-              title="وسيط / مكتب معتمد في المنطقة بباقة احترافية وهوية موثقة"
+              title={
+                isEn
+                  ? 'Certified Area Expert with verified identity and active Pro plan'
+                  : 'وسيط / مكتب معتمد في المنطقة بباقة احترافية وهوية موثقة'
+              }
               className="inline-flex items-center gap-1 rounded-full border border-[#D4A373] bg-[#FAF6F0] px-2.5 py-0.5 text-[11px] font-bold text-[#0B3954]"
             >
               <Award className="h-3.5 w-3.5 text-[#D4A373]" />
@@ -530,7 +585,7 @@ export function PropertyCard({
         </div>
 
         <div className="flex items-start justify-between gap-2">
-          <h3 className="line-clamp-2 text-base font-bold leading-snug text-[#1F2937] transition group-hover:text-[#1E3A5F]">
+          <h3 className="line-clamp-2 text-base font-bold leading-snug text-[#1F2937] transition group-hover:text-[#0B3954]">
             {property.title}
           </h3>
         </div>
@@ -556,17 +611,17 @@ export function PropertyCard({
               setQuickRateSuccess('');
               setIsRateOpen((prev) => !prev);
             }}
-            className="inline-flex min-h-[28px] items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-[#1E3A5F] shadow-2xs ring-1 ring-stone-200/80 transition hover:bg-[#FAF6F0] hover:ring-[#C5A880]"
+            className="inline-flex min-h-[28px] items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-[#0B3954] shadow-2xs ring-1 ring-stone-200/80 transition hover:bg-[#FAF6F0] hover:ring-[#D4A373]"
           >
             {isRateOpen ? (
               <>
                 <X className="h-3 w-3 text-[#6B7280]" />
-                <span>إغلاق</span>
+                <span>{isEn ? 'Close' : 'إغلاق'}</span>
               </>
             ) : (
               <>
-                <Star className="h-3 w-3 fill-[#C5A880] text-[#C5A880]" />
-                <span>قيّم الوحدة</span>
+                <Star className="h-3 w-3 fill-[#D4A373] text-[#D4A373]" />
+                <span>{isEn ? 'Rate Unit' : 'قيّم الوحدة'}</span>
               </>
             )}
           </button>
@@ -577,17 +632,19 @@ export function PropertyCard({
             data-testid="card-rate-panel"
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleQuickRateSubmit}
-            className="mt-2.5 space-y-2.5 rounded-xl border border-[#C5A880]/70 bg-[#FAF6F0] p-3"
+            className="mt-2.5 space-y-2.5 rounded-xl border border-[#D4A373]/70 bg-[#FAF6F0] p-3"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-[#1E3A5F]">تقييمك للوحدة:</span>
+              <span className="text-[11px] font-bold text-[#0B3954]">
+                {isEn ? 'Your rating:' : 'تقييمك للوحدة:'}
+              </span>
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   setIsRateOpen(false);
                 }}
-                aria-label="إغلاق لوحة التقييم"
+                aria-label={isEn ? 'Close rating panel' : 'إغلاق لوحة التقييم'}
                 className="rounded-md p-1 text-[#6B7280] hover:bg-white"
               >
                 <X className="h-3.5 w-3.5" />
@@ -608,8 +665,8 @@ export function PropertyCard({
               maxLength={60}
               value={quickName}
               onChange={(e) => setQuickName(e.target.value)}
-              placeholder="اسمك (مثال: أحمد علي)"
-              className="h-9 w-full rounded-lg border border-stone-200/80 bg-white px-2.5 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+              placeholder={isEn ? 'Your name (e.g. Ahmed Ali)' : 'اسمك (مثال: أحمد علي)'}
+              className="h-9 w-full rounded-lg border border-stone-200/80 bg-white px-2.5 text-xs text-[#1F2937] focus:border-[#0B3954] focus:outline-none"
             />
 
             <input
@@ -617,8 +674,12 @@ export function PropertyCard({
               maxLength={300}
               value={quickComment}
               onChange={(e) => setQuickComment(e.target.value)}
-              placeholder="رأيك في الإقامة والموقع (اختياري)"
-              className="h-9 w-full rounded-lg border border-stone-200/80 bg-white px-2.5 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+              placeholder={
+                isEn
+                  ? 'Share your experience & location notes (optional)'
+                  : 'رأيك في الإقامة والموقع (اختياري)'
+              }
+              className="h-9 w-full rounded-lg border border-stone-200/80 bg-white px-2.5 text-xs text-[#1F2937] focus:border-[#0B3954] focus:outline-none"
             />
 
             {quickRateError && (
@@ -635,17 +696,25 @@ export function PropertyCard({
             <button
               type="submit"
               disabled={submittingQuickRate}
-              className="inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[#172E4D] disabled:opacity-60"
+              className="inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#0B3954] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[#082B40] disabled:opacity-60"
             >
               {submittingQuickRate && <RefreshCw className="h-3 w-3 animate-spin" />}
-              <span>{submittingQuickRate ? 'جاري الحفظ...' : 'إرسال التقييم'}</span>
+              <span>
+                {submittingQuickRate
+                  ? isEn
+                    ? 'Saving...'
+                    : 'جاري الحفظ...'
+                  : isEn
+                  ? 'Submit Rating'
+                  : 'إرسال التقييم'}
+              </span>
             </button>
           </form>
         )}
 
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B7280]">
           <span className="inline-flex min-w-0 items-center gap-1.5">
-            <MapPin className="h-3.5 w-3.5 shrink-0 text-[#C5A880]" />
+            <MapPin className="h-3.5 w-3.5 shrink-0 text-[#D4A373]" />
             <span className="line-clamp-1 font-medium">{locationDisplay}</span>
           </span>
           {onOpenHostProfile && (
@@ -655,7 +724,7 @@ export function PropertyCard({
                 e.stopPropagation();
                 onOpenHostProfile(property);
               }}
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#FAF9F6] px-2 py-0.5 text-[11px] font-semibold text-[#1E3A5F] transition hover:bg-[#C5A880]/20"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#FAF9F6] px-2 py-0.5 text-[11px] font-semibold text-[#0B3954] transition hover:bg-[#D4A373]/20"
             >
               <span>{property.ownerName}</span>
             </button>
@@ -666,20 +735,20 @@ export function PropertyCard({
         <div className="mt-4 flex flex-wrap items-center gap-3 border-y border-stone-200/70 py-2.5 text-xs font-medium text-[#6B7280]">
           <span className="inline-flex items-center gap-1">
             <BedDouble className="h-3.5 w-3.5 text-[#0B3954]" />
-            {property.bedrooms} {isEn ? 'Beds' : 'غرف'}
+            {formatNum(property.bedrooms, lang)} {isEn ? 'Beds' : 'غرف'}
           </span>
           <span className="inline-flex items-center gap-1">
             <Bath className="h-3.5 w-3.5 text-[#0B3954]" />
-            {property.bathrooms} {isEn ? 'Baths' : 'حمام'}
+            {formatNum(property.bathrooms, lang)} {isEn ? 'Baths' : 'حمام'}
           </span>
           <span className="inline-flex items-center gap-1">
             <Users className="h-3.5 w-3.5 text-[#0B3954]" />
-            {property.maxGuests} {isEn ? 'Guests' : 'أفراد'}
+            {formatNum(property.maxGuests, lang)} {isEn ? 'Guests' : 'أفراد'}
           </span>
           {(property.areaSqm ?? 0) > 0 && (
             <span className="inline-flex items-center gap-1">
               <Ruler className="h-3.5 w-3.5 text-[#D4A373]" />
-              {property.areaSqm} {isEn ? 'm²' : 'م²'}
+              {formatNum(property.areaSqm!, lang)} {isEn ? 'm²' : 'م²'}
             </span>
           )}
         </div>
@@ -689,18 +758,57 @@ export function PropertyCard({
           <div>
             <div className="flex items-baseline gap-1.5">
               <span className="text-lg font-bold text-[#0B3954]">
-                {formatEGP(property.pricePerNight)}
+                {formatCurrency(property.pricePerNight, lang)}
               </span>
               <span className="text-xs font-semibold text-[#6B7280]">/ {periodWord}</span>
             </div>
             {!isMonthlyOnlyProperty(property) && (property.weekendPrice ?? 0) > 0 && (
               <span className="mt-0.5 block text-[11px] font-semibold text-[#9A7B4F]">
-                {isEn ? 'Weekend:' : 'الويك إند:'} {formatEGP(property.weekendPrice!)}
+                {isEn ? 'Weekend:' : 'الويك إند:'} {formatCurrency(property.weekendPrice!, lang)}
               </span>
             )}
           </div>
 
           <div className="flex items-center gap-1.5">
+            {onToggleShortlist && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleShortlist(property.id);
+                }}
+                aria-pressed={isShortlisted}
+                aria-label={
+                  isShortlisted
+                    ? isEn
+                      ? 'Remove from Smart Shortlist'
+                      : 'إزالة من رابط الترشيح الذكي'
+                    : isEn
+                    ? 'Add to Smart Shortlist'
+                    : 'أضف لرابط الترشيح الذكي'
+                }
+                title={
+                  isShortlisted
+                    ? isEn
+                      ? 'In Smart Shortlist'
+                      : 'مضاف لرابط الترشيح'
+                    : isEn
+                    ? 'Add to Smart Shortlist Link'
+                    : 'إضافة لرابط الترشيح الذكي للبروكر'
+                }
+                className={`inline-flex h-10 w-10 items-center justify-center rounded-xl border transition ${
+                  isShortlisted
+                    ? 'border-[#0B3954] bg-[#0B3954] text-white'
+                    : 'border-stone-200/80 bg-white text-[#6B7280] hover:border-[#D4A373] hover:text-[#0B3954]'
+                }`}
+              >
+                {isShortlisted ? (
+                  <Check className="h-4 w-4 text-[#D4A373]" />
+                ) : (
+                  <ListPlus className="h-4 w-4 text-[#0B3954]" />
+                )}
+              </button>
+            )}
             {onToggleCompare && (
               <button
                 type="button"
@@ -709,8 +817,24 @@ export function PropertyCard({
                   onToggleCompare(property.id);
                 }}
                 aria-pressed={isCompared}
-                aria-label={isCompared ? 'إزالة من المقارنة' : 'أضف للمقارنة'}
-                title={isCompared ? 'إزالة من المقارنة' : 'أضف للمقارنة (حتى ٣ وحدات)'}
+                aria-label={
+                  isCompared
+                    ? isEn
+                      ? 'Remove from comparison'
+                      : 'إزالة من المقارنة'
+                    : isEn
+                    ? 'Add to comparison'
+                    : 'أضف للمقارنة'
+                }
+                title={
+                  isCompared
+                    ? isEn
+                      ? 'Remove from comparison'
+                      : 'إزالة من المقارنة'
+                    : isEn
+                    ? 'Compare (up to 3 units)'
+                    : 'أضف للمقارنة (حتى ٣ وحدات)'
+                }
                 className={`inline-flex h-10 w-10 items-center justify-center rounded-xl border transition ${
                   isCompared
                     ? 'border-[#D4A373] bg-[#FAF6F0] text-[#0B3954]'

@@ -27,7 +27,6 @@ import {
 } from 'lucide-react';
 import { ArabicDateRangeField } from '@/components/ArabicCalendarPicker';
 import { RentalRequestModal } from '@/components/RentalRequestModal';
-import { formatEGP } from '@/data/chalets';
 import {
   cancelBookingViaRpc,
   fetchBookingAuditTimeline,
@@ -65,7 +64,6 @@ import {
 import {
   buildWhatsAppPhoneUrl,
   calculateNightsBetween,
-  formatArabicDate,
   formatIsoDate,
 } from '@/utils/bookingPricing';
 

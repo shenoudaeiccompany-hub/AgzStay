@@ -1,4 +1,11 @@
-export type RouteSection = 'home' | 'bookings' | 'support' | 'pricing' | 'owner' | 'admin';
+export type RouteSection =
+  | 'home'
+  | 'bookings'
+  | 'support'
+  | 'pricing'
+  | 'owner'
+  | 'admin'
+  | 'shortlist';
 
 export type PropertyType =
   | 'شقة مفروشة'

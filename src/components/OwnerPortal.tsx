@@ -13,12 +13,14 @@ import {
   Crown,
   Download,
   Edit3,
+  ExternalLink,
   Eye,
   EyeOff,
   FileCheck2,
   Handshake,
   ImagePlus,
   Link2,
+  ListChecks,
   Lock,
   LogOut,
   Mail,
@@ -47,8 +49,6 @@ import {
   AMENITIES,
   EDITABLE_ADVERTISER_ROLES,
   EDITABLE_PROPERTY_TYPES,
-  formatEGP,
-  getPriceUnitLabel,
 } from '@/data/chalets';
 import {
   ALL_GOVERNORATE_NAMES,
@@ -125,7 +125,6 @@ import {
   addDaysIso,
   buildOwnerMarketingCopy,
   buildWhatsAppPhoneUrl,
-  formatArabicDate,
   formatIsoDate,
 } from '@/utils/bookingPricing';
 import {
@@ -134,9 +133,25 @@ import {
   getBrokerCatalogUrl,
 } from '@/utils/brokerCatalog';
 import {
+  buildBrokerShortlistUrl,
+  buildShortlistWhatsAppMessage,
+  sanitizeShortlistIds,
+} from '@/utils/brokerShortlist';
+import {
   extractChaletFeesFromRules,
   formatExtraFeeRuleLines,
 } from '@/utils/chaletFilters';
+import {
+  formatCurrency,
+  formatDateLocale,
+  formatNum,
+  localizeAdvertiserRole,
+  localizeAmenity,
+  localizeCity,
+  localizeGovernorate,
+  localizePriceUnit,
+  localizePropertyType,
+} from '@/utils/i18nHelpers';
 import { buildResponsiveImageAttributes } from '@/utils/imageOptimization';
 import {
   fetchAndParseRemoteIcalUrl,
@@ -153,6 +168,7 @@ import {
   computeMarketDemandInsights,
   computeSmartPricingInsight,
 } from '@/utils/pricingInsights';
+import { useLanguage } from '@/utils/useLanguage';
 
 interface OwnerPortalProps {
   onNavigate: (section: RouteSection) => void;
@@ -160,6 +176,7 @@ interface OwnerPortalProps {
   marketUnits?: Chalet[];
   isPasswordRecovery?: boolean;
   onPasswordRecoveryComplete?: () => void;
+  onOpenShortlist?: (payload: { ids: string[]; title?: string; brokerName?: string }) => void;
 }
 
 interface UnitFormState {
@@ -277,7 +294,10 @@ export function OwnerPortal({
   marketUnits = [],
   isPasswordRecovery = false,
   onPasswordRecoveryComplete,
+  onOpenShortlist,
 }: OwnerPortalProps) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
   const [authChecking, setAuthChecking] = useState(true);
   const [authUser, setAuthUser] = useState<AuthUserSummary | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -394,6 +414,11 @@ export function OwnerPortal({
   const [sentOfferReqIds, setSentOfferReqIds] = useState<Record<string, boolean>>({});
   const [refreshingFreshnessUnitId, setRefreshingFreshnessUnitId] = useState<string | null>(null);
   const [copiedLeadAlertId, setCopiedLeadAlertId] = useState<string | null>(null);
+
+  // Broker Smart Shortlist Builder
+  const [shortlistSelectedIds, setShortlistSelectedIds] = useState<string[]>([]);
+  const [shortlistTitle, setShortlistTitle] = useState('');
+  const [copiedShortlistLink, setCopiedShortlistLink] = useState(false);
 
   const loadOwnerData = useCallback(
     async (user: AuthUserSummary | null) => {
@@ -619,6 +644,75 @@ export function OwnerPortal({
     [aiLeadInquiries]
   );
 
+  const shortlistPool = useMemo(() => {
+    const map = new Map<string, { chalet: Chalet; source: 'own' | 'cobroker' }>();
+    for (const u of units) {
+      map.set(u.id, { chalet: u, source: 'own' });
+    }
+    for (const item of coBrokeringMarketplace) {
+      if (!map.has(item.chalet.id)) {
+        map.set(item.chalet.id, { chalet: item.chalet, source: 'cobroker' });
+      }
+    }
+    return Array.from(map.values());
+  }, [coBrokeringMarketplace, units]);
+
+  const shortlistSelectedChalets = useMemo(
+    () =>
+      shortlistSelectedIds
+        .map((id) => shortlistPool.find((item) => item.chalet.id === id)?.chalet)
+        .filter((u): u is Chalet => Boolean(u)),
+    [shortlistPool, shortlistSelectedIds]
+  );
+
+  const shortlistUrl = useMemo(
+    () =>
+      buildBrokerShortlistUrl({
+        ids: shortlistSelectedIds,
+        title: shortlistTitle.trim() || undefined,
+        brokerName: profile?.name || authUser?.email || undefined,
+      }),
+    [authUser?.email, profile?.name, shortlistSelectedIds, shortlistTitle]
+  );
+
+  const shortlistWhatsAppUrl = useMemo(() => {
+    if (shortlistSelectedChalets.length === 0) return '';
+    const msg = buildShortlistWhatsAppMessage({
+      chalets: shortlistSelectedChalets,
+      shareUrl: shortlistUrl,
+      title: shortlistTitle.trim() || undefined,
+      brokerName: profile?.name || authUser?.email || undefined,
+      lang,
+    });
+    return `https://wa.me/?text=${encodeURIComponent(msg)}`;
+  }, [
+    authUser?.email,
+    lang,
+    profile?.name,
+    shortlistSelectedChalets,
+    shortlistTitle,
+    shortlistUrl,
+  ]);
+
+  const handleToggleShortlistUnit = (unitId: string) => {
+    setShortlistSelectedIds((prev) =>
+      prev.includes(unitId)
+        ? prev.filter((id) => id !== unitId)
+        : sanitizeShortlistIds([...prev, unitId])
+    );
+  };
+
+  const handleCopyShortlistLink = async () => {
+    if (shortlistSelectedIds.length === 0) return;
+    try {
+      await navigator.clipboard?.writeText(shortlistUrl);
+    } catch {
+      // ignore clipboard errors
+    }
+    setCopiedShortlistLink(true);
+    window.setTimeout(() => setCopiedShortlistLink(false), 2400);
+  };
+
   const requestGovernorateOptions = useMemo(
     () => Array.from(new Set(rentalRequests.map((r) => r.governorate).filter(Boolean))),
     [rentalRequests]
@@ -682,7 +776,9 @@ export function OwnerPortal({
           return;
         }
         setAuthSuccessNotice(
-          'تم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني. افتح الرابط لإعادة تعيين كلمة المرور.'
+          isEn
+            ? 'A password reset link has been sent to your email. Open it to set a new password.'
+            : 'تم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني. افتح الرابط لإعادة تعيين كلمة المرور.'
         );
         setAuthMode('login');
         return;
@@ -691,18 +787,26 @@ export function OwnerPortal({
       if (authMode === 'login') {
         const res = await signInWithEmailPassword(authEmail, authPassword);
         if (res.error || !res.data) {
-          setAuthError(res.error ?? 'تعذر تسجيل الدخول.');
+          setAuthError(res.error ?? (isEn ? 'Unable to sign in.' : 'تعذر تسجيل الدخول.'));
           return;
         }
         setAuthUser(res.data);
         await loadOwnerData(res.data);
       } else {
         if (signupName.trim().length < 3) {
-          setAuthError('يرجى إدخال الاسم ثلاثياً على الأقل.');
+          setAuthError(
+            isEn
+              ? 'Please enter your full name (at least 3 characters).'
+              : 'يرجى إدخال الاسم ثلاثياً على الأقل.'
+          );
           return;
         }
         if (!isValidEgyptianMobile(signupPhone)) {
-          setAuthError('يرجى إدخال رقم هاتف مصري صحيح يبدأ بـ 010 أو 011 أو 012 أو 015.');
+          setAuthError(
+            isEn
+              ? 'Please enter a valid Egyptian mobile number starting with 010, 011, 012, or 015.'
+              : 'يرجى إدخال رقم هاتف مصري صحيح يبدأ بـ 010 أو 011 أو 012 أو 015.'
+          );
           return;
         }
         const res = await signUpOwnerAccount({
@@ -713,12 +817,16 @@ export function OwnerPortal({
           advertiserType: signupAdvType,
         });
         if (res.error || !res.data) {
-          setAuthError(res.error ?? 'تعذر إنشاء الحساب الجديد.');
+          setAuthError(
+            res.error ?? (isEn ? 'Unable to create your new account.' : 'تعذر إنشاء الحساب الجديد.')
+          );
           return;
         }
         if (res.data.needsEmailConfirmation) {
           setAuthSuccessNotice(
-            'تم إنشاء حسابك بنجاح! يرجى فتح رسالة التأكيد المرسلة إلى بريدك الإلكتروني ثم تسجيل الدخول.'
+            isEn
+              ? 'Account created! Please check your email for the confirmation link, then sign in.'
+              : 'تم إنشاء حسابك بنجاح! يرجى فتح رسالة التأكيد المرسلة إلى بريدك الإلكتروني ثم تسجيل الدخول.'
           );
           setAuthMode('login');
           return;
@@ -751,11 +859,15 @@ export function OwnerPortal({
     e.preventDefault();
     setRecoveryError('');
     if (newPassword.length < 6) {
-      setRecoveryError('كلمة المرور الجديدة يجب أن تتكون من ٦ أحرف على الأقل.');
+      setRecoveryError(
+        isEn
+          ? 'New password must be at least 6 characters.'
+          : 'كلمة المرور الجديدة يجب أن تتكون من ٦ أحرف على الأقل.'
+      );
       return;
     }
     if (newPassword !== confirmNewPassword) {
-      setRecoveryError('كلمتا المرور غير متطابقتين.');
+      setRecoveryError(isEn ? 'Passwords do not match.' : 'كلمتا المرور غير متطابقتين.');
       return;
     }
     setSavingNewPassword(true);
@@ -776,7 +888,10 @@ export function OwnerPortal({
       } catch {
         // ignore
       }
-      setFeedback({ type: 'success', text: 'تم تعيين كلمة المرور الجديدة بنجاح.' });
+      setFeedback({
+        type: 'success',
+        text: isEn ? 'New password updated successfully.' : 'تم تعيين كلمة المرور الجديدة بنجاح.',
+      });
     } finally {
       setSavingNewPassword(false);
     }
@@ -786,7 +901,10 @@ export function OwnerPortal({
     e.preventDefault();
     if (!authUser) return;
     if (editProfileName.trim().length < 3) {
-      setFeedback({ type: 'error', text: 'يرجى إدخال الاسم ثلاثياً على الأقل.' });
+      setFeedback({
+        type: 'error',
+        text: isEn ? 'Please enter a valid name (at least 3 characters).' : 'يرجى إدخال الاسم ثلاثياً على الأقل.',
+      });
       return;
     }
     setSavingProfile(true);
@@ -798,13 +916,19 @@ export function OwnerPortal({
         advertiserType: editProfileAdvType,
       });
       if (res.error || !res.data) {
-        setFeedback({ type: 'error', text: res.error ?? 'تعذر تحديث بيانات الملف الشخصي.' });
+        setFeedback({
+          type: 'error',
+          text: res.error ?? (isEn ? 'Unable to update profile.' : 'تعذر تحديث بيانات الملف الشخصي.'),
+        });
         return;
       }
       setProfile(res.data);
       await ensureOwnerRole(res.data.advertiserType);
       setIsProfileEditOpen(false);
-      setFeedback({ type: 'success', text: 'تم تحديث بيانات حسابك بنجاح.' });
+      setFeedback({
+        type: 'success',
+        text: isEn ? 'Account profile updated successfully.' : 'تم تحديث بيانات حسابك بنجاح.',
+      });
     } finally {
       setSavingProfile(false);
     }
@@ -828,21 +952,30 @@ export function OwnerPortal({
     e.preventDefault();
     if (!authUser) return;
     if (!isSupabaseConfigured) {
-      setFeedback({ type: 'error', text: 'الاتصال بقاعدة البيانات غير مهيأ في هذه البيئة.' });
+      setFeedback({
+        type: 'error',
+        text: isEn
+          ? 'Database connection is not configured in this environment.'
+          : 'الاتصال بقاعدة البيانات غير مهيأ في هذه البيئة.',
+      });
       return;
     }
     const normalizedPhone = normalizeEgyptianPhone(verPhone || profile?.phone || '');
     if (!isValidEgyptianMobile(normalizedPhone)) {
       setFeedback({
         type: 'error',
-        text: 'يرجى إدخال رقم هاتف مصري صحيح لتوثيق الحساب.',
+        text: isEn
+          ? 'Please enter a valid Egyptian mobile number for verification.'
+          : 'يرجى إدخال رقم هاتف مصري صحيح لتوثيق الحساب.',
       });
       return;
     }
     if (!verFile) {
       setFeedback({
         type: 'error',
-        text: 'يرجى إرفاق صورة واضحة أو ملف PDF لمستند التوثيق.',
+        text: isEn
+          ? 'Please attach a clear image or PDF of your verification document.'
+          : 'يرجى إرفاق صورة واضحة أو ملف PDF لمستند التوثيق.',
       });
       return;
     }
@@ -852,12 +985,15 @@ export function OwnerPortal({
     try {
       const uploadRes = await uploadVerificationDocumentFile(verFile);
       if (uploadRes.error || !uploadRes.data) {
-        setFeedback({ type: 'error', text: uploadRes.error ?? 'تعذر رفع مستند التوثيق.' });
+        setFeedback({
+          type: 'error',
+          text: uploadRes.error ?? (isEn ? 'Failed to upload verification document.' : 'تعذر رفع مستند التوثيق.'),
+        });
         return;
       }
 
       const submitRes = await submitOwnerVerificationRpc({
-        ownerName: profile?.name?.trim() || authUser.email.split('@')[0] || 'معلن AgzStay',
+        ownerName: profile?.name?.trim() || authUser.email.split('@')[0] || 'AgzStay Advertiser',
         phone: normalizedPhone,
         documentType: verDocType,
         documentNumber: verDocNumber,
@@ -867,7 +1003,9 @@ export function OwnerPortal({
       if (submitRes.error || !submitRes.data) {
         setFeedback({
           type: 'error',
-          text: submitRes.error ?? 'تعذر إرسال طلب التوثيق للمراجعة.',
+          text:
+            submitRes.error ??
+            (isEn ? 'Unable to submit verification request.' : 'تعذر إرسال طلب التوثيق للمراجعة.'),
         });
         return;
       }
@@ -877,7 +1015,9 @@ export function OwnerPortal({
       setIsVerificationFormOpen(false);
       setFeedback({
         type: 'success',
-        text: 'تم استلام مستند التوثيق بنجاح. ستظهر شارة «معلن موثق» على وحداتك فور اعتماد الإدارة.',
+        text: isEn
+          ? 'Verification document received! The "Verified Advertiser" badge will appear on your listings once approved.'
+          : 'تم استلام مستند التوثيق بنجاح. ستظهر شارة «معلن موثق» على وحداتك فور اعتماد الإدارة.',
       });
       await loadOwnerData(authUser);
       onDataChanged?.();
@@ -890,7 +1030,9 @@ export function OwnerPortal({
     if (!canAddAnotherUnit) {
       setFeedback({
         type: 'error',
-        text: 'لقد وصلت إلى الحد الأقصى لعدد الإعلانات في باقتك الحالية. قم بالترقية لإضافة المزيد.',
+        text: isEn
+          ? 'You have reached the listing limit for your current plan. Upgrade to add more units.'
+          : 'لقد وصلت إلى الحد الأقصى لعدد الإعلانات في باقتك الحالية. قم بالترقية لإضافة المزيد.',
         showUpgradeCta: true,
       });
       return;
@@ -949,7 +1091,7 @@ export function OwnerPortal({
     try {
       const res = await uploadPropertyImagesWithStats(files);
       if (res.error || !res.data) {
-        setFeedback({ type: 'error', text: res.error ?? 'تعذر رفع الصور.' });
+        setFeedback({ type: 'error', text: res.error ?? (isEn ? 'Failed to upload photos.' : 'تعذر رفع الصور.') });
         return;
       }
       const { urls, savedPercent } = res.data;
@@ -959,10 +1101,13 @@ export function OwnerPortal({
       }));
       setFeedback({
         type: 'success',
-        text:
-          savedPercent > 0
-            ? `تم ضغط ورفع ${urls.length.toLocaleString('ar-EG')} صور بصيغة WebP (توفير ${savedPercent.toLocaleString('ar-EG')}٪ من الحجم لتسريع التصفح).`
-            : `تم رفع ${urls.length.toLocaleString('ar-EG')} صور بصيغة WebP بنجاح.`,
+        text: isEn
+          ? savedPercent > 0
+            ? `Compressed & uploaded ${formatNum(urls.length, 'en')} WebP photos (${formatNum(savedPercent, 'en')}% smaller for faster loading).`
+            : `Uploaded ${formatNum(urls.length, 'en')} WebP photos successfully.`
+          : savedPercent > 0
+          ? `تم ضغط ورفع ${urls.length.toLocaleString('ar-EG')} صور بصيغة WebP (توفير ${savedPercent.toLocaleString('ar-EG')}٪ من الحجم لتسريع التصفح).`
+          : `تم رفع ${urls.length.toLocaleString('ar-EG')} صور بصيغة WebP بنجاح.`,
       });
     } finally {
       setUploadingImages(false);
@@ -972,7 +1117,10 @@ export function OwnerPortal({
   const handleAddManualImageUrl = () => {
     const url = form.manualImageUrl.trim();
     if (!url.startsWith('http://') && !url.startsWith('https://')) {
-      setFeedback({ type: 'error', text: 'يرجى إدخال رابط صورة يبدأ بـ https://' });
+      setFeedback({
+        type: 'error',
+        text: isEn ? 'Please enter a valid photo URL starting with https://' : 'يرجى إدخال رابط صورة يبدأ بـ https://',
+      });
       return;
     }
     setForm((prev) => ({
@@ -987,13 +1135,20 @@ export function OwnerPortal({
     if (!authUser) return;
 
     if (!isSupabaseConfigured) {
-      setFeedback({ type: 'error', text: 'الاتصال بقاعدة البيانات غير مهيأ في هذه البيئة.' });
+      setFeedback({
+        type: 'error',
+        text: isEn
+          ? 'Database connection is not configured in this environment.'
+          : 'الاتصال بقاعدة البيانات غير مهيأ في هذه البيئة.',
+      });
       return;
     }
     if (!editingUnitId && !canAddAnotherUnit) {
       setFeedback({
         type: 'error',
-        text: 'تجاوزت الحد الأقصى للباقة الحالية. يرجى ترقية الباقة من صفحة باقات الإعلان.',
+        text: isEn
+          ? 'Current plan listing limit exceeded. Please upgrade your plan from Pricing.'
+          : 'تجاوزت الحد الأقصى للباقة الحالية. يرجى ترقية الباقة من صفحة باقات الإعلان.',
         showUpgradeCta: true,
       });
       return;
@@ -1003,22 +1158,33 @@ export function OwnerPortal({
     if (!isValidEgyptianMobile(normalizedPhone)) {
       setFeedback({
         type: 'error',
-        text: 'يرجى إدخال رقم واتساب مصري صحيح (١١ رقماً يبدأ بـ 010 أو 011 أو 012 أو 015).',
+        text: isEn
+          ? 'Please enter a valid 11-digit Egyptian WhatsApp number (010, 011, 012, or 015).'
+          : 'يرجى إدخال رقم واتساب مصري صحيح (١١ رقماً يبدأ بـ 010 أو 011 أو 012 أو 015).',
       });
       return;
     }
 
     const parsedPrice = Number(form.priceText);
     if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
-      setFeedback({ type: 'error', text: 'يرجى إدخال سعر إيجار صحيح أكبر من صفر.' });
+      setFeedback({
+        type: 'error',
+        text: isEn ? 'Please enter a valid rental price greater than zero.' : 'يرجى إدخال سعر إيجار صحيح أكبر من صفر.',
+      });
       return;
     }
     if (form.title.trim().length < 5) {
-      setFeedback({ type: 'error', text: 'يرجى كتابة عنوان واضح للوحدة (٥ أحرف على الأقل).' });
+      setFeedback({
+        type: 'error',
+        text: isEn ? 'Please enter a clear listing title (at least 5 characters).' : 'يرجى كتابة عنوان واضح للوحدة (٥ أحرف على الأقل).',
+      });
       return;
     }
     if (!form.city.trim()) {
-      setFeedback({ type: 'error', text: 'يرجى تحديد المدينة أو المركز.' });
+      setFeedback({
+        type: 'error',
+        text: isEn ? 'Please select or enter a city.' : 'يرجى تحديد المدينة أو المركز.',
+      });
       return;
     }
 
@@ -1077,7 +1243,9 @@ export function OwnerPortal({
     ) {
       setFeedback({
         type: 'error',
-        text: 'تاريخ نهاية الموسم يجب أن يكون بعد أو مساوياً لتاريخ البداية.',
+        text: isEn
+          ? 'Season end date must be on or after the start date.'
+          : 'تاريخ نهاية الموسم يجب أن يكون بعد أو مساوياً لتاريخ البداية.',
       });
       return;
     }
@@ -1101,7 +1269,7 @@ export function OwnerPortal({
       if (res.error || !res.data) {
         setFeedback({
           type: 'error',
-          text: res.error ?? 'تعذر حفظ الوحدة.',
+          text: res.error ?? (isEn ? 'Failed to save unit.' : 'تعذر حفظ الوحدة.'),
           showUpgradeCta: res.errorCode === 'quota_exceeded',
         });
         return;
@@ -1115,16 +1283,22 @@ export function OwnerPortal({
         seasonalStart: form.seasonalStart || undefined,
         seasonalEnd: form.seasonalEnd || undefined,
       });
-      if (pricingRes.error && (parsedWeekendPrice > 0 || parsedSeasonalPrice > 0)) {
+      if (pricingRuleError === null && pricingRes.error && (parsedWeekendPrice > 0 || parsedSeasonalPrice > 0)) {
         pricingRuleError = pricingRes.error;
       }
 
       setFeedback({
         type: 'success',
         text: pricingRuleError
-          ? `تم حفظ الوحدة بنجاح، لكن تعذر حفظ التسعير المرن (${pricingRuleError}).`
+          ? isEn
+            ? `Unit saved, but flexible pricing rule could not be saved (${pricingRuleError}).`
+            : `تم حفظ الوحدة بنجاح، لكن تعذر حفظ التسعير المرن (${pricingRuleError}).`
           : editingUnitId
-          ? 'تم تحديث بيانات الوحدة ورقم التواصل بنجاح.'
+          ? isEn
+            ? 'Unit details and contact number updated successfully.'
+            : 'تم تحديث بيانات الوحدة ورقم التواصل بنجاح.'
+          : isEn
+          ? 'Unit published and contact number secured successfully.'
           : 'تم نشر وحدتك بنجاح وحفظ رقم التواصل بأمان.',
       });
       setIsFormOpen(false);
@@ -1191,7 +1365,10 @@ export function OwnerPortal({
         setFeedback({ type: 'error', text: res.error });
         return;
       }
-      setFeedback({ type: 'success', text: 'تم تحديث نبذة الكتالوج الخاص بك بنجاح.' });
+      setFeedback({
+        type: 'success',
+        text: isEn ? 'Catalog bio updated successfully.' : 'تم تحديث نبذة الكتالوج الخاص بك بنجاح.',
+      });
     } finally {
       setSavingBrokerBio(false);
     }
@@ -1207,7 +1384,14 @@ export function OwnerPortal({
     }
     setFeedback({
       type: 'success',
-      text: nextStatus === 'active' ? 'تم إظهار الوحدة في البحث.' : 'تم إخفاء الوحدة مؤقتاً.',
+      text:
+        nextStatus === 'active'
+          ? isEn
+            ? 'Unit is now visible in search.'
+            : 'تم إظهار الوحدة في البحث.'
+          : isEn
+          ? 'Unit hidden temporarily.'
+          : 'تم إخفاء الوحدة مؤقتاً.',
     });
     await loadOwnerData(authUser);
     onDataChanged?.();
@@ -1215,13 +1399,19 @@ export function OwnerPortal({
 
   const handleDeleteUnit = async (unit: Chalet) => {
     if (!authUser) return;
-    if (!window.confirm(`هل أنت متأكد من حذف "${unit.title}" نهائياً؟`)) return;
+    const confirmMsg = isEn
+      ? `Are you sure you want to permanently delete "${unit.title}"?`
+      : `هل أنت متأكد من حذف "${unit.title}" نهائياً؟`;
+    if (!window.confirm(confirmMsg)) return;
     const res = await deleteChaletRecord(unit.id);
     if (res.error) {
       setFeedback({ type: 'error', text: res.error });
       return;
     }
-    setFeedback({ type: 'success', text: 'تم حذف الوحدة بنجاح.' });
+    setFeedback({
+      type: 'success',
+      text: isEn ? 'Unit deleted successfully.' : 'تم حذف الوحدة بنجاح.',
+    });
     await loadOwnerData(authUser);
     onDataChanged?.();
   };
@@ -1244,7 +1434,10 @@ export function OwnerPortal({
         setFeedback({ type: 'error', text: res.error });
         return;
       }
-      setFeedback({ type: 'success', text: 'تم تحديث التواريخ المغلقة بنجاح.' });
+      setFeedback({
+        type: 'success',
+        text: isEn ? 'Blocked dates updated successfully.' : 'تم تحديث التواريخ المغلقة بنجاح.',
+      });
       await loadOwnerData(authUser);
       onDataChanged?.();
     } finally {
@@ -1282,11 +1475,16 @@ export function OwnerPortal({
         setFeedback({ type: 'error', text: res.error });
         return;
       }
+      const formatted = formatDateLocale(dateIso, lang);
       setFeedback({
         type: 'success',
         text: alreadyBlocked
-          ? `تمت إتاحة يوم ${formatArabicDate(dateIso)} في التقويم.`
-          : `تم حجز/إغلاق يوم ${formatArabicDate(dateIso)} في التقويم.`,
+          ? isEn
+            ? `Date ${formatted} marked available.`
+            : `تمت إتاحة يوم ${formatted} في التقويم.`
+          : isEn
+          ? `Date ${formatted} marked booked.`
+          : `تم حجز/إغلاق يوم ${formatted} في التقويم.`,
       });
       await loadOwnerData(authUser);
       onDataChanged?.();
@@ -1328,7 +1526,12 @@ export function OwnerPortal({
         setOwnerWebhookUrl(res.data.webhookUrl);
         setOwnerWebhookEnabled(res.data.isEnabled);
       }
-      setFeedback({ type: 'success', text: 'تم حفظ إعدادات Webhook للتنبيهات الفورية بنجاح.' });
+      setFeedback({
+        type: 'success',
+        text: isEn
+          ? 'Instant webhook alert settings saved successfully.'
+          : 'تم حفظ إعدادات Webhook للتنبيهات الفورية بنجاح.',
+      });
     } finally {
       setSavingOwnerWebhook(false);
     }
@@ -1339,15 +1542,23 @@ export function OwnerPortal({
     try {
       const res = await dispatchWebhookAlert({
         eventType: 'inquiry',
-        title: 'اختبار تنبيه البروكر الفوري — AgzStay',
-        message: 'إشعار تجريبي: سيصلك تنبيه فوري فور تسجيل أي عميل جاد أو طلب حجز مبدئي.',
+        title: isEn ? 'AgzStay Broker Instant Alert Test' : 'اختبار تنبيه البروكر الفوري — AgzStay',
+        message: isEn
+          ? 'Test notification: You will receive instant alerts whenever a serious tenant or hold request arrives.'
+          : 'إشعار تجريبي: سيصلك تنبيه فوري فور تسجيل أي عميل جاد أو طلب حجز مبدئي.',
         webhookUrl: ownerWebhookUrl || undefined,
       });
       if (!res.sent) {
-        setFeedback({ type: 'error', text: res.error ?? 'تعذر إرسال التنبيه التجريبي.' });
+        setFeedback({
+          type: 'error',
+          text: res.error ?? (isEn ? 'Failed to send test alert.' : 'تعذر إرسال التنبيه التجريبي.'),
+        });
         return;
       }
-      setFeedback({ type: 'success', text: 'تم إرسال التنبيه التجريبي عبر Webhook بنجاح.' });
+      setFeedback({
+        type: 'success',
+        text: isEn ? 'Test webhook notification sent successfully.' : 'تم إرسال التنبيه التجريبي عبر Webhook بنجاح.',
+      });
     } finally {
       setTestingOwnerWebhook(false);
     }
@@ -1372,7 +1583,10 @@ export function OwnerPortal({
         setIcalSettingsByUnit((prev) => ({ ...prev, [unit.id]: saveRes.data! }));
       }
       if (!rawUrl) {
-        setFeedback({ type: 'success', text: 'تم مسح رابط مزامنة iCal للوحدة.' });
+        setFeedback({
+          type: 'success',
+          text: isEn ? 'iCal sync URL cleared for this unit.' : 'تم مسح رابط مزامنة iCal للوحدة.',
+        });
         return;
       }
 
@@ -1382,7 +1596,9 @@ export function OwnerPortal({
           type: 'error',
           text:
             fetchRes.error ??
-            'تم حفظ رابط التقويم، لكن تعذر جلبه عن بُعد — يمكنك رفع ملف .ics مباشرة.',
+            (isEn
+              ? 'Calendar link saved, but could not fetch remotely — you can upload a .ics file directly.'
+              : 'تم حفظ رابط التقويم، لكن تعذر جلبه عن بُعد — يمكنك رفع ملف .ics مباشرة.'),
         });
         return;
       }
@@ -1396,9 +1612,12 @@ export function OwnerPortal({
         setFeedback({ type: 'error', text: syncRes.error });
         return;
       }
+      const syncedCount = syncRes.data?.importedCount ?? fetchRes.dates.length;
       setFeedback({
         type: 'success',
-        text: `تمت مزامنة ${(syncRes.data?.importedCount ?? fetchRes.dates.length).toLocaleString('ar-EG')} يوم محجوز من رابط التقويم بنجاح.`,
+        text: isEn
+          ? `Synced ${formatNum(syncedCount, 'en')} booked days from calendar URL.`
+          : `تمت مزامنة ${formatNum(syncedCount, 'ar')} يوم محجوز من رابط التقويم بنجاح.`,
       });
       await loadOwnerData(authUser);
       onDataChanged?.();
@@ -1417,7 +1636,9 @@ export function OwnerPortal({
       if (parsedDates.length === 0) {
         setFeedback({
           type: 'error',
-          text: 'لم يتم العثور على تواريخ حجز قادمة صالحة داخل ملف .ics المرفق.',
+          text: isEn
+            ? 'No upcoming booked dates found in the uploaded .ics file.'
+            : 'لم يتم العثور على تواريخ حجز قادمة صالحة داخل ملف .ics المرفق.',
         });
         return;
       }
@@ -1432,7 +1653,9 @@ export function OwnerPortal({
       }
       setFeedback({
         type: 'success',
-        text: `تم استيراد ${parsedDates.length.toLocaleString('ar-EG')} يوم من ملف .ics وتحديث تقويم الوحدة.`,
+        text: isEn
+          ? `Imported ${formatNum(parsedDates.length, 'en')} dates from .ics file and updated calendar.`
+          : `تم استيراد ${formatNum(parsedDates.length, 'ar')} يوم من ملف .ics وتحديث تقويم الوحدة.`,
       });
       await loadOwnerData(authUser);
       onDataChanged?.();
@@ -1482,13 +1705,20 @@ export function OwnerPortal({
         brokerNote,
       });
       if (res.error || !res.data) {
-        setFeedback({ type: 'error', text: res.error ?? 'تعذر حفظ إعدادات الترشيح المتبادل.' });
+        setFeedback({
+          type: 'error',
+          text: res.error ?? (isEn ? 'Failed to save co-brokering settings.' : 'تعذر حفظ إعدادات الترشيح المتبادل.'),
+        });
         return;
       }
       setCoBrokeringByUnit((prev) => ({ ...prev, [unit.id]: res.data! }));
       setFeedback({
         type: 'success',
-        text: nextEnabled
+        text: isEn
+          ? nextEnabled
+            ? `Co-brokering enabled for "${unit.title}" at ${commissionPercent}% commission.`
+            : `Co-brokering disabled for "${unit.title}".`
+          : nextEnabled
           ? `تم تفعيل الترشيح المتبادل لوحدة "${unit.title}" بعمولة ${commissionPercent}٪.`
           : `تم إيقاف عرض وحدة "${unit.title}" في شبكة الترشيح المتبادل.`,
       });
@@ -1527,7 +1757,9 @@ export function OwnerPortal({
       );
       setFeedback({
         type: 'success',
-        text: `تم تأكيد تحديث التوافر والأسعار لوحدة "${unit.title}" بتاريخ اليوم.`,
+        text: isEn
+          ? `Availability and pricing confirmed today for "${unit.title}".`
+          : `تم تأكيد تحديث التوافر والأسعار لوحدة "${unit.title}" بتاريخ اليوم.`,
       });
       onDataChanged?.();
     } finally {
@@ -1545,7 +1777,9 @@ export function OwnerPortal({
     if (!selectedChaletId) {
       setFeedback({
         type: 'error',
-        text: 'يرجى إضافة وحدة واحدة على الأقل في لوحتك لترشيحها لطلبات المستأجرين.',
+        text: isEn
+          ? 'Please add at least one unit in your portal to recommend it to tenant requests.'
+          : 'يرجى إضافة وحدة واحدة على الأقل في لوحتك لترشيحها لطلبات المستأجرين.',
       });
       return;
     }
@@ -1556,7 +1790,11 @@ export function OwnerPortal({
     const offerMessage =
       (offerNoteByReqId[req.id] ?? '').trim() ||
       (selectedUnit
-        ? `نرشح لك "${selectedUnit.title}" في ${selectedUnit.city || selectedUnit.governorate} بسعر ${Math.round(parsedPrice).toLocaleString('ar-EG')} ج.م/ليلة.`
+        ? isEn
+          ? `We recommend "${selectedUnit.title}" in ${localizeCity(selectedUnit.city || selectedUnit.governorate, 'en')} at ${formatCurrency(parsedPrice, 'en')}/night.`
+          : `نرشح لك "${selectedUnit.title}" في ${selectedUnit.city || selectedUnit.governorate} بسعر ${Math.round(parsedPrice).toLocaleString('ar-EG')} ج.م/ليلة.`
+        : isEn
+        ? 'We have a unit matching your request, contact us for details.'
         : 'لدينا وحدة مناسبة لمواصفات طلبك، تواصل معنا للتفاصيل.');
 
     setSubmittingOfferReqId(req.id);
@@ -1575,7 +1813,9 @@ export function OwnerPortal({
       setSentOfferReqIds((prev) => ({ ...prev, [req.id]: true }));
       setFeedback({
         type: 'success',
-        text: `تم إرسال ترشيحك لطلب ${req.requesterName} في ${req.governorate} بنجاح.`,
+        text: isEn
+          ? `Your unit recommendation was sent to ${req.requesterName}.`
+          : `تم إرسال ترشيحك لطلب ${req.requesterName} في ${req.governorate} بنجاح.`,
       });
     } finally {
       setSubmittingOfferReqId(null);
@@ -1585,9 +1825,9 @@ export function OwnerPortal({
   if (authChecking) {
     return (
       <main className="mx-auto flex w-full max-w-xl flex-1 items-center justify-center px-4 py-16">
-        <div className="inline-flex items-center gap-2 rounded-2xl border border-stone-200/70 bg-white px-6 py-4 text-sm font-bold text-[#1E3A5F] shadow-xs">
-          <RefreshCw className="h-4 w-4 animate-spin text-[#C5A880]" />
-          <span>جاري التحقق من جلسة حسابك...</span>
+        <div className="inline-flex items-center gap-2 rounded-2xl border border-stone-200/70 bg-white px-6 py-4 text-sm font-bold text-[#0B3954] shadow-xs">
+          <RefreshCw className="h-4 w-4 animate-spin text-[#D4A373]" />
+          <span>{isEn ? 'Checking your session...' : 'جاري التحقق من جلسة حسابك...'}</span>
         </div>
       </main>
     );
@@ -1599,8 +1839,8 @@ export function OwnerPortal({
       <main className="mx-auto w-full max-w-xl flex-1 px-4 py-12 sm:px-6">
         <div className="rounded-2xl border border-stone-200/70 bg-white p-6 shadow-xs sm:p-8">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#1E3A5F] text-white">
-              <Building2 className="h-6 w-6 text-[#C5A880]" />
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0B3954] text-white">
+              <Building2 className="h-6 w-6 text-[#D4A373]" />
             </div>
 
             <div className="flex rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-1 text-xs font-bold">
@@ -1612,10 +1852,10 @@ export function OwnerPortal({
                   setAuthSuccessNotice('');
                 }}
                 className={`rounded-lg px-3.5 py-1.5 transition ${
-                  authMode === 'login' ? 'bg-[#1E3A5F] text-white shadow-xs' : 'text-[#6B7280]'
+                  authMode === 'login' ? 'bg-[#0B3954] text-white shadow-xs' : 'text-[#6B7280]'
                 }`}
               >
-                تسجيل الدخول
+                {isEn ? 'Sign In' : 'تسجيل الدخول'}
               </button>
               <button
                 type="button"
@@ -1625,32 +1865,46 @@ export function OwnerPortal({
                   setAuthSuccessNotice('');
                 }}
                 className={`rounded-lg px-3.5 py-1.5 transition ${
-                  authMode === 'signup' ? 'bg-[#1E3A5F] text-white shadow-xs' : 'text-[#6B7280]'
+                  authMode === 'signup' ? 'bg-[#0B3954] text-white shadow-xs' : 'text-[#6B7280]'
                 }`}
               >
-                إنشاء حساب جديد
+                {isEn ? 'Create Account' : 'إنشاء حساب جديد'}
               </button>
             </div>
           </div>
 
-          <h1 className="mt-4 text-2xl font-bold text-[#1E3A5F]">
+          <h1 className="mt-4 text-2xl font-bold text-[#0B3954]">
             {authMode === 'forgot'
-              ? 'استعادة كلمة المرور'
+              ? isEn
+                ? 'Reset Password'
+                : 'استعادة كلمة المرور'
               : authMode === 'login'
-              ? 'تسجيل دخول المعلن'
+              ? isEn
+                ? 'Advertiser Portal Sign In'
+                : 'تسجيل دخول المعلن'
+              : isEn
+              ? 'Create Advertiser Account on AgzStay'
               : 'إنشاء حساب معلن في AgzStay'}
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-[#6B7280]">
             {authMode === 'forgot'
-              ? 'أدخل بريدك الإلكتروني المسجل وسنرسل لك رابطاً لإعادة تعيين كلمة المرور.'
+              ? isEn
+                ? 'Enter your registered email and we will send you a password reset link.'
+                : 'أدخل بريدك الإلكتروني المسجل وسنرسل لك رابطاً لإعادة تعيين كلمة المرور.'
               : authMode === 'login'
-              ? 'ادخل بحسابك الموثق لإدارة وحداتك، متابعة باقة الاشتراك، وضبط التواريخ المتاحة بأمان.'
+              ? isEn
+                ? 'Sign in to manage your units, track your subscription quota, and update availability calendars securely.'
+                : 'ادخل بحسابك الموثق لإدارة وحداتك، متابعة باقة الاشتراك، وضبط التواريخ المتاحة بأمان.'
+              : isEn
+              ? 'Create a host or broker account to publish your listings and receive protected WhatsApp inquiries.'
               : 'أنشئ حساباً جديداً كمُؤجّر أو مكتب عقاري لنشر وحداتك واستقبال التواصل المحمي عبر واتساب.'}
           </p>
 
           {!isSupabaseConfigured && (
             <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-900">
-              ملاحظة: يجب تهيئة متغيرات Supabase البيئية في لوحة Secrets قبل تسجيل الدخول.
+              {isEn
+                ? 'Note: Supabase environment variables must be configured in Secrets before signing in.'
+                : 'ملاحظة: يجب تهيئة متغيرات Supabase البيئية في لوحة Secrets قبل تسجيل الدخول.'}
             </div>
           )}
 
@@ -1668,18 +1922,18 @@ export function OwnerPortal({
                     htmlFor="owner-signup-name"
                     className="mb-1.5 block text-xs font-semibold text-slate-700"
                   >
-                    الاسم بالكامل أو اسم المكتب العقاري
+                    {isEn ? 'Full Name or Agency Name' : 'الاسم بالكامل أو اسم المكتب العقاري'}
                   </label>
                   <div className="relative">
-                    <User className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <User className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                     <input
                       id="owner-signup-name"
                       type="text"
                       required
                       value={signupName}
                       onChange={(e) => setSignupName(e.target.value)}
-                      placeholder="مثال: أ. كريم عبد الله"
-                      className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] pl-3 pr-10 text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                      placeholder={isEn ? 'e.g. Karim Abdallah' : 'مثال: أ. كريم عبد الله'}
+                      className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] pe-3 ps-10 text-sm text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                     />
                   </div>
                 </div>
@@ -1690,10 +1944,10 @@ export function OwnerPortal({
                       htmlFor="owner-signup-phone"
                       className="mb-1.5 block text-xs font-semibold text-slate-700"
                     >
-                      رقم الهاتف / واتساب المصري
+                      {isEn ? 'Egyptian Phone / WhatsApp' : 'رقم الهاتف / واتساب المصري'}
                     </label>
                     <div className="relative">
-                      <Phone className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                      <Phone className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                       <input
                         id="owner-signup-phone"
                         type="tel"
@@ -1702,7 +1956,7 @@ export function OwnerPortal({
                         value={signupPhone}
                         onChange={(e) => setSignupPhone(e.target.value)}
                         placeholder="01012345678"
-                        className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] pl-3 pr-10 text-right text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                        className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] pe-3 ps-10 text-start text-sm text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                       />
                     </div>
                   </div>
@@ -1712,16 +1966,16 @@ export function OwnerPortal({
                       htmlFor="owner-signup-type"
                       className="mb-1.5 block text-xs font-semibold text-slate-700"
                     >
-                      صفة المعلن
+                      {isEn ? 'Advertiser Role' : 'صفة المعلن'}
                     </label>
                     <select
                       id="owner-signup-type"
                       value={signupAdvType}
                       onChange={(e) => setSignupAdvType(e.target.value as AdvertiserTypeCode)}
-                      className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                      className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                     >
-                      <option value="owner">مالك مباشر</option>
-                      <option value="broker">مكتب / وسيط عقاري</option>
+                      <option value="owner">{isEn ? 'Direct Owner' : 'مالك مباشر'}</option>
+                      <option value="broker">{isEn ? 'Broker / Real Estate Agency' : 'مكتب / وسيط عقاري'}</option>
                     </select>
                   </div>
                 </div>
@@ -1733,10 +1987,10 @@ export function OwnerPortal({
                 htmlFor="owner-auth-email"
                 className="mb-1.5 block text-xs font-semibold text-slate-700"
               >
-                البريد الإلكتروني
+                {isEn ? 'Email Address' : 'البريد الإلكتروني'}
               </label>
               <div className="relative">
-                <Mail className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <Mail className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
                   id="owner-auth-email"
                   type="email"
@@ -1745,7 +1999,7 @@ export function OwnerPortal({
                   value={authEmail}
                   onChange={(e) => setAuthEmail(e.target.value)}
                   placeholder="owner@example.com"
-                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] pl-3 pr-10 text-left text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] pe-3 ps-10 text-left text-sm text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                 />
               </div>
             </div>
@@ -1757,7 +2011,7 @@ export function OwnerPortal({
                     htmlFor="owner-auth-password"
                     className="block text-xs font-semibold text-slate-700"
                   >
-                    كلمة المرور
+                    {isEn ? 'Password' : 'كلمة المرور'}
                   </label>
                   {authMode === 'login' && (
                     <button
@@ -1767,14 +2021,14 @@ export function OwnerPortal({
                         setAuthError('');
                         setAuthSuccessNotice('');
                       }}
-                      className="text-xs font-semibold text-[#1E3A5F] hover:underline"
+                      className="text-xs font-semibold text-[#0B3954] hover:underline"
                     >
-                      نسيت كلمة المرور؟
+                      {isEn ? 'Forgot password?' : 'نسيت كلمة المرور؟'}
                     </button>
                   )}
                 </div>
                 <div className="relative">
-                  <Lock className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <Lock className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                   <input
                     id="owner-auth-password"
                     type="password"
@@ -1784,7 +2038,7 @@ export function OwnerPortal({
                     value={authPassword}
                     onChange={(e) => setAuthPassword(e.target.value)}
                     placeholder="••••••"
-                    className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] pl-3 pr-10 text-left text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                    className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] pe-3 ps-10 text-left text-sm text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                   />
                 </div>
               </div>
@@ -1803,16 +2057,24 @@ export function OwnerPortal({
               <button
                 type="submit"
                 disabled={authSubmitting}
-                className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#1E3A5F] px-5 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-[#172E4D] disabled:opacity-60"
+                className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#0B3954] px-5 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-[#082A3E] disabled:opacity-60"
               >
                 {authSubmitting && <RefreshCw className="h-4 w-4 animate-spin" />}
                 <span>
                   {authSubmitting
-                    ? 'جاري المعالجة...'
+                    ? isEn
+                      ? 'Processing...'
+                      : 'جاري المعالجة...'
                     : authMode === 'forgot'
-                    ? 'إرسال رابط الاستعادة'
+                    ? isEn
+                      ? 'Send Reset Link'
+                      : 'إرسال رابط الاستعادة'
                     : authMode === 'login'
-                    ? 'دخول إلى بوابة المعلن'
+                    ? isEn
+                      ? 'Enter Advertiser Portal'
+                      : 'دخول إلى بوابة المعلن'
+                    : isEn
+                    ? 'Create Advertiser Account'
                     : 'إنشاء حساب المعلن'}
                 </span>
               </button>
@@ -1824,9 +2086,9 @@ export function OwnerPortal({
                     setAuthMode('login');
                     setAuthError('');
                   }}
-                  className="min-h-[48px] rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-4 py-3 text-xs font-bold text-[#1E3A5F] hover:bg-stone-100"
+                  className="min-h-[48px] rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-4 py-3 text-xs font-bold text-[#0B3954] hover:bg-stone-100"
                 >
-                  العودة للدخول
+                  {isEn ? 'Back to Sign In' : 'العودة للدخول'}
                 </button>
               )}
             </div>
@@ -1836,7 +2098,7 @@ export function OwnerPortal({
                 <div className="relative flex items-center py-2">
                   <div className="grow border-t border-stone-200/80" />
                   <span className="mx-3 shrink-0 text-[11px] font-semibold text-[#6B7280]">
-                    أو الدخول السريع
+                    {isEn ? 'Or Quick Sign-In' : 'أو الدخول السريع'}
                   </span>
                   <div className="grow border-t border-stone-200/80" />
                 </div>
@@ -1845,7 +2107,7 @@ export function OwnerPortal({
                   data-testid="owner-google-oauth-btn"
                   disabled={authSubmitting}
                   onClick={() => void handleGoogleOAuthLogin()}
-                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-bold text-[#1F2937] shadow-2xs transition hover:border-[#1E3A5F] hover:bg-[#FAF9F6] disabled:opacity-60"
+                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-bold text-[#1F2937] shadow-2xs transition hover:border-[#0B3954] hover:bg-[#FAF9F6] disabled:opacity-60"
                 >
                   <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                     <path
@@ -1853,7 +2115,7 @@ export function OwnerPortal({
                       d="M12 10.2v3.9h5.4c-.2 1.3-1.5 3.9-5.4 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.4 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.8 9.1-9.2 0-.6-.1-1.1-.2-1.6H12z"
                     />
                   </svg>
-                  <span>المتابعة السريعة بحساب Google</span>
+                  <span>{isEn ? 'Continue with Google' : 'المتابعة السريعة بحساب Google'}</span>
                 </button>
               </div>
             )}
@@ -1872,9 +2134,9 @@ export function OwnerPortal({
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FAF9F6] px-3 py-1 text-xs font-semibold text-[#1E3A5F]">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FAF9F6] px-3 py-1 text-xs font-semibold text-[#0B3954]">
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-              أهلاً بك، {displayName}
+              {isEn ? `Welcome, ${displayName}` : `أهلاً بك، ${displayName}`}
               {profile?.phone && (
                 <span className="text-[#6B7280]" dir="ltr">
                   ({profile.phone})
@@ -1884,13 +2146,15 @@ export function OwnerPortal({
             <button
               type="button"
               onClick={() => setIsProfileEditOpen((p) => !p)}
-              className="inline-flex items-center gap-1 rounded-full border border-stone-200/70 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#6B7280] hover:text-[#1E3A5F]"
+              className="inline-flex items-center gap-1 rounded-full border border-stone-200/70 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#6B7280] hover:text-[#0B3954]"
             >
               <Edit3 className="h-3 w-3" />
-              <span>تعديل بياناتي</span>
+              <span>{isEn ? 'Edit Profile' : 'تعديل بياناتي'}</span>
             </button>
           </div>
-          <h1 className="mt-2 text-2xl font-bold text-[#1E3A5F]">إدارة وحداتك وإعلاناتك</h1>
+          <h1 className="mt-2 text-2xl font-bold text-[#0B3954]">
+            {isEn ? 'Manage Your Listings & Portal' : 'إدارة وحداتك وإعلاناتك'}
+          </h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -1898,10 +2162,10 @@ export function OwnerPortal({
             type="button"
             onClick={() => void loadOwnerData(authUser)}
             disabled={loading}
-            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3.5 py-2 text-xs font-semibold text-[#1E3A5F] hover:bg-slate-100 disabled:opacity-60"
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3.5 py-2 text-xs font-semibold text-[#0B3954] hover:bg-slate-100 disabled:opacity-60"
           >
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-            <span>تحديث</span>
+            <span>{isEn ? 'Refresh' : 'تحديث'}</span>
           </button>
 
           <button
@@ -1909,12 +2173,12 @@ export function OwnerPortal({
             onClick={openAddForm}
             className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold shadow-xs transition ${
               canAddAnotherUnit
-                ? 'bg-[#1E3A5F] text-white hover:bg-[#172E4D]'
+                ? 'bg-[#0B3954] text-white hover:bg-[#082A3E]'
                 : 'border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
             }`}
           >
             <Plus className="h-4 w-4" />
-            <span>إضافة وحدة جديدة</span>
+            <span>{isEn ? 'Add New Unit' : 'إضافة وحدة جديدة'}</span>
           </button>
 
           <button
@@ -1923,7 +2187,7 @@ export function OwnerPortal({
             className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-stone-200/70 bg-white px-3.5 py-2 text-xs font-semibold text-[#6B7280] hover:bg-slate-50"
           >
             <LogOut className="h-4 w-4" />
-            <span>تسجيل الخروج</span>
+            <span>{isEn ? 'Sign Out' : 'تسجيل الخروج'}</span>
           </button>
         </div>
       </div>
@@ -1932,12 +2196,14 @@ export function OwnerPortal({
       {showRecoveryCard && (
         <form
           onSubmit={handleSaveNewPassword}
-          className="mt-4 rounded-2xl border border-[#C5A880] bg-white p-5 shadow-xs"
+          className="mt-4 rounded-2xl border border-[#D4A373] bg-white p-5 shadow-xs"
         >
           <div className="flex items-center justify-between border-b border-stone-100 pb-3">
             <div className="flex items-center gap-2">
-              <Lock className="h-4 w-4 text-[#C5A880]" />
-              <h2 className="text-sm font-bold text-[#1E3A5F]">تعيين كلمة مرور جديدة لحسابك</h2>
+              <Lock className="h-4 w-4 text-[#D4A373]" />
+              <h2 className="text-sm font-bold text-[#0B3954]">
+                {isEn ? 'Set a New Password' : 'تعيين كلمة مرور جديدة لحسابك'}
+              </h2>
             </div>
             <button
               type="button"
@@ -1946,7 +2212,7 @@ export function OwnerPortal({
                 onPasswordRecoveryComplete?.();
               }}
               className="rounded-lg p-1 text-[#6B7280] hover:bg-stone-100"
-              aria-label="إغلاق"
+              aria-label={isEn ? 'Close' : 'إغلاق'}
             >
               <X className="h-4 w-4" />
             </button>
@@ -1954,7 +2220,7 @@ export function OwnerPortal({
           <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-semibold text-[#6B7280]">
-                كلمة المرور الجديدة
+                {isEn ? 'New Password' : 'كلمة المرور الجديدة'}
               </label>
               <input
                 type="password"
@@ -1963,13 +2229,13 @@ export function OwnerPortal({
                 dir="ltr"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="٦ أحرف على الأقل"
+                placeholder={isEn ? 'At least 6 characters' : '٦ أحرف على الأقل'}
                 className="h-10 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-left text-xs text-[#1F2937]"
               />
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold text-[#6B7280]">
-                تأكيد كلمة المرور الجديدة
+                {isEn ? 'Confirm New Password' : 'تأكيد كلمة المرور الجديدة'}
               </label>
               <input
                 type="password"
@@ -1978,7 +2244,7 @@ export function OwnerPortal({
                 dir="ltr"
                 value={confirmNewPassword}
                 onChange={(e) => setConfirmNewPassword(e.target.value)}
-                placeholder="أعد كتابة كلمة المرور"
+                placeholder={isEn ? 'Re-enter password' : 'أعد كتابة كلمة المرور'}
                 className="h-10 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-left text-xs text-[#1F2937]"
               />
             </div>
@@ -1992,10 +2258,18 @@ export function OwnerPortal({
             <button
               type="submit"
               disabled={savingNewPassword}
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[#1E3A5F] px-5 py-2 text-xs font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[#0B3954] px-5 py-2 text-xs font-bold text-white hover:bg-[#082A3E] disabled:opacity-60"
             >
               {savingNewPassword && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
-              <span>{savingNewPassword ? 'جاري التحديث...' : 'حفظ كلمة المرور الجديدة'}</span>
+              <span>
+                {savingNewPassword
+                  ? isEn
+                    ? 'Updating...'
+                    : 'جاري التحديث...'
+                  : isEn
+                  ? 'Save New Password'
+                  : 'حفظ كلمة المرور الجديدة'}
+              </span>
             </button>
           </div>
         </form>
@@ -2008,7 +2282,9 @@ export function OwnerPortal({
           className="mt-4 rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs"
         >
           <div className="flex items-center justify-between border-b border-stone-100 pb-3">
-            <h2 className="text-sm font-bold text-[#1E3A5F]">تحديث بيانات المعلن في الملف الشخصي</h2>
+            <h2 className="text-sm font-bold text-[#0B3954]">
+              {isEn ? 'Update Advertiser Profile Details' : 'تحديث بيانات المعلن في الملف الشخصي'}
+            </h2>
             <button
               type="button"
               onClick={() => setIsProfileEditOpen(false)}
@@ -2019,7 +2295,9 @@ export function OwnerPortal({
           </div>
           <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#6B7280]">الاسم</label>
+              <label className="mb-1 block text-xs font-semibold text-[#6B7280]">
+                {isEn ? 'Name' : 'الاسم'}
+              </label>
               <input
                 type="text"
                 required
@@ -2029,25 +2307,29 @@ export function OwnerPortal({
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#6B7280]">رقم الهاتف</label>
+              <label className="mb-1 block text-xs font-semibold text-[#6B7280]">
+                {isEn ? 'Phone Number' : 'رقم الهاتف'}
+              </label>
               <input
                 type="tel"
                 required
                 dir="ltr"
                 value={editProfilePhone}
                 onChange={(e) => setEditProfilePhone(e.target.value)}
-                className="h-10 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-right text-xs text-[#1F2937]"
+                className="h-10 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-start text-xs text-[#1F2937]"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#6B7280]">صفة المعلن</label>
+              <label className="mb-1 block text-xs font-semibold text-[#6B7280]">
+                {isEn ? 'Advertiser Role' : 'صفة المعلن'}
+              </label>
               <select
                 value={editProfileAdvType}
                 onChange={(e) => setEditProfileAdvType(e.target.value as AdvertiserTypeCode)}
                 className="h-10 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-xs font-semibold text-[#1F2937]"
               >
-                <option value="owner">مالك مباشر</option>
-                <option value="broker">مكتب / وسيط</option>
+                <option value="owner">{isEn ? 'Direct Owner' : 'مالك مباشر'}</option>
+                <option value="broker">{isEn ? 'Broker / Agency' : 'مكتب / وسيط'}</option>
               </select>
             </div>
           </div>
@@ -2055,9 +2337,15 @@ export function OwnerPortal({
             <button
               type="submit"
               disabled={savingProfile}
-              className="rounded-xl bg-[#1E3A5F] px-4 py-2 text-xs font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+              className="rounded-xl bg-[#0B3954] px-4 py-2 text-xs font-bold text-white hover:bg-[#082A3E] disabled:opacity-60"
             >
-              {savingProfile ? 'جاري الحفظ...' : 'حفظ البيانات'}
+              {savingProfile
+                ? isEn
+                  ? 'Saving...'
+                  : 'جاري الحفظ...'
+                : isEn
+                ? 'Save Profile'
+                : 'حفظ البيانات'}
             </button>
           </div>
         </form>
@@ -2066,14 +2354,14 @@ export function OwnerPortal({
       {/* Quota & Subscription Dashboard Card (`my_subscription` RPC) */}
       {subSummary && (
         <section
-          aria-label="ملخص رصيد الإعلانات والاشتراك"
+          aria-label={isEn ? 'Subscription and Listing Quota Summary' : 'ملخص رصيد الإعلانات والاشتراك'}
           className="mt-5 rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs sm:p-6"
         >
           <div className="flex flex-col justify-between gap-4 border-b border-stone-100 pb-4 sm:flex-row sm:items-center">
             <div className="flex flex-wrap items-center gap-2">
-              <Crown className="h-5 w-5 text-[#C5A880]" />
-              <span className="text-base font-bold text-[#1E3A5F]">
-                باقتك الحالية: {subSummary.planName}
+              <Crown className="h-5 w-5 text-[#D4A373]" />
+              <span className="text-base font-bold text-[#0B3954]">
+                {isEn ? `Current Plan: ${subSummary.planName}` : `باقتك الحالية: ${subSummary.planName}`}
               </span>
 
               <span
@@ -2088,20 +2376,30 @@ export function OwnerPortal({
                 }`}
               >
                 {subSummary.status === 'active'
-                  ? 'اشتراك مفعّل'
+                  ? isEn
+                    ? 'Active Subscription'
+                    : 'اشتراك مفعّل'
                   : subSummary.pendingRequest || subSummary.status === 'pending'
-                  ? 'طلب ترقية قيد المراجعة'
+                  ? isEn
+                    ? 'Upgrade Under Review'
+                    : 'طلب ترقية قيد المراجعة'
                   : subSummary.status === 'rejected'
-                  ? 'طلب سابق مرفوض'
+                  ? isEn
+                    ? 'Previous Request Rejected'
+                    : 'طلب سابق مرفوض'
                   : subSummary.status === 'expired'
-                  ? 'انتهى الاشتراك'
+                  ? isEn
+                    ? 'Subscription Expired'
+                    : 'انتهى الاشتراك'
+                  : isEn
+                  ? 'Free Plan'
                   : 'باقة مجانية'}
               </span>
 
               {subSummary.isFeaturedEligible && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-[#C5A880] px-2.5 py-0.5 text-[11px] font-bold text-[#1F2937]">
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#D4A373] px-2.5 py-0.5 text-[11px] font-bold text-[#1F2937]">
                   <Sparkles className="h-3 w-3" />
-                  شارة مميز مفعّلة
+                  {isEn ? 'Featured Badge Active' : 'شارة مميز مفعّلة'}
                 </span>
               )}
             </div>
@@ -2111,12 +2409,16 @@ export function OwnerPortal({
               onClick={() => onNavigate('pricing')}
               className={`min-h-[42px] shrink-0 rounded-xl px-4 py-2 text-xs font-bold shadow-xs transition ${
                 !canAddAnotherUnit
-                  ? 'bg-[#1E3A5F] text-white hover:bg-[#172E4D]'
-                  : 'bg-[#C5A880] text-[#1F2937] hover:bg-[#b5976d]'
+                  ? 'bg-[#0B3954] text-white hover:bg-[#082A3E]'
+                  : 'bg-[#D4A373] text-[#1F2937] hover:bg-[#c49260]'
               }`}
             >
               {!canAddAnotherUnit
-                ? 'وصلت للحد الأقصى — ترقية الباقة الآن'
+                ? isEn
+                  ? 'Limit Reached — Upgrade Now'
+                  : 'وصلت للحد الأقصى — ترقية الباقة الآن'
+                : isEn
+                ? 'Upgrade Plan for More Quota & Boost'
                 : 'ترقية الباقة لزيادة الرصيد والتمييز'}
             </button>
           </div>
@@ -2124,41 +2426,53 @@ export function OwnerPortal({
           <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-4 py-3">
               <span className="block text-[11px] font-semibold text-[#6B7280]">
-                الإعلانات المستخدمة
+                {isEn ? 'Used Listings' : 'الإعلانات المستخدمة'}
               </span>
-              <span className="mt-1 block text-xl font-bold text-[#1E3A5F]">
-                {usedUnitsCount.toLocaleString('ar-EG')}
-                <span className="mr-1 text-xs font-medium text-[#6B7280]">
-                  من أصل {maxUnits.toLocaleString('ar-EG')}
+              <span className="mt-1 block text-xl font-bold text-[#0B3954]">
+                {formatNum(usedUnitsCount, lang)}
+                <span className="ms-1 text-xs font-medium text-[#6B7280]">
+                  {isEn ? `of ${formatNum(maxUnits, 'en')}` : `من أصل ${formatNum(maxUnits, 'ar')}`}
                 </span>
               </span>
             </div>
 
             <div className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-4 py-3">
               <span className="block text-[11px] font-semibold text-[#6B7280]">
-                الإعلانات المتبقية
+                {isEn ? 'Remaining Listings' : 'الإعلانات المتبقية'}
               </span>
               <span
                 className={`mt-1 block text-xl font-bold ${
                   canAddAnotherUnit ? 'text-emerald-700' : 'text-amber-700'
                 }`}
               >
-                {remainingUnitsCount.toLocaleString('ar-EG')}
-                <span className="mr-1 text-xs font-medium text-[#6B7280]">
-                  {remainingUnitsCount === 1 ? 'إعلان متبقٍ' : 'إعلانات متبقية'}
+                {formatNum(remainingUnitsCount, lang)}
+                <span className="ms-1 text-xs font-medium text-[#6B7280]">
+                  {isEn
+                    ? remainingUnitsCount === 1
+                      ? 'slot left'
+                      : 'slots left'
+                    : remainingUnitsCount === 1
+                    ? 'إعلان متبقٍ'
+                    : 'إعلانات متبقية'}
                 </span>
               </span>
             </div>
 
             <div className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-4 py-3">
               <span className="block text-[11px] font-semibold text-[#6B7280]">
-                صلاحية الاشتراك
+                {isEn ? 'Plan Validity' : 'صلاحية الاشتراك'}
               </span>
               <span className="mt-1 block text-sm font-bold text-[#1F2937]">
                 {subSummary.expiresAt
-                  ? `سارٍ حتى ${formatArabicDate(subSummary.expiresAt.slice(0, 10))}`
+                  ? isEn
+                    ? `Valid until ${formatDateLocale(subSummary.expiresAt.slice(0, 10), 'en')}`
+                    : `سارٍ حتى ${formatDateLocale(subSummary.expiresAt.slice(0, 10), 'ar')}`
                   : subSummary.isFeaturedEligible
-                  ? 'مفعّل — تمييز تلقائي للوحدات'
+                  ? isEn
+                    ? 'Active — Auto-Featured Units'
+                    : 'مفعّل — تمييز تلقائي للوحدات'
+                  : isEn
+                  ? 'Unlimited (Free Plan)'
                   : 'مفتوحة (الباقة المجانية)'}
               </span>
             </div>
@@ -2178,15 +2492,19 @@ export function OwnerPortal({
                 <span className="inline-flex items-center gap-2">
                   <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" />
                   {daysRemaining <= 0
-                    ? 'انتهت صلاحية باقة اشتراكك أو قاربت على الانتهاء اليوم — جدد الاشتراك لاستمرار تمييز وحداتك.'
-                    : `تنبيه: باقة اشتراكك الحالية تنتهي خلال ${daysRemaining.toLocaleString('ar-EG')} ${daysRemaining === 1 ? 'يوم' : 'أيام'} (${formatArabicDate(subSummary.expiresAt.slice(0, 10))}).`}
+                    ? isEn
+                      ? 'Your subscription has expired or expires today — renew now to keep featured badges active.'
+                      : 'انتهت صلاحية باقة اشتراكك أو قاربت على الانتهاء اليوم — جدد الاشتراك لاستمرار تمييز وحداتك.'
+                    : isEn
+                    ? `Notice: Your current plan expires in ${formatNum(daysRemaining, 'en')} day${daysRemaining === 1 ? '' : 's'} (${formatDateLocale(subSummary.expiresAt.slice(0, 10), 'en')}).`
+                    : `تنبيه: باقة اشتراكك الحالية تنتهي خلال ${formatNum(daysRemaining, 'ar')} ${daysRemaining === 1 ? 'يوم' : 'أيام'} (${formatDateLocale(subSummary.expiresAt.slice(0, 10), 'ar')}).`}
                 </span>
                 <button
                   type="button"
                   onClick={() => onNavigate('pricing')}
-                  className="rounded-lg bg-[#1E3A5F] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#172E4D]"
+                  className="rounded-lg bg-[#0B3954] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#082A3E]"
                 >
-                  تجديد الاشتراك الآن
+                  {isEn ? 'Renew Subscription' : 'تجديد الاشتراك الآن'}
                 </button>
               </div>
             );
@@ -2195,28 +2513,31 @@ export function OwnerPortal({
           {!canAddAnotherUnit && (
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-950">
               <span>
-                وصلت للحد الأقصى المسموح به في باقتك الحالية ({maxUnits.toLocaleString('ar-EG')}{' '}
-                {maxUnits === 1 ? 'إعلان' : 'إعلانات'}). قم بالترقية لإضافة وحدات جديدة وتفعيل شارة الإعلان المميز.
+                {isEn
+                  ? `You reached the maximum limit of your current plan (${formatNum(maxUnits, 'en')} listing${maxUnits === 1 ? '' : 's'}). Upgrade to publish more units and unlock the Featured badge.`
+                  : `وصلت للحد الأقصى المسموح به في باقتك الحالية (${formatNum(maxUnits, 'ar')} ${maxUnits === 1 ? 'إعلان' : 'إعلانات'}). قم بالترقية لإضافة وحدات جديدة وتفعيل شارة الإعلان المميز.`}
               </span>
               <button
                 type="button"
                 onClick={() => onNavigate('pricing')}
-                className="rounded-lg bg-[#1E3A5F] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#172E4D]"
+                className="rounded-lg bg-[#0B3954] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#082A3E]"
               >
-                عرض الباقات والترقية
+                {isEn ? 'View Plans & Upgrade' : 'عرض الباقات والترقية'}
               </button>
             </div>
           )}
 
           {subSummary.pendingRequest && (
             <p className="mt-3 rounded-xl border border-amber-200/80 bg-amber-50/70 px-4 py-2.5 text-xs font-semibold text-amber-900">
-              طلبك قيد المراجعة: {subSummary.pendingRequest.planName} — سيتم تفعيل الباقة وتمييز وحداتك تلقائياً فور اعتماد الإيصال من الإدارة.
+              {isEn
+                ? `Pending Request: ${subSummary.pendingRequest.planName} — your plan and featured badges will activate automatically once your receipt is approved.`
+                : `طلبك قيد المراجعة: ${subSummary.pendingRequest.planName} — سيتم تفعيل الباقة وتمييز وحداتك تلقائياً فور اعتماد الإيصال من الإدارة.`}
             </p>
           )}
 
           {subSummary.status === 'rejected' && subSummary.adminNote && (
             <p className="mt-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-semibold text-red-800">
-              ملاحظة الإدارة على آخر طلب: {subSummary.adminNote}
+              {isEn ? `Admin note on last request: ${subSummary.adminNote}` : `ملاحظة الإدارة على آخر طلب: ${subSummary.adminNote}`}
             </p>
           )}
         </section>
@@ -2226,20 +2547,22 @@ export function OwnerPortal({
       <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-2">
         {/* Privacy-Safe Contact Reveal Stats */}
         <section
-          aria-label="إحصائيات كشف رقم التواصل"
+          aria-label={isEn ? 'Contact Reveal Analytics' : 'إحصائيات كشف رقم التواصل'}
           className="rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs sm:p-6"
         >
           <div className="flex items-start justify-between gap-3 border-b border-stone-100 pb-3.5">
             <div className="flex items-center gap-2">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#1E3A5F]">
-                <BarChart3 className="h-4.5 w-4.5 text-[#C5A880]" />
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#0B3954]">
+                <BarChart3 className="h-4.5 w-4.5 text-[#D4A373]" />
               </div>
               <div>
-                <h2 className="text-sm font-bold text-[#1E3A5F]">
-                  إحصائيات كشف رقم التواصل (التفاعل)
+                <h2 className="text-sm font-bold text-[#0B3954]">
+                  {isEn ? 'Contact Reveal Analytics' : 'إحصائيات كشف رقم التواصل (التفاعل)'}
                 </h2>
                 <p className="text-[11px] text-[#6B7280]">
-                  أرقام مجمّعة لعدد مرات طلب رقمك دون كشف هوية الزوار.
+                  {isEn
+                    ? 'Aggregated contact reveal counts while keeping visitor privacy protected.'
+                    : 'أرقام مجمّعة لعدد مرات طلب رقمك دون كشف هوية الزوار.'}
                 </p>
               </div>
             </div>
@@ -2247,37 +2570,47 @@ export function OwnerPortal({
 
           <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             <div className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-3 text-center">
-              <span className="block text-[11px] font-semibold text-[#6B7280]">إجمالي المشاهدات</span>
-              <span className="mt-1 block text-xl font-bold text-[#1E3A5F]">
-                {(viewAnalytics?.totalViews ?? 0).toLocaleString('ar-EG')}
+              <span className="block text-[11px] font-semibold text-[#6B7280]">
+                {isEn ? 'Total Views' : 'إجمالي المشاهدات'}
+              </span>
+              <span className="mt-1 block text-xl font-bold text-[#0B3954]">
+                {formatNum(viewAnalytics?.totalViews ?? 0, lang)}
               </span>
             </div>
             <div className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-3 text-center">
-              <span className="block text-[11px] font-semibold text-[#6B7280]">كشف الرقم (الكلي)</span>
-              <span className="mt-1 block text-xl font-bold text-[#1E3A5F]">
-                {(revealStats?.totalReveals ?? 0).toLocaleString('ar-EG')}
+              <span className="block text-[11px] font-semibold text-[#6B7280]">
+                {isEn ? 'Total Reveals' : 'كشف الرقم (الكلي)'}
+              </span>
+              <span className="mt-1 block text-xl font-bold text-[#0B3954]">
+                {formatNum(revealStats?.totalReveals ?? 0, lang)}
               </span>
             </div>
             <div className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-3 text-center">
-              <span className="block text-[11px] font-semibold text-[#6B7280]">تفاعل آخر ٧ أيام</span>
+              <span className="block text-[11px] font-semibold text-[#6B7280]">
+                {isEn ? 'Last 7 Days' : 'تفاعل آخر ٧ أيام'}
+              </span>
               <span className="mt-1 block text-xl font-bold text-emerald-700">
-                {(revealStats?.revealsLast7Days ?? 0).toLocaleString('ar-EG')}
+                {formatNum(revealStats?.revealsLast7Days ?? 0, lang)}
               </span>
             </div>
             <div className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-3 text-center">
-              <span className="block text-[11px] font-semibold text-[#6B7280]">آخر ٣٠ يوماً</span>
+              <span className="block text-[11px] font-semibold text-[#6B7280]">
+                {isEn ? 'Last 30 Days' : 'آخر ٣٠ يوماً'}
+              </span>
               <span className="mt-1 block text-xl font-bold text-[#1F2937]">
-                {(revealStats?.revealsLast30Days ?? 0).toLocaleString('ar-EG')}
+                {formatNum(revealStats?.revealsLast30Days ?? 0, lang)}
               </span>
             </div>
           </div>
 
           {/* Dedicated Broker Catalog Share & Bio Bar */}
-          <div className="mt-4 rounded-xl border border-[#C5A880]/60 bg-[#FAF6F0] p-3.5">
+          <div className="mt-4 rounded-xl border border-[#D4A373]/60 bg-[#FAF6F0] p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <span className="block text-xs font-bold text-[#1E3A5F]">
-                  رابط الكتالوج الخاص بك (بدون إعلانات منافسين)
+                <span className="block text-xs font-bold text-[#0B3954]">
+                  {isEn
+                    ? 'Your Dedicated Catalog Link (Zero Competitor Ads)'
+                    : 'رابط الكتالوج الخاص بك (بدون إعلانات منافسين)'}
                 </span>
                 <span className="text-[11px] text-[#6B7280]" dir="ltr">
                   /b/{myCatalogSlug}
@@ -2289,15 +2622,23 @@ export function OwnerPortal({
                 className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
                   copiedCatalogUrl
                     ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                    : 'border-[#C5A880] bg-white text-[#1E3A5F] hover:bg-stone-50'
+                    : 'border-[#D4A373] bg-white text-[#0B3954] hover:bg-stone-50'
                 }`}
               >
                 {copiedCatalogUrl ? (
                   <Check className="h-3.5 w-3.5 text-emerald-600" />
                 ) : (
-                  <Copy className="h-3.5 w-3.5 text-[#C5A880]" />
+                  <Copy className="h-3.5 w-3.5 text-[#D4A373]" />
                 )}
-                <span>{copiedCatalogUrl ? 'تم نسخ رابط الكتالوج' : 'نسخ رابط الكتالوج'}</span>
+                <span>
+                  {copiedCatalogUrl
+                    ? isEn
+                      ? 'Catalog Link Copied'
+                      : 'تم نسخ رابط الكتالوج'
+                    : isEn
+                    ? 'Copy Catalog Link'
+                    : 'نسخ رابط الكتالوج'}
+                </span>
               </button>
             </div>
 
@@ -2307,15 +2648,25 @@ export function OwnerPortal({
                 maxLength={250}
                 value={brokerBio}
                 onChange={(e) => setBrokerBio(e.target.value)}
-                placeholder="اكتب نبذة مختصرة عن مكتبك أو خبرتك لتظهر في صفحة الكتالوج..."
-                className="h-9 flex-1 rounded-lg border border-stone-200 bg-white px-3 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                placeholder={
+                  isEn
+                    ? 'Write a short bio about your agency or experience for your catalog page...'
+                    : 'اكتب نبذة مختصرة عن مكتبك أو خبرتك لتظهر في صفحة الكتالوج...'
+                }
+                className="h-9 flex-1 rounded-lg border border-stone-200 bg-white px-3 text-xs text-[#1F2937] focus:border-[#0B3954] focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={savingBrokerBio}
-                className="h-9 shrink-0 rounded-lg bg-[#1E3A5F] px-3.5 text-xs font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+                className="h-9 shrink-0 rounded-lg bg-[#0B3954] px-3.5 text-xs font-bold text-white hover:bg-[#082A3E] disabled:opacity-60"
               >
-                {savingBrokerBio ? 'جاري الحفظ...' : 'حفظ النبذة'}
+                {savingBrokerBio
+                  ? isEn
+                    ? 'Saving...'
+                    : 'جاري الحفظ...'
+                  : isEn
+                  ? 'Save Bio'
+                  : 'حفظ النبذة'}
               </button>
             </form>
           </div>
@@ -2323,7 +2674,7 @@ export function OwnerPortal({
 
         {/* Owner Verification Card */}
         <section
-          aria-label="حالة توثيق المعلن"
+          aria-label={isEn ? 'Advertiser Verification Status' : 'حالة توثيق المعلن'}
           className="rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs sm:p-6"
         >
           {(() => {
@@ -2341,14 +2692,16 @@ export function OwnerPortal({
               <>
                 <div className="flex flex-wrap items-start justify-between gap-3 border-b border-stone-100 pb-3.5">
                   <div className="flex items-center gap-2">
-                    <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#1E3A5F]">
+                    <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#0B3954]">
                       <BadgeCheck
-                        className={`h-5 w-5 ${isVerified ? 'text-emerald-600' : 'text-[#C5A880]'}`}
+                        className={`h-5 w-5 ${isVerified ? 'text-emerald-600' : 'text-[#D4A373]'}`}
                       />
                     </div>
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="text-sm font-bold text-[#1E3A5F]">توثيق حساب المعلن</h2>
+                        <h2 className="text-sm font-bold text-[#0B3954]">
+                          {isEn ? 'Advertiser Account Verification' : 'توثيق حساب المعلن'}
+                        </h2>
                         <span
                           className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
                             isVerified
@@ -2359,17 +2712,29 @@ export function OwnerPortal({
                           }`}
                         >
                           {isVerified
-                            ? 'حساب موثق'
+                            ? isEn
+                              ? 'Verified Account'
+                              : 'حساب موثق'
                             : isPending
-                            ? 'قيد المراجعة'
+                            ? isEn
+                              ? 'Under Review'
+                              : 'قيد المراجعة'
                             : myVerification?.rejectionReason
-                            ? 'مرفوض — يحتاج إعادة رفع'
+                            ? isEn
+                              ? 'Rejected — Re-upload Needed'
+                              : 'مرفوض — يحتاج إعادة رفع'
+                            : isEn
+                            ? 'Unverified'
                             : 'غير موثق'}
                         </span>
                       </div>
                       <p className="text-[11px] text-[#6B7280]">
                         {isVerified
-                          ? 'شارة «معلن موثق» ظاهرة الآن على جميع وحداتك لرفع ثقة المستأجرين.'
+                          ? isEn
+                            ? 'The "Verified Advertiser" badge is live on all your units to boost renter trust.'
+                            : 'شارة «معلن موثق» ظاهرة الآن على جميع وحداتك لرفع ثقة المستأجرين.'
+                          : isEn
+                          ? 'Upload your ID or ownership document to earn the "Verified Advertiser" badge.'
                           : 'ارفع إثبات الهوية أو ملكية الوحدة للحصول على شارة «معلن موثق».'}
                       </p>
                     </div>
@@ -2379,14 +2744,20 @@ export function OwnerPortal({
                     <button
                       type="button"
                       onClick={() => setIsVerificationFormOpen((prev) => !prev)}
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#1E3A5F] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#172E4D]"
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0B3954] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#082A3E]"
                     >
-                      <FileCheck2 className="h-3.5 w-3.5 text-[#C5A880]" />
+                      <FileCheck2 className="h-3.5 w-3.5 text-[#D4A373]" />
                       <span>
                         {isVerificationFormOpen
-                          ? 'إخفاء النموذج'
+                          ? isEn
+                            ? 'Hide Form'
+                            : 'إخفاء النموذج'
                           : isVerified
-                          ? 'تحديث المستند'
+                          ? isEn
+                            ? 'Update Document'
+                            : 'تحديث المستند'
+                          : isEn
+                          ? 'Verify Account Now'
                           : 'توثيق الحساب الآن'}
                       </span>
                     </button>
@@ -2395,13 +2766,17 @@ export function OwnerPortal({
 
                 {myVerification?.status === 'unverified' && myVerification.rejectionReason && (
                   <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800">
-                    سبب رفض الطلب السابق: {myVerification.rejectionReason}
+                    {isEn
+                      ? `Rejection reason: ${myVerification.rejectionReason}`
+                      : `سبب رفض الطلب السابق: ${myVerification.rejectionReason}`}
                   </div>
                 )}
 
                 {isPending && (
                   <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-900">
-                    تم استلام مستندك وهو قيد المراجعة من إدارة AgzStay حالياً.
+                    {isEn
+                      ? 'Your verification document has been received and is currently under admin review.'
+                      : 'تم استلام مستندك وهو قيد المراجعة من إدارة AgzStay حالياً.'}
                   </div>
                 )}
 
@@ -2410,7 +2785,7 @@ export function OwnerPortal({
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div>
                         <label className="mb-1 block text-xs font-semibold text-[#6B7280]">
-                          نوع المستند
+                          {isEn ? 'Document Type' : 'نوع المستند'}
                         </label>
                         <select
                           value={verDocType}
@@ -2419,23 +2794,29 @@ export function OwnerPortal({
                           }
                           className="h-10 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-2.5 text-xs font-semibold text-[#1F2937]"
                         >
-                          <option value="national-id">بطاقة رقم قومي</option>
-                          <option value="ownership-contract">عقد ملكية أو إيجار موثق</option>
-                          <option value="resort-card">كارنيه قرية / اتحاد ملاك</option>
-                          <option value="authorization">تفويض رسمي من المالك</option>
+                          <option value="national-id">{isEn ? 'National ID Card' : 'بطاقة رقم قومي'}</option>
+                          <option value="ownership-contract">
+                            {isEn ? 'Ownership / Lease Contract' : 'عقد ملكية أو إيجار موثق'}
+                          </option>
+                          <option value="resort-card">
+                            {isEn ? 'Resort / Owners Card' : 'كارنيه قرية / اتحاد ملاك'}
+                          </option>
+                          <option value="authorization">
+                            {isEn ? 'Owner Authorization Letter' : 'تفويض رسمي من المالك'}
+                          </option>
                         </select>
                       </div>
 
                       <div>
                         <label className="mb-1 block text-xs font-semibold text-[#6B7280]">
-                          رقم المستند (اختياري)
+                          {isEn ? 'Document Number (Optional)' : 'رقم المستند (اختياري)'}
                         </label>
                         <input
                           type="text"
                           dir="ltr"
                           value={verDocNumber}
                           onChange={(e) => setVerDocNumber(e.target.value)}
-                          placeholder="مثال: آخر ٤ أرقام أو رقم العقد"
+                          placeholder={isEn ? 'e.g. Last 4 digits or contract #' : 'مثال: آخر ٤ أرقام أو رقم العقد'}
                           className="h-10 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-left text-xs text-[#1F2937]"
                         />
                       </div>
@@ -2444,7 +2825,7 @@ export function OwnerPortal({
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div>
                         <label className="mb-1 block text-xs font-semibold text-[#6B7280]">
-                          رقم الهاتف للتأكيد
+                          {isEn ? 'Confirmation Phone' : 'رقم الهاتف للتأكيد'}
                         </label>
                         <input
                           type="tel"
@@ -2453,18 +2834,24 @@ export function OwnerPortal({
                           value={verPhone}
                           onChange={(e) => setVerPhone(e.target.value)}
                           placeholder="01012345678"
-                          className="h-10 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-right text-xs text-[#1F2937]"
+                          className="h-10 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-start text-xs text-[#1F2937]"
                         />
                       </div>
 
                       <div>
                         <label className="mb-1 block text-xs font-semibold text-[#6B7280]">
-                          ملف المستند (JPG / PNG / WebP / PDF حتى ٥ ميجا)
+                          {isEn
+                            ? 'Document File (JPG / PNG / WebP / PDF up to 5 MB)'
+                            : 'ملف المستند (JPG / PNG / WebP / PDF حتى ٥ ميجا)'}
                         </label>
-                        <label className="flex h-10 cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[#1E3A5F]/40 bg-[#FAF9F6] px-3 text-xs font-semibold text-[#1E3A5F] hover:bg-stone-100">
+                        <label className="flex h-10 cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[#0B3954]/40 bg-[#FAF9F6] px-3 text-xs font-semibold text-[#0B3954] hover:bg-stone-100">
                           <Upload className="h-3.5 w-3.5" />
                           <span className="truncate">
-                            {verFile ? verFile.name : 'اختر صورة أو ملف PDF'}
+                            {verFile
+                              ? verFile.name
+                              : isEn
+                              ? 'Select image or PDF'
+                              : 'اختر صورة أو ملف PDF'}
                           </span>
                           <input
                             type="file"
@@ -2482,16 +2869,22 @@ export function OwnerPortal({
                         onClick={() => setIsVerificationFormOpen(false)}
                         className="rounded-xl border border-stone-200/70 px-3.5 py-2 text-xs font-bold text-[#6B7280]"
                       >
-                        إلغاء
+                        {isEn ? 'Cancel' : 'إلغاء'}
                       </button>
                       <button
                         type="submit"
                         disabled={submittingVerification}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#1E3A5F] px-4 py-2 text-xs font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B3954] px-4 py-2 text-xs font-bold text-white hover:bg-[#082A3E] disabled:opacity-60"
                       >
                         {submittingVerification && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
                         <span>
-                          {submittingVerification ? 'جاري الرفع والإرسال...' : 'إرسال للمراجعة'}
+                          {submittingVerification
+                            ? isEn
+                              ? 'Uploading & Submitting...'
+                              : 'جاري الرفع والإرسال...'
+                            : isEn
+                            ? 'Submit for Review'
+                            : 'إرسال للمراجعة'}
                         </span>
                       </button>
                     </div>
@@ -2525,16 +2918,16 @@ export function OwnerPortal({
               <button
                 type="button"
                 onClick={() => onNavigate('pricing')}
-                className="rounded-lg bg-[#1E3A5F] px-3 py-1 text-[11px] font-bold text-white hover:bg-[#172E4D]"
+                className="rounded-lg bg-[#0B3954] px-3 py-1 text-[11px] font-bold text-white hover:bg-[#082A3E]"
               >
-                ترقية الباقة
+                {isEn ? 'Upgrade Plan' : 'ترقية الباقة'}
               </button>
             )}
             <button
               type="button"
               onClick={() => setFeedback(null)}
               className="rounded-lg p-1 hover:bg-black/5"
-              aria-label="إغلاق التنبيه"
+              aria-label={isEn ? 'Dismiss alert' : 'إغلاق التنبيه'}
             >
               <X className="h-4 w-4" />
             </button>
@@ -2550,10 +2943,16 @@ export function OwnerPortal({
 
       {/* Add / Edit Form */}
       {isFormOpen && (
-        <section className="mt-6 rounded-2xl border border-[#1E3A5F]/20 bg-white p-5 shadow-xs sm:p-7">
+        <section className="mt-6 rounded-2xl border border-[#0B3954]/20 bg-white p-5 shadow-xs sm:p-7">
           <div className="flex items-center justify-between border-b border-stone-100 pb-4">
-            <h2 className="text-lg font-bold text-[#1E3A5F]">
-              {editingUnitId ? 'تعديل بيانات الوحدة' : 'إضافة وحدة عقارية جديدة'}
+            <h2 className="text-lg font-bold text-[#0B3954]">
+              {editingUnitId
+                ? isEn
+                  ? 'Edit Unit Details'
+                  : 'تعديل بيانات الوحدة'
+                : isEn
+                ? 'Add New Property Listing'
+                : 'إضافة وحدة عقارية جديدة'}
             </h2>
             <button
               type="button"
@@ -2562,7 +2961,7 @@ export function OwnerPortal({
                 setEditingUnitId(null);
               }}
               className="rounded-xl p-2 text-[#6B7280] hover:bg-slate-100"
-              aria-label="إغلاق النموذج"
+              aria-label={isEn ? 'Close form' : 'إغلاق النموذج'}
             >
               <X className="h-5 w-5" />
             </button>
@@ -2572,32 +2971,36 @@ export function OwnerPortal({
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
               <div className="md:col-span-3">
                 <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                  عنوان الإعلان
+                  {isEn ? 'Listing Title' : 'عنوان الإعلان'}
                 </label>
                 <input
                   type="text"
                   required
                   value={form.title}
                   onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))}
-                  placeholder="مثال: شاليه غرفتين يطل على البحيرة في مراسي"
-                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                  placeholder={
+                    isEn
+                      ? 'e.g. 2BR Lagoon-View Chalet in Marassi'
+                      : 'مثال: شاليه غرفتين يطل على البحيرة في مراسي'
+                  }
+                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                 />
               </div>
 
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                  نوع العقار
+                  {isEn ? 'Property Type' : 'نوع العقار'}
                 </label>
                 <select
                   value={form.propertyType}
                   onChange={(e) =>
                     setForm((p) => ({ ...p, propertyType: e.target.value as PropertyType }))
                   }
-                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                 >
                   {EDITABLE_PROPERTY_TYPES.map((t) => (
                     <option key={t} value={t}>
-                      {t}
+                      {localizePropertyType(t, lang)}
                     </option>
                   ))}
                 </select>
@@ -2605,7 +3008,7 @@ export function OwnerPortal({
 
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                  صفة المعلن
+                  {isEn ? 'Advertiser Role' : 'صفة المعلن'}
                 </label>
                 <select
                   value={form.advertiserRole}
@@ -2615,11 +3018,11 @@ export function OwnerPortal({
                       advertiserRole: e.target.value as AdvertiserRoleLabel,
                     }))
                   }
-                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                 >
                   {EDITABLE_ADVERTISER_ROLES.map((r) => (
                     <option key={r} value={r}>
-                      {r}
+                      {localizeAdvertiserRole(r, lang)}
                     </option>
                   ))}
                 </select>
@@ -2627,7 +3030,9 @@ export function OwnerPortal({
 
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                  رقم الواتساب للتواصل (محمي في chalet_contacts)
+                  {isEn
+                    ? 'WhatsApp Contact Number (Protected)'
+                    : 'رقم الواتساب للتواصل (محمي في chalet_contacts)'}
                 </label>
                 <input
                   type="tel"
@@ -2636,7 +3041,7 @@ export function OwnerPortal({
                   value={form.ownerPhone}
                   onChange={(e) => setForm((p) => ({ ...p, ownerPhone: e.target.value }))}
                   placeholder="01012345678"
-                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-right text-sm font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-start text-sm font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                 />
               </div>
             </div>
@@ -2644,9 +3049,11 @@ export function OwnerPortal({
             {/* 3-Level Location + Manual Override */}
             <div className="rounded-2xl border border-stone-200/70 bg-[#FAF9F6] p-4">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1E3A5F]">
-                  <MapPin className="h-4 w-4 text-[#C5A880]" />
-                  الموقع (المحافظة ← المدينة ← القرية / المنطقة)
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0B3954]">
+                  <MapPin className="h-4 w-4 text-[#D4A373]" />
+                  {isEn
+                    ? 'Location (Governorate → City → Resort / Area)'
+                    : 'الموقع (المحافظة ← المدينة ← القرية / المنطقة)'}
                 </span>
                 <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#6B7280]">
                   <input
@@ -2655,23 +3062,25 @@ export function OwnerPortal({
                     onChange={(e) =>
                       setForm((p) => ({ ...p, manualLocationMode: e.target.checked }))
                     }
-                    className="h-4 w-4 accent-[#1E3A5F]"
+                    className="h-4 w-4 accent-[#0B3954]"
                   />
-                  <span>إدخال المدينة والمنطقة يدوياً</span>
+                  <span>{isEn ? 'Enter city & area manually' : 'إدخال المدينة والمنطقة يدوياً'}</span>
                 </label>
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#6B7280]">المحافظة</label>
+                  <label className="mb-1 block text-xs font-semibold text-[#6B7280]">
+                    {isEn ? 'Governorate' : 'المحافظة'}
+                  </label>
                   <select
                     value={form.governorate}
                     onChange={(e) => handleGovernorateSelect(e.target.value)}
-                    className="h-11 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none sm:text-sm"
+                    className="h-11 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:outline-none sm:text-sm"
                   >
                     {ALL_GOVERNORATE_NAMES.map((g) => (
                       <option key={g} value={g}>
-                        {g}
+                        {localizeGovernorate(g, lang)}
                       </option>
                     ))}
                   </select>
@@ -2679,7 +3088,7 @@ export function OwnerPortal({
 
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-[#6B7280]">
-                    المدينة / المركز
+                    {isEn ? 'City / District' : 'المدينة / المركز'}
                   </label>
                   {form.manualLocationMode ? (
                     <input
@@ -2687,18 +3096,18 @@ export function OwnerPortal({
                       required
                       value={form.city}
                       onChange={(e) => setForm((p) => ({ ...p, city: e.target.value }))}
-                      placeholder="اكتب اسم المدينة..."
-                      className="h-11 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none sm:text-sm"
+                      placeholder={isEn ? 'Enter city name...' : 'اكتب اسم المدينة...'}
+                      className="h-11 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:outline-none sm:text-sm"
                     />
                   ) : (
                     <select
                       value={form.city}
                       onChange={(e) => handleCitySelect(e.target.value)}
-                      className="h-11 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none sm:text-sm"
+                      className="h-11 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:outline-none sm:text-sm"
                     >
                       {citiesForSelectedGov.map((c) => (
                         <option key={c.name} value={c.name}>
-                          {c.name}
+                          {localizeCity(c.name, lang)}
                         </option>
                       ))}
                     </select>
@@ -2707,7 +3116,7 @@ export function OwnerPortal({
 
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-[#6B7280]">
-                    القرية / المنطقة / الحي
+                    {isEn ? 'Resort / Compound / Area' : 'القرية / المنطقة / الحي'}
                   </label>
                   {form.manualLocationMode || form.manualAreaMode ? (
                     <div className="flex gap-1.5">
@@ -2715,8 +3124,12 @@ export function OwnerPortal({
                         type="text"
                         value={form.areaOrVillage}
                         onChange={(e) => setForm((p) => ({ ...p, areaOrVillage: e.target.value }))}
-                        placeholder="اكتب اسم القرية أو الكمبوند يدوياً..."
-                        className="h-11 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none sm:text-sm"
+                        placeholder={
+                          isEn
+                            ? 'Enter resort or compound name...'
+                            : 'اكتب اسم القرية أو الكمبوند يدوياً...'
+                        }
+                        className="h-11 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:outline-none sm:text-sm"
                       />
                       {!form.manualLocationMode && areasForSelectedCity.length > 0 && (
                         <button
@@ -2728,9 +3141,9 @@ export function OwnerPortal({
                               areaOrVillage: areasForSelectedCity[0] ?? '',
                             }))
                           }
-                          className="h-11 shrink-0 rounded-xl border border-stone-200/70 bg-white px-2.5 text-[11px] font-semibold text-[#1E3A5F] hover:bg-stone-50"
+                          className="h-11 shrink-0 rounded-xl border border-stone-200/70 bg-white px-2.5 text-[11px] font-semibold text-[#0B3954] hover:bg-stone-50"
                         >
-                          القائمة
+                          {isEn ? 'List' : 'القائمة'}
                         </button>
                       )}
                     </div>
@@ -2745,15 +3158,21 @@ export function OwnerPortal({
                           setForm((p) => ({ ...p, areaOrVillage: val }));
                         }
                       }}
-                      className="h-11 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none sm:text-sm"
+                      className="h-11 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:outline-none sm:text-sm"
                     >
-                      <option value="">اختر المنطقة (اختياري)</option>
+                      <option value="">
+                        {isEn ? 'Select area (optional)' : 'اختر المنطقة (اختياري)'}
+                      </option>
                       {areasForSelectedCity.map((a) => (
                         <option key={a} value={a}>
                           {a}
                         </option>
                       ))}
-                      <option value="__custom__">+ أخرى (كتابة اسم قرية أو كمبوند يدوياً)</option>
+                      <option value="__custom__">
+                        {isEn
+                          ? '+ Other (type resort or compound manually)'
+                          : '+ أخرى (كتابة اسم قرية أو كمبوند يدوياً)'}
+                      </option>
                     </select>
                   )}
                 </div>
@@ -2764,7 +3183,13 @@ export function OwnerPortal({
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                  {isMonthlySelected ? 'الإيجار الشهري (ج.م)' : 'سعر الليلة (ج.م)'}
+                  {isMonthlySelected
+                    ? isEn
+                      ? 'Monthly Rent (EGP)'
+                      : 'الإيجار الشهري (ج.م)'
+                    : isEn
+                    ? 'Price Per Night (EGP)'
+                    : 'سعر الليلة (ج.م)'}
                 </label>
                 <input
                   type="number"
@@ -2772,38 +3197,56 @@ export function OwnerPortal({
                   required
                   value={form.priceText}
                   onChange={(e) => setForm((p) => ({ ...p, priceText: e.target.value }))}
-                  placeholder={isMonthlySelected ? 'مثال: 15000' : 'مثال: 2500'}
-                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                  placeholder={
+                    isMonthlySelected
+                      ? isEn
+                        ? 'e.g. 15000'
+                        : 'مثال: 15000'
+                      : isEn
+                      ? 'e.g. 2500'
+                      : 'مثال: 2500'
+                  }
+                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                 />
               </div>
 
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                  نوع العربون الاسترشادي
+                  {isEn ? 'Reference Deposit Type' : 'نوع العربون الاسترشادي'}
                 </label>
                 <select
                   value={form.depositType}
                   onChange={(e) =>
                     setForm((p) => ({ ...p, depositType: e.target.value as DepositType }))
                   }
-                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                 >
-                  <option value="percent">نسبة مئوية (%)</option>
-                  <option value="fixed">مبلغ ثابت (ج.م)</option>
+                  <option value="percent">{isEn ? 'Percentage (%)' : 'نسبة مئوية (%)'}</option>
+                  <option value="fixed">{isEn ? 'Fixed Amount (EGP)' : 'مبلغ ثابت (ج.م)'}</option>
                 </select>
               </div>
 
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                  قيمة العربون ({form.depositType === 'percent' ? '%' : 'ج.م'}) — اختياري
+                  {isEn
+                    ? `Deposit Value (${form.depositType === 'percent' ? '%' : 'EGP'}) — Optional`
+                    : `قيمة العربون (${form.depositType === 'percent' ? '%' : 'ج.م'}) — اختياري`}
                 </label>
                 <input
                   type="number"
                   min={0}
                   value={form.depositValueText}
                   onChange={(e) => setForm((p) => ({ ...p, depositValueText: e.target.value }))}
-                  placeholder={form.depositType === 'percent' ? 'مثال: 20' : 'مثال: 1000'}
-                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                  placeholder={
+                    form.depositType === 'percent'
+                      ? isEn
+                        ? 'e.g. 20'
+                        : 'مثال: 20'
+                      : isEn
+                      ? 'e.g. 1000'
+                      : 'مثال: 1000'
+                  }
+                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                 />
               </div>
             </div>
@@ -2813,29 +3256,33 @@ export function OwnerPortal({
               {!isMonthlySelected && (
                 <div>
                   <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                    رسوم النظافة والتجهيز (ج.م) — اختياري
+                    {isEn
+                      ? 'Cleaning & Prep Fee (EGP) — Optional'
+                      : 'رسوم النظافة والتجهيز (ج.م) — اختياري'}
                   </label>
                   <input
                     type="number"
                     min={0}
                     value={form.cleaningFeeText}
                     onChange={(e) => setForm((p) => ({ ...p, cleaningFeeText: e.target.value }))}
-                    placeholder="مثال: 500"
-                    className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                    placeholder={isEn ? 'e.g. 500' : 'مثال: 500'}
+                    className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                   />
                 </div>
               )}
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                  التأمين المسترد عند الاستلام (ج.م) — اختياري
+                  {isEn
+                    ? 'Refundable Security Deposit at Check-in (EGP) — Optional'
+                    : 'التأمين المسترد عند الاستلام (ج.م) — اختياري'}
                 </label>
                 <input
                   type="number"
                   min={0}
                   value={form.securityDepositText}
                   onChange={(e) => setForm((p) => ({ ...p, securityDepositText: e.target.value }))}
-                  placeholder="مثال: 2000"
-                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                  placeholder={isEn ? 'e.g. 2000' : 'مثال: 2000'}
+                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                 />
               </div>
             </div>
@@ -2844,17 +3291,21 @@ export function OwnerPortal({
             {!isMonthlySelected && (
               <div className="rounded-2xl border border-stone-200/70 bg-[#FAF9F6] p-4">
                 <div className="mb-3">
-                  <span className="block text-xs font-bold text-[#1E3A5F]">
-                    التسعير المرن للويك إند والمواسم (اختياري)
+                  <span className="block text-xs font-bold text-[#0B3954]">
+                    {isEn
+                      ? 'Flexible Weekend & Seasonal Pricing (Optional)'
+                      : 'التسعير المرن للويك إند والمواسم (اختياري)'}
                   </span>
                   <span className="text-[11px] text-[#6B7280]">
-                    تُطبّق تلقائياً على ليالي الخميس والجمعة أو خلال فترة الموسم المحددة.
+                    {isEn
+                      ? 'Automatically applies on Thursday & Friday nights or within your chosen seasonal date range.'
+                      : 'تُطبّق تلقائياً على ليالي الخميس والجمعة أو خلال فترة الموسم المحددة.'}
                   </span>
                 </div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
                   <div>
                     <label className="mb-1 block text-[11px] font-semibold text-[#6B7280]">
-                      سعر ليلة الويك إند (ج.م)
+                      {isEn ? 'Weekend Night (EGP)' : 'سعر ليلة الويك إند (ج.م)'}
                     </label>
                     <input
                       type="number"
@@ -2863,13 +3314,13 @@ export function OwnerPortal({
                       onChange={(e) =>
                         setForm((p) => ({ ...p, weekendPriceText: e.target.value }))
                       }
-                      placeholder="مثال: 3200"
-                      className="h-10 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                      placeholder={isEn ? 'e.g. 3200' : 'مثال: 3200'}
+                      className="h-10 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:outline-none"
                     />
                   </div>
                   <div>
                     <label className="mb-1 block text-[11px] font-semibold text-[#6B7280]">
-                      سعر ليلة الموسم (ج.م)
+                      {isEn ? 'Seasonal Night (EGP)' : 'سعر ليلة الموسم (ج.م)'}
                     </label>
                     <input
                       type="number"
@@ -2878,13 +3329,13 @@ export function OwnerPortal({
                       onChange={(e) =>
                         setForm((p) => ({ ...p, seasonalPriceText: e.target.value }))
                       }
-                      placeholder="مثال: 4000"
-                      className="h-10 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                      placeholder={isEn ? 'e.g. 4000' : 'مثال: 4000'}
+                      className="h-10 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:outline-none"
                     />
                   </div>
                   <div>
                     <label className="mb-1 block text-[11px] font-semibold text-[#6B7280]">
-                      اسم الموسم / العيد
+                      {isEn ? 'Season / Holiday Name' : 'اسم الموسم / العيد'}
                     </label>
                     <input
                       type="text"
@@ -2893,13 +3344,13 @@ export function OwnerPortal({
                       onChange={(e) =>
                         setForm((p) => ({ ...p, seasonalLabel: e.target.value }))
                       }
-                      placeholder="مثال: عيد الأضحى"
-                      className="h-10 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                      placeholder={isEn ? 'e.g. Eid Al-Adha' : 'مثال: عيد الأضحى'}
+                      className="h-10 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:outline-none"
                     />
                   </div>
                   <div>
                     <label className="mb-1 block text-[11px] font-semibold text-[#6B7280]">
-                      بداية الموسم
+                      {isEn ? 'Season Start' : 'بداية الموسم'}
                     </label>
                     <input
                       type="date"
@@ -2907,12 +3358,12 @@ export function OwnerPortal({
                       onChange={(e) =>
                         setForm((p) => ({ ...p, seasonalStart: e.target.value }))
                       }
-                      className="h-10 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                      className="h-10 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:outline-none"
                     />
                   </div>
                   <div>
                     <label className="mb-1 block text-[11px] font-semibold text-[#6B7280]">
-                      نهاية الموسم
+                      {isEn ? 'Season End' : 'نهاية الموسم'}
                     </label>
                     <input
                       type="date"
@@ -2920,7 +3371,7 @@ export function OwnerPortal({
                       onChange={(e) =>
                         setForm((p) => ({ ...p, seasonalEnd: e.target.value }))
                       }
-                      className="h-10 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                      className="h-10 w-full rounded-xl border border-stone-200/70 bg-white px-3 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:outline-none"
                     />
                   </div>
                 </div>
@@ -2930,7 +3381,9 @@ export function OwnerPortal({
             {/* Specs */}
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
               <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700">غرف النوم</label>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                  {isEn ? 'Bedrooms' : 'غرف النوم'}
+                </label>
                 <input
                   type="number"
                   min={0}
@@ -2940,7 +3393,9 @@ export function OwnerPortal({
                 />
               </div>
               <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700">الحمامات</label>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                  {isEn ? 'Bathrooms' : 'الحمامات'}
+                </label>
                 <input
                   type="number"
                   min={1}
@@ -2950,7 +3405,9 @@ export function OwnerPortal({
                 />
               </div>
               <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700">أقصى عدد أفراد</label>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                  {isEn ? 'Max Guests' : 'أقصى عدد أفراد'}
+                </label>
                 <input
                   type="number"
                   min={1}
@@ -2960,13 +3417,15 @@ export function OwnerPortal({
                 />
               </div>
               <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700">المساحة (م²)</label>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                  {isEn ? 'Area (sqm)' : 'المساحة (م²)'}
+                </label>
                 <input
                   type="number"
                   min={10}
                   value={form.areaSqmText}
                   onChange={(e) => setForm((p) => ({ ...p, areaSqmText: e.target.value }))}
-                  placeholder="اختياري"
+                  placeholder={isEn ? 'Optional' : 'اختياري'}
                   className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-sm text-[#1F2937]"
                 />
               </div>
@@ -2976,33 +3435,45 @@ export function OwnerPortal({
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                  وصف تفصيلي للوحدة
+                  {isEn ? 'Detailed Description' : 'وصف تفصيلي للوحدة'}
                 </label>
                 <textarea
                   rows={4}
                   value={form.description}
                   onChange={(e) => setForm((p) => ({ ...p, description: e.target.value }))}
-                  placeholder="اذكر الإطلالة، الطابق، القرب من البحر أو الخدمات، وحالة الفرش..."
-                  className="w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-3 text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                  placeholder={
+                    isEn
+                      ? 'Mention view, floor level, proximity to beach or services, furnishing condition...'
+                      : 'اذكر الإطلالة، الطابق، القرب من البحر أو الخدمات، وحالة الفرش...'
+                  }
+                  className="w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-3 text-sm text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                 />
               </div>
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                  شروط وملاحظات الإيجار (سطر لكل شرط)
+                  {isEn
+                    ? 'House Rules & Notes (one per line)'
+                    : 'شروط وملاحظات الإيجار (سطر لكل شرط)'}
                 </label>
                 <textarea
                   rows={4}
                   value={form.rulesText}
                   onChange={(e) => setForm((p) => ({ ...p, rulesText: e.target.value }))}
-                  placeholder="العائلات فقط&#10;الدخول الساعة ٢ ظهراً"
-                  className="w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-3 text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                  placeholder={
+                    isEn
+                      ? 'Families only\nCheck-in at 2:00 PM'
+                      : 'العائلات فقط\nالدخول الساعة ٢ ظهراً'
+                  }
+                  className="w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-3 text-sm text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                 />
               </div>
             </div>
 
             {/* Amenities */}
             <div>
-              <span className="mb-2 block text-xs font-semibold text-slate-700">المميزات المتوفرة</span>
+              <span className="mb-2 block text-xs font-semibold text-slate-700">
+                {isEn ? 'Available Amenities' : 'المميزات المتوفرة'}
+              </span>
               <div className="flex flex-wrap gap-2">
                 {AMENITIES.map((a) => {
                   const selected = form.amenities.includes(a.id);
@@ -3013,11 +3484,11 @@ export function OwnerPortal({
                       onClick={() => handleToggleAmenity(a.id)}
                       className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
                         selected
-                          ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white'
-                          : 'border-stone-200/70 bg-[#FAF9F6] text-[#1F2937] hover:border-[#C5A880]'
+                          ? 'border-[#0B3954] bg-[#0B3954] text-white'
+                          : 'border-stone-200/70 bg-[#FAF9F6] text-[#1F2937] hover:border-[#D4A373]'
                       }`}
                     >
-                      {a.label}
+                      {localizeAmenity(a.id, lang)}
                     </button>
                   );
                 })}
@@ -3028,17 +3499,29 @@ export function OwnerPortal({
             <div className="rounded-2xl border border-stone-200/70 bg-[#FAF9F6] p-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <span className="block text-xs font-bold text-[#1E3A5F]">
-                    صور الوحدة (تُرفع في مسار حسابك داخل حاوية property-images)
+                  <span className="block text-xs font-bold text-[#0B3954]">
+                    {isEn
+                      ? 'Property Photos (Uploaded securely to property-images)'
+                      : 'صور الوحدة (تُرفع في مسار حسابك داخل حاوية property-images)'}
                   </span>
                   <span className="text-[11px] text-[#6B7280]">
-                    يتم ضغط الصور تلقائياً بصيغة WebP لتسريع التحميل.
+                    {isEn
+                      ? 'Photos are automatically compressed to WebP for faster loading.'
+                      : 'يتم ضغط الصور تلقائياً بصيغة WebP لتسريع التحميل.'}
                   </span>
                 </div>
 
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#1E3A5F] px-4 py-2 text-xs font-bold text-white hover:bg-[#172E4D]">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#0B3954] px-4 py-2 text-xs font-bold text-white hover:bg-[#082A3E]">
                   <ImagePlus className="h-4 w-4" />
-                  <span>{uploadingImages ? 'جاري الرفع...' : 'رفع صور من الجهاز'}</span>
+                  <span>
+                    {uploadingImages
+                      ? isEn
+                        ? 'Uploading...'
+                        : 'جاري الرفع...'
+                      : isEn
+                      ? 'Upload Photos'
+                      : 'رفع صور من الجهاز'}
+                  </span>
                   <input
                     type="file"
                     multiple
@@ -3056,15 +3539,19 @@ export function OwnerPortal({
                   dir="ltr"
                   value={form.manualImageUrl}
                   onChange={(e) => setForm((p) => ({ ...p, manualImageUrl: e.target.value }))}
-                  placeholder="أو أضف رابط صورة مباشر https://..."
+                  placeholder={
+                    isEn
+                      ? 'Or add a direct image URL https://...'
+                      : 'أو أضف رابط صورة مباشر https://...'
+                  }
                   className="h-10 min-w-[220px] flex-1 rounded-xl border border-stone-200/70 bg-white px-3 text-xs text-[#1F2937]"
                 />
                 <button
                   type="button"
                   onClick={handleAddManualImageUrl}
-                  className="h-10 rounded-xl border border-stone-200/70 bg-white px-3.5 text-xs font-bold text-[#1E3A5F] hover:bg-slate-100"
+                  className="h-10 rounded-xl border border-stone-200/70 bg-white px-3.5 text-xs font-bold text-[#0B3954] hover:bg-slate-100"
                 >
-                  إضافة الرابط
+                  {isEn ? 'Add URL' : 'إضافة الرابط'}
                 </button>
               </div>
 
@@ -3077,7 +3564,7 @@ export function OwnerPortal({
                     >
                       <img
                         {...buildResponsiveImageAttributes(url, '160px')}
-                        alt={`صورة الوحدة ${idx + 1}`}
+                        alt={isEn ? `Property photo ${idx + 1}` : `صورة الوحدة ${idx + 1}`}
                         loading="lazy"
                         decoding="async"
                         className="h-full w-full object-cover"
@@ -3090,8 +3577,8 @@ export function OwnerPortal({
                             images: p.images.filter((_, i) => i !== idx),
                           }))
                         }
-                        aria-label="حذف الصورة"
-                        className="absolute left-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-red-600 text-white shadow-xs"
+                        aria-label={isEn ? 'Remove photo' : 'حذف الصورة'}
+                        className="absolute end-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-red-600 text-white shadow-xs"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
@@ -3110,17 +3597,23 @@ export function OwnerPortal({
                 }}
                 className="min-h-[44px] rounded-xl border border-stone-200/70 bg-white px-5 py-2 text-xs font-bold text-[#6B7280] hover:bg-slate-50"
               >
-                إلغاء
+                {isEn ? 'Cancel' : 'إلغاء'}
               </button>
               <button
                 type="submit"
                 disabled={savingUnit || uploadingImages}
-                className="min-h-[44px] rounded-xl bg-[#1E3A5F] px-6 py-2 text-sm font-bold text-white shadow-xs hover:bg-[#172E4D] disabled:opacity-60"
+                className="min-h-[44px] rounded-xl bg-[#0B3954] px-6 py-2 text-sm font-bold text-white shadow-xs hover:bg-[#082A3E] disabled:opacity-60"
               >
                 {savingUnit
-                  ? 'جاري الحفظ...'
+                  ? isEn
+                    ? 'Saving...'
+                    : 'جاري الحفظ...'
                   : editingUnitId
-                  ? 'حفظ التعديلات'
+                  ? isEn
+                    ? 'Save Changes'
+                    : 'حفظ التعديلات'
+                  : isEn
+                  ? 'Publish Unit Now'
                   : 'نشر الوحدة الآن'}
               </button>
             </div>
@@ -3130,30 +3623,34 @@ export function OwnerPortal({
 
       {/* Instant AI Lead Alerts & Broker CRM + Webhook Settings */}
       <section
-        aria-label="تنبيهات العملاء الجادين وإعدادات الإشعارات الفورية"
+        aria-label={
+          isEn
+            ? 'Serious lead alerts and instant notification settings'
+            : 'تنبيهات العملاء الجادين وإعدادات الإشعارات الفورية'
+        }
         className="mt-6 rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs sm:p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#1E3A5F]">
-              <MessageSquareDot className="h-4.5 w-4.5 text-[#C5A880]" />
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#0B3954]">
+              <MessageSquareDot className="h-4.5 w-4.5 text-[#D4A373]" />
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-sm font-bold text-[#1E3A5F]">
-                  تنبيهات واستفسارات العملاء الجادين
+                <h2 className="text-sm font-bold text-[#0B3954]">
+                  {isEn ? 'Serious Lead Alerts & Inquiries' : 'تنبيهات واستفسارات العملاء الجادين'}
                 </h2>
                 {aiLeadInquiries.filter((i) => i.status === 'new').length > 0 && (
-                  <span className="rounded-full bg-[#C5A880] px-2.5 py-0.5 text-[11px] font-bold text-[#1F2937]">
-                    {aiLeadInquiries
-                      .filter((i) => i.status === 'new')
-                      .length.toLocaleString('ar-EG')}{' '}
-                    جديد
+                  <span className="rounded-full bg-[#D4A373] px-2.5 py-0.5 text-[11px] font-bold text-[#1F2937]">
+                    {formatNum(aiLeadInquiries.filter((i) => i.status === 'new').length, lang)}{' '}
+                    {isEn ? 'new' : 'جديد'}
                   </span>
                 )}
               </div>
               <p className="text-[11px] text-[#6B7280]">
-                يُحفظ هنا كل عميل أرسل طلب حجز مبدئي محمي ٢٤ ساعة أو استفساراً مباشراً.
+                {isEn
+                  ? 'Every client who submits a 24h protected hold or direct inquiry appears here.'
+                  : 'يُحفظ هنا كل عميل أرسل طلب حجز مبدئي محمي ٢٤ ساعة أو استفساراً مباشراً.'}
               </p>
             </div>
           </div>
@@ -3161,27 +3658,37 @@ export function OwnerPortal({
           <button
             type="button"
             onClick={() => setShowOwnerWebhookPanel((prev) => !prev)}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 py-1.5 text-xs font-bold text-[#1E3A5F] hover:bg-stone-100"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 py-1.5 text-xs font-bold text-[#0B3954] hover:bg-stone-100"
           >
-            <BellRing className="h-3.5 w-3.5 text-[#C5A880]" />
-            <span>{showOwnerWebhookPanel ? 'إخفاء رابط Webhook' : 'تنبيهات Webhook الفورية'}</span>
+            <BellRing className="h-3.5 w-3.5 text-[#D4A373]" />
+            <span>
+              {showOwnerWebhookPanel
+                ? isEn
+                  ? 'Hide Webhook URL'
+                  : 'إخفاء رابط Webhook'
+                : isEn
+                ? 'Instant Webhook Alerts'
+                : 'تنبيهات Webhook الفورية'}
+            </span>
           </button>
         </div>
 
         {showOwnerWebhookPanel && (
-          <div className="mt-4 rounded-xl border border-[#C5A880]/60 bg-[#FAF6F0] p-4">
+          <div className="mt-4 rounded-xl border border-[#D4A373]/60 bg-[#FAF6F0] p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-bold text-[#1E3A5F]">
-                رابط Webhook للتنبيهات الفورية (Slack / Discord / Zapier)
+              <span className="text-xs font-bold text-[#0B3954]">
+                {isEn
+                  ? 'Instant Webhook Alert URL (Slack / Discord / Zapier)'
+                  : 'رابط Webhook للتنبيهات الفورية (Slack / Discord / Zapier)'}
               </span>
               <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#1F2937]">
                 <input
                   type="checkbox"
                   checked={ownerWebhookEnabled}
                   onChange={(e) => setOwnerWebhookEnabled(e.target.checked)}
-                  className="h-4 w-4 accent-[#1E3A5F]"
+                  className="h-4 w-4 accent-[#0B3954]"
                 />
-                <span>تفعيل الإرسال الفوري</span>
+                <span>{isEn ? 'Enable Instant Dispatch' : 'تفعيل الإرسال الفوري'}</span>
               </label>
             </div>
             <form onSubmit={handleSaveOwnerWebhook} className="mt-2.5 flex flex-col gap-2 sm:flex-row">
@@ -3191,22 +3698,34 @@ export function OwnerPortal({
                 value={ownerWebhookUrl}
                 onChange={(e) => setOwnerWebhookUrl(e.target.value)}
                 placeholder="https://hooks.slack.com/services/..."
-                className="h-10 flex-1 rounded-xl border border-stone-200 bg-white px-3 text-left text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                className="h-10 flex-1 rounded-xl border border-stone-200 bg-white px-3 text-left text-xs text-[#1F2937] focus:border-[#0B3954] focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={savingOwnerWebhook}
-                className="h-10 shrink-0 rounded-xl bg-[#1E3A5F] px-4 text-xs font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+                className="h-10 shrink-0 rounded-xl bg-[#0B3954] px-4 text-xs font-bold text-white hover:bg-[#082A3E] disabled:opacity-60"
               >
-                {savingOwnerWebhook ? 'جاري الحفظ...' : 'حفظ'}
+                {savingOwnerWebhook
+                  ? isEn
+                    ? 'Saving...'
+                    : 'جاري الحفظ...'
+                  : isEn
+                  ? 'Save'
+                  : 'حفظ'}
               </button>
               <button
                 type="button"
                 disabled={testingOwnerWebhook}
                 onClick={() => void handleTestOwnerWebhook()}
-                className="h-10 shrink-0 rounded-xl border border-[#C5A880] bg-white px-4 text-xs font-bold text-[#1E3A5F] hover:bg-stone-50 disabled:opacity-60"
+                className="h-10 shrink-0 rounded-xl border border-[#D4A373] bg-white px-4 text-xs font-bold text-[#0B3954] hover:bg-stone-50 disabled:opacity-60"
               >
-                {testingOwnerWebhook ? 'جاري الاختبار...' : 'اختبار التنبيه'}
+                {testingOwnerWebhook
+                  ? isEn
+                    ? 'Testing...'
+                    : 'جاري الاختبار...'
+                  : isEn
+                  ? 'Test Alert'
+                  : 'اختبار التنبيه'}
               </button>
             </form>
           </div>
@@ -3214,7 +3733,9 @@ export function OwnerPortal({
 
         {generalLeadInquiries.length === 0 ? (
           <div className="mt-4 rounded-xl border border-dashed border-stone-200 bg-[#FAF9F6] px-4 py-5 text-center text-xs text-[#6B7280]">
-            لا توجد استفسارات عملاء عامة مسجلة بعد — ستظهر هنا فور إرسال أي عميل لبياناته أو حجزه المبدئي.
+            {isEn
+              ? 'No client inquiries yet — leads will appear here as soon as a guest sends details or a 24h hold.'
+              : 'لا توجد استفسارات عملاء عامة مسجلة بعد — ستظهر هنا فور إرسال أي عميل لبياناته أو حجزه المبدئي.'}
           </div>
         ) : (
           <div className="mt-4 space-y-2.5">
@@ -3223,20 +3744,26 @@ export function OwnerPortal({
                 key={inq.id}
                 className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 text-xs sm:flex-row sm:items-center ${
                   inq.status === 'new'
-                    ? 'border-[#C5A880] bg-[#FAF6F0]/70'
+                    ? 'border-[#D4A373] bg-[#FAF6F0]/70'
                     : 'border-stone-200/70 bg-[#FAF9F6]'
                 }`}
               >
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <strong className="text-[#1E3A5F]">{inq.visitorName}</strong>
+                    <strong className="text-[#0B3954]">{inq.visitorName}</strong>
                     {inq.visitorPhone && (
                       <span dir="ltr" className="font-semibold text-[#1F2937]">
                         {inq.visitorPhone}
                       </span>
                     )}
-                    <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#1E3A5F]">
-                      {inq.source === 'hold_24h' ? 'حجز مبدئي ٢٤ ساعة' : 'استفسار مباشر'}
+                    <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#0B3954]">
+                      {inq.source === 'hold_24h'
+                        ? isEn
+                          ? '24h Protected Hold'
+                          : 'حجز مبدئي ٢٤ ساعة'
+                        : isEn
+                        ? 'Direct Inquiry'
+                        : 'استفسار مباشر'}
                     </span>
                     <span
                       className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
@@ -3248,20 +3775,27 @@ export function OwnerPortal({
                       }`}
                     >
                       {inq.status === 'new'
-                        ? 'جديد'
+                        ? isEn
+                          ? 'New'
+                          : 'جديد'
                         : inq.status === 'contacted'
-                        ? 'تم التواصل'
+                        ? isEn
+                          ? 'Contacted'
+                          : 'تم التواصل'
+                        : isEn
+                        ? 'Archived'
                         : 'مؤرشف'}
                     </span>
                     <span className="text-[10px] text-[#6B7280]">
-                      • {formatArabicDate(inq.createdAt.slice(0, 10))}
+                      • {formatDateLocale(inq.createdAt.slice(0, 10), lang)}
                     </span>
                   </div>
                   <p className="text-[#4B5563]">
                     {inq.chaletTitle} •{' '}
-                    {inq.checkIn ? `${formatArabicDate(inq.checkIn)} ` : ''}
-                    ({inq.nights.toLocaleString('ar-EG')} ليالٍ • {inq.guests.toLocaleString('ar-EG')} أفراد)
-                    {inq.estimatedTotal > 0 && ` • ${formatEGP(inq.estimatedTotal)}`}
+                    {inq.checkIn ? `${formatDateLocale(inq.checkIn, lang)} ` : ''}
+                    ({formatNum(inq.nights, lang)} {isEn ? 'nights' : 'ليالٍ'} •{' '}
+                    {formatNum(inq.guests, lang)} {isEn ? 'guests' : 'أفراد'})
+                    {inq.estimatedTotal > 0 && ` • ${formatCurrency(inq.estimatedTotal, lang)}`}
                   </p>
                 </div>
 
@@ -3273,14 +3807,16 @@ export function OwnerPortal({
                     <a
                       href={buildWhatsAppPhoneUrl(
                         inq.visitorPhone,
-                        `أهلاً بك يا ${inq.visitorName} بخصوص استفسارك على "${inq.chaletTitle}" على AgzStay.`
+                        isEn
+                          ? `Hi ${inq.visitorName}, following up regarding your inquiry on "${inq.chaletTitle}" via AgzStay.`
+                          : `أهلاً بك يا ${inq.visitorName} بخصوص استفسارك على "${inq.chaletTitle}" على AgzStay.`
                       )}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
                     >
                       <MessageCircle className="h-3.5 w-3.5" />
-                      <span>واتساب</span>
+                      <span>{isEn ? 'WhatsApp' : 'واتساب'}</span>
                     </a>
                   )}
                   <a
@@ -3290,28 +3826,36 @@ export function OwnerPortal({
                     className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-sky-800 hover:bg-sky-100"
                   >
                     <Send className="h-3 w-3" />
-                    <span>تليجرام</span>
+                    <span>{isEn ? 'Telegram' : 'تليجرام'}</span>
                   </a>
                   <button
                     type="button"
                     onClick={() => void handleCopyLeadAlertSummary(inq)}
-                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#0B3954] hover:bg-stone-50"
                   >
                     {copiedLeadAlertId === inq.id ? (
                       <Check className="h-3 w-3 text-emerald-600" />
                     ) : (
-                      <Copy className="h-3 w-3 text-[#C5A880]" />
+                      <Copy className="h-3 w-3 text-[#D4A373]" />
                     )}
-                    <span>{copiedLeadAlertId === inq.id ? 'تم النسخ' : 'نسخ الملخص'}</span>
+                    <span>
+                      {copiedLeadAlertId === inq.id
+                        ? isEn
+                          ? 'Copied'
+                          : 'تم النسخ'
+                        : isEn
+                        ? 'Copy Summary'
+                        : 'نسخ الملخص'}
+                    </span>
                   </button>
                   {inq.status !== 'contacted' && (
                     <button
                       type="button"
                       disabled={updatingInquiryId === inq.id}
                       onClick={() => void handleUpdateInquiryStatus(inq.id, 'contacted')}
-                      className="min-h-[34px] rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
+                      className="min-h-[34px] rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#0B3954] hover:bg-stone-50"
                     >
-                      تم التواصل
+                      {isEn ? 'Mark Contacted' : 'تم التواصل'}
                     </button>
                   )}
                   {inq.status !== 'archived' && (
@@ -3321,7 +3865,7 @@ export function OwnerPortal({
                       onClick={() => void handleUpdateInquiryStatus(inq.id, 'archived')}
                       className="min-h-[34px] rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#6B7280] hover:bg-stone-50"
                     >
-                      أرشفة
+                      {isEn ? 'Archive' : 'أرشفة'}
                     </button>
                   )}
                 </div>
@@ -3334,30 +3878,32 @@ export function OwnerPortal({
       {/* Dedicated Video Tour Requests (5 Minutes) Section */}
       <section
         data-testid="video-tour-requests-section"
-        aria-label="طلبات معاينة الفيديو المباشرة"
-        className="mt-6 rounded-2xl border border-[#C5A880]/70 bg-white p-5 shadow-xs sm:p-6"
+        aria-label={isEn ? 'Live 5-minute video tour requests' : 'طلبات معاينة الفيديو المباشرة'}
+        className="mt-6 rounded-2xl border border-[#D4A373]/70 bg-white p-5 shadow-xs sm:p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF6F0] text-[#1E3A5F]">
-              <Video className="h-4.5 w-4.5 text-[#C5A880]" />
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF6F0] text-[#0B3954]">
+              <Video className="h-4.5 w-4.5 text-[#D4A373]" />
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-sm font-bold text-[#1E3A5F]">
-                  طلبات معاينة الفيديو المباشرة (٥ دقائق)
+                <h2 className="text-sm font-bold text-[#0B3954]">
+                  {isEn
+                    ? 'Live Video Tour Requests (5 Minutes)'
+                    : 'طلبات معاينة الفيديو المباشرة (٥ دقائق)'}
                 </h2>
                 {videoTourInquiries.filter((i) => i.status === 'new').length > 0 && (
-                  <span className="rounded-full bg-[#C5A880] px-2.5 py-0.5 text-[11px] font-bold text-[#1F2937]">
-                    {videoTourInquiries
-                      .filter((i) => i.status === 'new')
-                      .length.toLocaleString('ar-EG')}{' '}
-                    بانتظار المكالمة
+                  <span className="rounded-full bg-[#D4A373] px-2.5 py-0.5 text-[11px] font-bold text-[#1F2937]">
+                    {formatNum(videoTourInquiries.filter((i) => i.status === 'new').length, lang)}{' '}
+                    {isEn ? 'awaiting call' : 'بانتظار المكالمة'}
                   </span>
                 )}
               </div>
               <p className="text-[11px] text-[#6B7280]">
-                قسم مستقل يعرض الموعد والوقت المطلوب لمكالمات المعاينة المباشرة وتواصل واتساب وتحديث الحالة.
+                {isEn
+                  ? 'Dedicated queue showing requested dates & slots for live walkthroughs via WhatsApp.'
+                  : 'قسم مستقل يعرض الموعد والوقت المطلوب لمكالمات المعاينة المباشرة وتواصل واتساب وتحديث الحالة.'}
               </p>
             </div>
           </div>
@@ -3365,7 +3911,9 @@ export function OwnerPortal({
 
         {videoTourInquiries.length === 0 ? (
           <div className="mt-4 rounded-xl border border-dashed border-stone-200 bg-[#FAF9F6] px-4 py-5 text-center text-xs text-[#6B7280]">
-            لا توجد طلبات معاينة فيديو مباشرة حالياً — عند طلب مستأجر لمكالمة فيديو ٥ دقائق ستظهر هنا بالموعد والتفاصيل.
+            {isEn
+              ? 'No live video tour requests yet — tenant requests for a 5-minute video walkthrough will appear here.'
+              : 'لا توجد طلبات معاينة فيديو مباشرة حالياً — عند طلب مستأجر لمكالمة فيديو ٥ دقائق ستظهر هنا بالموعد والتفاصيل.'}
           </div>
         ) : (
           <div className="mt-4 space-y-2.5">
@@ -3374,20 +3922,20 @@ export function OwnerPortal({
                 key={inq.id}
                 className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 text-xs sm:flex-row sm:items-center ${
                   inq.status === 'new'
-                    ? 'border-[#C5A880] bg-[#FAF6F0]/70'
+                    ? 'border-[#D4A373] bg-[#FAF6F0]/70'
                     : 'border-stone-200/70 bg-[#FAF9F6]'
                 }`}
               >
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <strong className="text-[#1E3A5F]">{inq.visitorName}</strong>
+                    <strong className="text-[#0B3954]">{inq.visitorName}</strong>
                     {inq.visitorPhone && (
                       <span dir="ltr" className="font-semibold text-[#1F2937]">
                         {inq.visitorPhone}
                       </span>
                     )}
-                    <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#1E3A5F]">
-                      معاينة فيديو ٥ دقائق
+                    <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#0B3954]">
+                      {isEn ? '5-Min Video Tour' : 'معاينة فيديو ٥ دقائق'}
                     </span>
                     <span
                       className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
@@ -3399,18 +3947,28 @@ export function OwnerPortal({
                       }`}
                     >
                       {inq.status === 'new'
-                        ? 'جديد'
+                        ? isEn
+                          ? 'New'
+                          : 'جديد'
                         : inq.status === 'contacted'
-                        ? 'تمت المعاينة / التواصل'
+                        ? isEn
+                          ? 'Toured / Contacted'
+                          : 'تمت المعاينة / التواصل'
+                        : isEn
+                        ? 'Archived'
                         : 'مؤرشف'}
                     </span>
                     <span className="text-[10px] text-[#6B7280]">
-                      • {formatArabicDate(inq.createdAt.slice(0, 10))}
+                      • {formatDateLocale(inq.createdAt.slice(0, 10), lang)}
                     </span>
                   </div>
-                  <p className="font-semibold text-[#1E3A5F]">
+                  <p className="font-semibold text-[#0B3954]">
                     {inq.chaletTitle}
-                    {inq.checkIn ? ` • الموعد: ${formatArabicDate(inq.checkIn)}` : ''}
+                    {inq.checkIn
+                      ? isEn
+                        ? ` • Slot: ${formatDateLocale(inq.checkIn, lang)}`
+                        : ` • الموعد: ${formatDateLocale(inq.checkIn, lang)}`
+                      : ''}
                   </p>
                   {inq.summaryText && (
                     <p className="text-[11px] font-semibold text-[#4B5563]">{inq.summaryText}</p>
@@ -3422,14 +3980,16 @@ export function OwnerPortal({
                     <a
                       href={buildWhatsAppPhoneUrl(
                         inq.visitorPhone,
-                        `أهلاً بك يا ${inq.visitorName} بخصوص طلب معاينة الفيديو (٥ دقائق) لوحدة "${inq.chaletTitle}" على AgzStay.`
+                        isEn
+                          ? `Hi ${inq.visitorName}, regarding your 5-minute live video tour request for "${inq.chaletTitle}" on AgzStay.`
+                          : `أهلاً بك يا ${inq.visitorName} بخصوص طلب معاينة الفيديو (٥ دقائق) لوحدة "${inq.chaletTitle}" على AgzStay.`
                       )}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
                     >
                       <MessageCircle className="h-3.5 w-3.5" />
-                      <span>واتساب المعاينة</span>
+                      <span>{isEn ? 'WhatsApp Tour' : 'واتساب المعاينة'}</span>
                     </a>
                   )}
                   <a
@@ -3439,28 +3999,36 @@ export function OwnerPortal({
                     className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-sky-800 hover:bg-sky-100"
                   >
                     <Send className="h-3 w-3" />
-                    <span>تليجرام</span>
+                    <span>{isEn ? 'Telegram' : 'تليجرام'}</span>
                   </a>
                   <button
                     type="button"
                     onClick={() => void handleCopyLeadAlertSummary(inq)}
-                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#0B3954] hover:bg-stone-50"
                   >
                     {copiedLeadAlertId === inq.id ? (
                       <Check className="h-3 w-3 text-emerald-600" />
                     ) : (
-                      <Copy className="h-3 w-3 text-[#C5A880]" />
+                      <Copy className="h-3 w-3 text-[#D4A373]" />
                     )}
-                    <span>{copiedLeadAlertId === inq.id ? 'تم النسخ' : 'نسخ الملخص'}</span>
+                    <span>
+                      {copiedLeadAlertId === inq.id
+                        ? isEn
+                          ? 'Copied'
+                          : 'تم النسخ'
+                        : isEn
+                        ? 'Copy Summary'
+                        : 'نسخ الملخص'}
+                    </span>
                   </button>
                   {inq.status !== 'contacted' && (
                     <button
                       type="button"
                       disabled={updatingInquiryId === inq.id}
                       onClick={() => void handleUpdateInquiryStatus(inq.id, 'contacted')}
-                      className="min-h-[34px] rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
+                      className="min-h-[34px] rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#0B3954] hover:bg-stone-50"
                     >
-                      تمت المعاينة
+                      {isEn ? 'Mark Toured' : 'تمت المعاينة'}
                     </button>
                   )}
                   {inq.status !== 'archived' && (
@@ -3470,7 +4038,7 @@ export function OwnerPortal({
                       onClick={() => void handleUpdateInquiryStatus(inq.id, 'archived')}
                       className="min-h-[34px] rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#6B7280] hover:bg-stone-50"
                     >
-                      أرشفة
+                      {isEn ? 'Archive' : 'أرشفة'}
                     </button>
                   )}
                 </div>
@@ -3483,37 +4051,48 @@ export function OwnerPortal({
       {/* Market Demand & Pricing Insights Card */}
       <section
         data-testid="market-demand-insights-card"
-        aria-label="مؤشرات العرض والطلب ومتوسط أسعار المناطق"
+        aria-label={
+          isEn
+            ? 'Market supply & demand benchmarks and area average prices'
+            : 'مؤشرات العرض والطلب ومتوسط أسعار المناطق'
+        }
         className="mt-6 rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs sm:p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#1E3A5F]">
-              <BarChart3 className="h-4.5 w-4.5 text-[#C5A880]" />
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#0B3954]">
+              <BarChart3 className="h-4.5 w-4.5 text-[#D4A373]" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-[#1E3A5F]">
-                مؤشرات العرض والطلب وأسعار المناطق في السوق
+              <h2 className="text-sm font-bold text-[#0B3954]">
+                {isEn
+                  ? 'Market Demand & Area Asking Price Benchmarks'
+                  : 'مؤشرات العرض والطلب وأسعار المناطق في السوق'}
               </h2>
               <p className="text-[11px] text-[#6B7280]">
-                متوسط الأسعار المعلنة حالياً (Asking Prices) للوحدات النشطة في قاعدة البيانات وليست أسعار إتمام التعاقدات.
+                {isEn
+                  ? 'Average currently listed asking prices across active units in the database (not closed transaction prices).'
+                  : 'متوسط الأسعار المعلنة حالياً (Asking Prices) للوحدات النشطة في قاعدة البيانات وليست أسعار إتمام التعاقدات.'}
               </p>
             </div>
           </div>
 
           {units.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="rounded-xl bg-[#FAF9F6] px-3 py-1.5 font-bold text-[#1E3A5F]">
-                متوسط محفظتك: {formatEGP(marketDemandInsights.portfolioAveragePrice)}
+              <span className="rounded-xl bg-[#FAF9F6] px-3 py-1.5 font-bold text-[#0B3954]">
+                {isEn ? 'Portfolio avg:' : 'متوسط محفظتك:'}{' '}
+                {formatCurrency(marketDemandInsights.portfolioAveragePrice, lang)}
               </span>
               {marketDemandInsights.aboveMarketCount > 0 && (
                 <span className="rounded-xl bg-amber-50 px-3 py-1.5 font-bold text-amber-800">
-                  {marketDemandInsights.aboveMarketCount.toLocaleString('ar-EG')} أعلى من السوق
+                  {formatNum(marketDemandInsights.aboveMarketCount, lang)}{' '}
+                  {isEn ? 'above market' : 'أعلى من السوق'}
                 </span>
               )}
               {marketDemandInsights.belowMarketCount > 0 && (
                 <span className="rounded-xl bg-sky-50 px-3 py-1.5 font-bold text-sky-800">
-                  {marketDemandInsights.belowMarketCount.toLocaleString('ar-EG')} أقل من السوق
+                  {formatNum(marketDemandInsights.belowMarketCount, lang)}{' '}
+                  {isEn ? 'below market' : 'أقل من السوق'}
                 </span>
               )}
             </div>
@@ -3522,7 +4101,9 @@ export function OwnerPortal({
 
         {loadError && marketDemandInsights.topAreas.length === 0 ? (
           <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-4 text-xs font-semibold text-red-800">
-            تعذر تحميل مؤشرات السوق من قاعدة البيانات: {loadError}
+            {isEn
+              ? `Could not load market insights from database: ${loadError}`
+              : `تعذر تحميل مؤشرات السوق من قاعدة البيانات: ${loadError}`}
           </div>
         ) : loading && marketDemandInsights.topAreas.length === 0 ? (
           <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5" aria-busy="true">
@@ -3535,57 +4116,94 @@ export function OwnerPortal({
           </div>
         ) : marketDemandInsights.topAreas.length === 0 ? (
           <div className="mt-4 rounded-xl border border-dashed border-stone-200 bg-[#FAF9F6] px-4 py-5 text-center text-xs text-[#6B7280]">
-            لا توجد بيانات كافية بعد لحساب متوسط الأسعار المعلنة حسب المنطقة.
+            {isEn
+              ? 'Not enough active listing data yet to compute area price benchmarks.'
+              : 'لا توجد بيانات كافية بعد لحساب متوسط الأسعار المعلنة حسب المنطقة.'}
           </div>
         ) : (
           <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            {marketDemandInsights.topAreas.map((area) => (
-              <div
-                key={`${area.governorate}-${area.cityLabel}`}
-                className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-3.5 text-xs"
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="font-bold text-[#1E3A5F] line-clamp-1">{area.cityLabel}</span>
-                  <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-emerald-700">
-                    {area.demandLabel}
-                  </span>
+            {marketDemandInsights.topAreas.map((area) => {
+              const areaDemandText = isEn
+                ? area.demandScore >= 60
+                  ? 'Very High Demand'
+                  : area.demandScore >= 30
+                  ? 'Active Demand'
+                  : 'Growing'
+                : area.demandLabel;
+              const areaDisplayName =
+                localizeCity(area.cityLabel, lang) !== area.cityLabel
+                  ? localizeCity(area.cityLabel, lang)
+                  : localizeGovernorate(area.cityLabel, lang);
+              return (
+                <div
+                  key={`${area.governorate}-${area.cityLabel}`}
+                  className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-3.5 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="line-clamp-1 font-bold text-[#0B3954]">{areaDisplayName}</span>
+                    <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                      {areaDemandText}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-sm font-extrabold text-[#0B3954]">
+                    {formatCurrency(area.averageNightlyPrice, lang)}
+                    <span className="text-[10px] font-normal text-[#6B7280]">
+                      {isEn ? ' / avg asking' : ' / متوسط معلن'}
+                    </span>
+                  </p>
+                  <p className="mt-1 text-[11px] text-[#6B7280]">
+                    {formatNum(area.unitCount, lang)} {isEn ? 'units' : 'وحدة'} •{' '}
+                    {isEn ? 'Range' : 'النطاق'} {formatCurrency(area.minNightlyPrice, lang)} –{' '}
+                    {formatCurrency(area.maxNightlyPrice, lang)}
+                  </p>
                 </div>
-                <p className="mt-1.5 text-sm font-extrabold text-[#1E3A5F]">
-                  {formatEGP(area.averageNightlyPrice)}
-                  <span className="text-[10px] font-normal text-[#6B7280]"> / متوسط معلن</span>
-                </p>
-                <p className="mt-1 text-[11px] text-[#6B7280]">
-                  {area.unitCount.toLocaleString('ar-EG')} وحدة • النطاق {formatEGP(area.minNightlyPrice)} – {formatEGP(area.maxNightlyPrice)}
-                </p>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
         {marketDemandInsights.alerts.length > 0 && (
           <div className="mt-4 space-y-2 rounded-xl border border-amber-200/80 bg-amber-50/50 p-3.5 text-xs">
-            <p className="font-bold text-[#1E3A5F]">تنبيهات تسعير ذكية لوحداتك (مقارنة بالأسعار المعلنة):</p>
+            <p className="font-bold text-[#0B3954]">
+              {isEn
+                ? 'Smart pricing alerts for your units (vs. active asking prices):'
+                : 'تنبيهات تسعير ذكية لوحداتك (مقارنة بالأسعار المعلنة):'}
+            </p>
             <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-              {marketDemandInsights.alerts.slice(0, 4).map((alert) => (
-                <div
-                  key={alert.chaletId}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-stone-200/70 bg-white px-3 py-2"
-                >
-                  <div className="min-w-0">
-                    <p className="truncate font-bold text-[#1F2937]">{alert.title}</p>
-                    <p className="text-[11px] text-[#6B7280]">{alert.adviceAr}</p>
-                  </div>
-                  <span
-                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                      alert.direction === 'above_market'
-                        ? 'bg-amber-100 text-amber-900'
-                        : 'bg-sky-100 text-sky-900'
-                    }`}
+              {marketDemandInsights.alerts.slice(0, 4).map((alert) => {
+                const adviceText = isEn
+                  ? alert.direction === 'above_market'
+                    ? `${Math.abs(alert.deltaPercent)}% above similar units (${formatCurrency(
+                        alert.marketAverage,
+                        lang
+                      )} avg).`
+                    : `${Math.abs(alert.deltaPercent)}% below similar units (${formatCurrency(
+                        alert.marketAverage,
+                        lang
+                      )} avg).`
+                  : alert.adviceAr;
+                return (
+                  <div
+                    key={alert.chaletId}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-stone-200/70 bg-white px-3 py-2"
                   >
-                    متوسط المنطقة {formatEGP(alert.marketAverage)}
-                  </span>
-                </div>
-              ))}
+                    <div className="min-w-0">
+                      <p className="truncate font-bold text-[#1F2937]">{alert.title}</p>
+                      <p className="text-[11px] text-[#6B7280]">{adviceText}</p>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        alert.direction === 'above_market'
+                          ? 'bg-amber-100 text-amber-900'
+                          : 'bg-sky-100 text-sky-900'
+                      }`}
+                    >
+                      {isEn ? 'Area avg' : 'متوسط المنطقة'}{' '}
+                      {formatCurrency(alert.marketAverage, lang)}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
@@ -3594,27 +4212,32 @@ export function OwnerPortal({
       {/* Reverse Request / Broadcast Requests Board */}
       <section
         data-testid="broadcast-requests-board"
-        aria-label="الطلبات المفتوحة من المستأجرين"
+        aria-label={isEn ? 'Open tenant rental requests' : 'الطلبات المفتوحة من المستأجرين'}
         className="mt-6 rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs sm:p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#1E3A5F]">
-              <Megaphone className="h-4.5 w-4.5 text-[#C5A880]" />
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#0B3954]">
+              <Megaphone className="h-4.5 w-4.5 text-[#D4A373]" />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-sm font-bold text-[#1E3A5F]">
-                  لوحة الطلبات المفتوحة من المستأجرين (رشّح وحدتك)
+                <h2 className="text-sm font-bold text-[#0B3954]">
+                  {isEn
+                    ? 'Open Tenant Requests Board (Pitch Your Unit)'
+                    : 'لوحة الطلبات المفتوحة من المستأجرين (رشّح وحدتك)'}
                 </h2>
                 {rentalRequests.length > 0 && (
                   <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
-                    {filteredRentalRequests.length.toLocaleString('ar-EG')} / {rentalRequests.length.toLocaleString('ar-EG')} طلب
+                    {formatNum(filteredRentalRequests.length, lang)} /{' '}
+                    {formatNum(rentalRequests.length, lang)} {isEn ? 'requests' : 'طلب'}
                   </span>
                 )}
               </div>
               <p className="text-[11px] text-[#6B7280]">
-                صفِّ الطلبات حسب المنطقة أو الميزانية، رشّح وحدتك المناسبة، أو حدد الطلب كـ «تم التعامل».
+                {isEn
+                  ? 'Filter by governorate or budget, recommend a matching unit, or mark requests as handled.'
+                  : 'صفِّ الطلبات حسب المنطقة أو الميزانية، رشّح وحدتك المناسبة، أو حدد الطلب كـ «تم التعامل».'}
               </p>
             </div>
           </div>
@@ -3622,15 +4245,17 @@ export function OwnerPortal({
           {rentalRequests.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <select
-                aria-label="تصفية الطلبات حسب المحافظة"
+                aria-label={
+                  isEn ? 'Filter requests by governorate' : 'تصفية الطلبات حسب المحافظة'
+                }
                 value={requestLocationFilter}
                 onChange={(e) => setRequestLocationFilter(e.target.value)}
-                className="h-9 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-2.5 text-xs font-semibold text-[#1E3A5F] focus:border-[#1E3A5F] focus:outline-none"
+                className="h-9 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-2.5 text-xs font-semibold text-[#0B3954] focus:border-[#0B3954] focus:outline-none"
               >
-                <option value="الكل">كل المحافظات</option>
+                <option value="الكل">{isEn ? 'All Governorates' : 'كل المحافظات'}</option>
                 {requestGovernorateOptions.map((gov) => (
                   <option key={gov} value={gov}>
-                    {gov}
+                    {localizeGovernorate(gov, lang)}
                   </option>
                 ))}
               </select>
@@ -3639,24 +4264,24 @@ export function OwnerPortal({
                 type="number"
                 min={0}
                 step={500}
-                aria-label="الحد الأدنى لميزانية الطلب"
+                aria-label={isEn ? 'Minimum request budget' : 'الحد الأدنى لميزانية الطلب'}
                 value={requestMinBudgetFilter}
                 onChange={(e) => setRequestMinBudgetFilter(e.target.value)}
-                placeholder="أدنى ميزانية (ج.م)"
-                className="h-9 w-36 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-2.5 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                placeholder={isEn ? 'Min budget (EGP)' : 'أدنى ميزانية (ج.م)'}
+                className="h-9 w-36 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-2.5 text-xs text-[#1F2937] focus:border-[#0B3954] focus:outline-none"
               />
 
               <select
-                aria-label="حالة متابعة الطلبات"
+                aria-label={isEn ? 'Request status filter' : 'حالة متابعة الطلبات'}
                 value={requestStatusFilter}
                 onChange={(e) =>
                   setRequestStatusFilter(e.target.value as 'all' | 'pending' | 'handled')
                 }
-                className="h-9 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-2.5 text-xs font-semibold text-[#1E3A5F] focus:border-[#1E3A5F] focus:outline-none"
+                className="h-9 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-2.5 text-xs font-semibold text-[#0B3954] focus:border-[#0B3954] focus:outline-none"
               >
-                <option value="all">كل الحالات</option>
-                <option value="pending">بانتظار الترشيح</option>
-                <option value="handled">تم التعامل معه</option>
+                <option value="all">{isEn ? 'All Statuses' : 'كل الحالات'}</option>
+                <option value="pending">{isEn ? 'Awaiting Offer' : 'بانتظار الترشيح'}</option>
+                <option value="handled">{isEn ? 'Handled' : 'تم التعامل معه'}</option>
               </select>
             </div>
           )}
@@ -3665,7 +4290,11 @@ export function OwnerPortal({
         {filteredRentalRequests.length === 0 ? (
           <div className="mt-4 rounded-xl border border-dashed border-stone-200 bg-[#FAF9F6] px-4 py-5 text-center text-xs text-[#6B7280]">
             {rentalRequests.length === 0
-              ? 'لا توجد طلبات مفتوحة نشطة من المستأجرين حالياً — ستظهر هنا فور بث أي طلب جديد.'
+              ? isEn
+                ? 'No active tenant requests right now — new broadcast requests will appear here automatically.'
+                : 'لا توجد طلبات مفتوحة نشطة من المستأجرين حالياً — ستظهر هنا فور بث أي طلب جديد.'
+              : isEn
+              ? 'No open requests match your current filter selection.'
               : 'لا توجد طلبات مفتوحة مطابقة لفلاتر البحث المحددة حالياً.'}
           </div>
         ) : (
@@ -3679,7 +4308,11 @@ export function OwnerPortal({
               const selectedUnit = units.find((u) => u.id === selectedUnitId);
               const priceVal =
                 offerPriceByReqId[req.id] ??
-                (selectedUnit ? String(selectedUnit.pricePerNight) : req.maxBudget > 0 ? String(req.maxBudget) : '');
+                (selectedUnit
+                  ? String(selectedUnit.pricePerNight)
+                  : req.maxBudget > 0
+                  ? String(req.maxBudget)
+                  : '');
               const myExistingOffers = (req.offers ?? []).filter((o) => o.hostId === authUser?.id);
               const isSent = Boolean(sentOfferReqIds[req.id]) || myExistingOffers.length > 0;
               const isMarkedHandled = handledRequestIds.includes(req.id) || isSent;
@@ -3695,32 +4328,53 @@ export function OwnerPortal({
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <strong className="text-sm text-[#1E3A5F]">{req.requesterName}</strong>
-                        <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#1E3A5F]">
-                          {req.governorate}
+                        <strong className="text-sm text-[#0B3954]">{req.requesterName}</strong>
+                        <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#0B3954]">
+                          {localizeGovernorate(req.governorate, lang)}
                           {req.areaOrVillage ? ` • ${req.areaOrVillage}` : ''}
                         </span>
                         <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
                           {req.maxBudget > 0
-                            ? `الميزانية: ${formatEGP(req.maxBudget)}/ليلة`
+                            ? isEn
+                              ? `Budget: ${formatCurrency(req.maxBudget, lang)}/night`
+                              : `الميزانية: ${formatCurrency(req.maxBudget, lang)}/ليلة`
+                            : isEn
+                            ? 'Flexible Budget'
                             : 'ميزانية مرنة'}
                         </span>
                         {isMarkedHandled && (
                           <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
-                            {isSent ? 'تم إرسال ترشيح' : 'تم التعامل'}
+                            {isSent
+                              ? isEn
+                                ? 'Offer Sent'
+                                : 'تم إرسال ترشيح'
+                              : isEn
+                              ? 'Handled'
+                              : 'تم التعامل'}
                           </span>
                         )}
                       </div>
                       <p className="mt-1 text-[#4B5563]">
-                        {req.bedrooms.toLocaleString('ar-EG')} غرف • {req.guests.toLocaleString('ar-EG')} أفراد
+                        {formatNum(req.bedrooms, lang)} {isEn ? 'bedrooms' : 'غرف'} •{' '}
+                        {formatNum(req.guests, lang)} {isEn ? 'guests' : 'أفراد'}
                         {req.checkIn && req.checkOut
-                          ? ` • من ${formatArabicDate(req.checkIn)} إلى ${formatArabicDate(req.checkOut)}`
+                          ? isEn
+                            ? ` • ${formatDateLocale(req.checkIn, lang)} → ${formatDateLocale(
+                                req.checkOut,
+                                lang
+                              )}`
+                            : ` • من ${formatDateLocale(req.checkIn, lang)} إلى ${formatDateLocale(
+                                req.checkOut,
+                                lang
+                              )}`
                           : ''}
                       </p>
                       {req.notes && <p className="mt-1 text-[#6B7280]">«{req.notes}»</p>}
                       {myExistingOffers.length > 0 && (
                         <p className="mt-1 text-[11px] font-semibold text-emerald-800">
-                          ترشيحك المرسل: {myExistingOffers[0].chaletTitle} ({formatEGP(myExistingOffers[0].offeredPrice)})
+                          {isEn ? 'Your offer:' : 'ترشيحك المرسل:'}{' '}
+                          {myExistingOffers[0].chaletTitle} (
+                          {formatCurrency(myExistingOffers[0].offeredPrice, lang)})
                         </p>
                       )}
                     </div>
@@ -3730,14 +4384,16 @@ export function OwnerPortal({
                         <a
                           href={buildWhatsAppPhoneUrl(
                             req.requesterPhone,
-                            `أهلاً بك يا ${req.requesterName}، شاهدت طلبك على AgzStay (${req.governorate}) ولدي وحدة مناسبة لميزانيتك.`
+                            isEn
+                              ? `Hi ${req.requesterName}, I saw your AgzStay request (${req.governorate}) and have a matching unit for your budget.`
+                              : `أهلاً بك يا ${req.requesterName}، شاهدت طلبك على AgzStay (${req.governorate}) ولدي وحدة مناسبة لميزانيتك.`
                           )}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700"
                         >
                           <MessageCircle className="h-3.5 w-3.5" />
-                          <span>واتساب العميل</span>
+                          <span>{isEn ? 'WhatsApp Client' : 'واتساب العميل'}</span>
                         </a>
                       )}
                       <button
@@ -3746,11 +4402,19 @@ export function OwnerPortal({
                         className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition ${
                           handledRequestIds.includes(req.id)
                             ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                            : 'border-stone-200 bg-white text-[#1E3A5F] hover:bg-stone-50'
+                            : 'border-stone-200 bg-white text-[#0B3954] hover:bg-stone-50'
                         }`}
                       >
                         <CheckCircle2 className="h-3.5 w-3.5" />
-                        <span>{handledRequestIds.includes(req.id) ? 'تم التعامل ✓' : 'تحديد كـ تم التعامل'}</span>
+                        <span>
+                          {handledRequestIds.includes(req.id)
+                            ? isEn
+                              ? 'Handled ✓'
+                              : 'تم التعامل ✓'
+                            : isEn
+                            ? 'Mark Handled'
+                            : 'تحديد كـ تم التعامل'}
+                        </span>
                       </button>
                     </div>
                   </div>
@@ -3762,12 +4426,12 @@ export function OwnerPortal({
                         onChange={(e) =>
                           setOfferChaletByReqId((prev) => ({ ...prev, [req.id]: e.target.value }))
                         }
-                        aria-label="اختر الوحدة للترشيح"
+                        aria-label={isEn ? 'Select unit to recommend' : 'اختر الوحدة للترشيح'}
                         className="h-9 rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-semibold text-[#1F2937] sm:col-span-4"
                       >
                         {units.map((u) => (
                           <option key={u.id} value={u.id}>
-                            {u.title} ({formatEGP(u.pricePerNight)})
+                            {u.title} ({formatCurrency(u.pricePerNight, lang)})
                           </option>
                         ))}
                       </select>
@@ -3779,7 +4443,7 @@ export function OwnerPortal({
                       onChange={(e) =>
                         setOfferPriceByReqId((prev) => ({ ...prev, [req.id]: e.target.value }))
                       }
-                      placeholder="السعر المقترح/ليلة"
+                      placeholder={isEn ? 'Offered price/night' : 'السعر المقترح/ليلة'}
                       className="h-9 rounded-lg border border-stone-200 bg-white px-2.5 text-xs text-[#1F2937] sm:col-span-2"
                     />
                     <input
@@ -3788,7 +4452,7 @@ export function OwnerPortal({
                       onChange={(e) =>
                         setOfferNoteByReqId((prev) => ({ ...prev, [req.id]: e.target.value }))
                       }
-                      placeholder="رسالة سريعة للعميل..."
+                      placeholder={isEn ? 'Quick message for client...' : 'رسالة سريعة للعميل...'}
                       className={`h-9 rounded-lg border border-stone-200 bg-white px-2.5 text-xs text-[#1F2937] ${
                         units.length > 0 ? 'sm:col-span-4' : 'sm:col-span-8'
                       }`}
@@ -3800,18 +4464,18 @@ export function OwnerPortal({
                       className={`inline-flex h-9 items-center justify-center gap-1 rounded-lg px-3 text-xs font-bold transition sm:col-span-2 ${
                         isSent
                           ? 'bg-emerald-600 text-white'
-                          : 'bg-[#1E3A5F] text-white hover:bg-[#172E4D] disabled:opacity-60'
+                          : 'bg-[#0B3954] text-white hover:bg-[#082A3E] disabled:opacity-60'
                       }`}
                     >
                       {isSent ? (
                         <>
                           <Check className="h-3.5 w-3.5" />
-                          <span>تم الترشيح</span>
+                          <span>{isEn ? 'Sent' : 'تم الترشيح'}</span>
                         </>
                       ) : submittingOfferReqId === req.id ? (
-                        <span>جاري الإرسال...</span>
+                        <span>{isEn ? 'Sending...' : 'جاري الإرسال...'}</span>
                       ) : (
-                        <span>ترشيح وحدة</span>
+                        <span>{isEn ? 'Pitch Unit' : 'ترشيح وحدة'}</span>
                       )}
                     </button>
                   </div>
@@ -3822,25 +4486,237 @@ export function OwnerPortal({
         )}
       </section>
 
+      {/* Broker Smart Shortlist Builder («رابط الترشيح الذكي للبروكر») */}
+      <section
+        data-testid="broker-smart-shortlist-builder"
+        aria-label={isEn ? 'Broker Smart Shortlist Builder' : 'منشئ رابط الترشيح الذكي للبروكر'}
+        className="mt-6 rounded-2xl border border-[#D4A373]/70 bg-white p-5 shadow-xs sm:p-6"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0B3954] text-white">
+              <ListChecks className="h-4.5 w-4.5 text-[#D4A373]" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-bold text-[#0B3954]">
+                  {isEn ? 'Broker Smart Shortlist Link' : 'رابط الترشيح الذكي للبروكر (Shortlist)'}
+                </h2>
+                <span className="rounded-full bg-[#FAF6F0] px-2.5 py-0.5 text-[11px] font-bold text-[#0B3954]">
+                  {formatNum(shortlistSelectedIds.length, lang)} / {formatNum(12, lang)}{' '}
+                  {isEn ? 'selected' : 'وحدة مختارة'}
+                </span>
+              </div>
+              <p className="text-[11px] text-[#6B7280]">
+                {isEn
+                  ? 'Select up to 12 units from your portfolio or co-brokering network and send them to your client in one curated link.'
+                  : 'اختر حتى ١٢ وحدة من وحداتك أو شبكة الترشيح المتبادل وأرسلها لعميلك في رابط واحد منسّق.'}
+              </p>
+            </div>
+          </div>
+
+          {shortlistPool.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setShortlistSelectedIds(
+                    sanitizeShortlistIds(shortlistPool.slice(0, 4).map((item) => item.chalet.id))
+                  )
+                }
+                className="min-h-[36px] rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 py-1.5 text-xs font-bold text-[#0B3954] hover:bg-stone-100"
+              >
+                {isEn ? 'Quick Select Top 4' : 'اختيار أول ٤ وحدات'}
+              </button>
+              {shortlistSelectedIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShortlistSelectedIds([])}
+                  className="min-h-[36px] rounded-xl border border-stone-200/80 bg-white px-3 py-1.5 text-xs font-semibold text-[#6B7280] hover:bg-stone-50"
+                >
+                  {isEn ? 'Clear Selection' : 'مسح الاختيار'}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {shortlistPool.length === 0 ? (
+          <div className="mt-4 rounded-xl border border-dashed border-stone-200 bg-[#FAF9F6] px-4 py-5 text-center text-xs text-[#6B7280]">
+            {isEn
+              ? 'Add at least one property (or enable Co-Brokering listings below) to create a client shortlist link.'
+              : 'أضف وحدة واحدة على الأقل (أو تصفح وحدات الترشيح المتبادل أدناه) لإنشاء رابط ترشيح للعميل.'}
+          </div>
+        ) : (
+          <div className="mt-4 space-y-4">
+            <div>
+              <label
+                htmlFor="shortlist-custom-title"
+                className="mb-1.5 block text-xs font-semibold text-slate-700"
+              >
+                {isEn ? 'Shortlist Title for Client (Optional)' : 'عنوان باقة الترشيح للعميل (اختياري)'}
+              </label>
+              <input
+                id="shortlist-custom-title"
+                type="text"
+                maxLength={80}
+                value={shortlistTitle}
+                onChange={(e) => setShortlistTitle(e.target.value)}
+                placeholder={
+                  isEn
+                    ? 'e.g., Top North Coast Chalets for August Family Trip'
+                    : 'مثال: أفضل ترشيحات الساحل الشمالي لعائلتك'
+                }
+                className="h-10 w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-xs text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            <div className="grid max-h-64 grid-cols-1 gap-2.5 overflow-y-auto pe-1 sm:grid-cols-2 lg:grid-cols-3">
+              {shortlistPool.map(({ chalet: item, source }) => {
+                const isSelected = shortlistSelectedIds.includes(item.id);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleToggleShortlistUnit(item.id)}
+                    className={`flex items-start justify-between gap-2.5 rounded-xl border p-3 text-start text-xs transition ${
+                      isSelected
+                        ? 'border-[#0B3954] bg-[#FAF6F0] shadow-2xs'
+                        : 'border-stone-200/80 bg-[#FAF9F6] hover:border-[#D4A373]'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#0B3954]">
+                          {localizePropertyType(item.propertyType, lang)}
+                        </span>
+                        {source === 'cobroker' && (
+                          <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-800">
+                            {isEn ? 'Co-Broker' : 'ترشيح متبادل'}
+                          </span>
+                        )}
+                      </div>
+                      <p className="truncate font-bold text-[#1F2937]">{item.title}</p>
+                      <p className="truncate text-[11px] text-[#6B7280]">
+                        {localizeCity(item.city, lang) || localizeGovernorate(item.governorate, lang)} •{' '}
+                        <strong className="text-[#0B3954]">
+                          {formatCurrency(item.pricePerNight, lang)}
+                        </strong>
+                      </p>
+                    </div>
+                    <span
+                      className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
+                        isSelected
+                          ? 'border-[#0B3954] bg-[#0B3954] text-white'
+                          : 'border-stone-300 bg-white text-transparent'
+                      }`}
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {shortlistSelectedIds.length > 0 && (
+              <div className="space-y-3 rounded-xl border border-[#D4A373]/70 bg-[#FAF6F0] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#0B3954]">
+                    {isEn
+                      ? `Ready to share (${formatNum(shortlistSelectedChalets.length, lang)} units):`
+                      : `رابط الترشيح جاهز للإرسال (${formatNum(shortlistSelectedChalets.length, lang)} وحدات):`}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyShortlistLink()}
+                      className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                        copiedShortlistLink
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-[#0B3954] text-white hover:bg-[#082A3E]'
+                      }`}
+                    >
+                      {copiedShortlistLink ? (
+                        <Check className="h-3.5 w-3.5" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {copiedShortlistLink
+                          ? isEn
+                            ? 'Link Copied'
+                            : 'تم نسخ الرابط'
+                          : isEn
+                          ? 'Copy Shortlist Link'
+                          : 'نسخ رابط الترشيح'}
+                      </span>
+                    </button>
+
+                    {shortlistWhatsAppUrl && (
+                      <a
+                        href={shortlistWhatsAppUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                        <span>{isEn ? 'Send via WhatsApp' : 'إرسال عبر واتساب'}</span>
+                      </a>
+                    )}
+
+                    {onOpenShortlist && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenShortlist({
+                            ids: shortlistSelectedIds,
+                            title: shortlistTitle.trim() || undefined,
+                            brokerName: profile?.name || authUser?.email || undefined,
+                          })
+                        }
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3.5 py-1.5 text-xs font-bold text-[#0B3954] hover:bg-stone-50"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5 text-[#D4A373]" />
+                        <span>{isEn ? 'Preview Shortlist' : 'معاينة الصفحة'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <p
+                  dir="ltr"
+                  className="truncate rounded-lg border border-stone-200/80 bg-white px-3 py-2 font-mono text-[11px] text-[#4B5563]"
+                >
+                  {shortlistUrl}
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
       {/* Owner Units List + Quick Portfolio Filters */}
       <section className="mt-7">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-lg font-bold text-[#1E3A5F]">
-            وحداتي المنشورة ({filteredUnits.length.toLocaleString('ar-EG')})
+          <h2 className="text-lg font-bold text-[#0B3954]">
+            {isEn ? 'My Published Units' : 'وحداتي المنشورة'} ({formatNum(filteredUnits.length, lang)})
           </h2>
 
           {units.length > 0 && (
             <div
               role="tablist"
-              aria-label="فلاتر محفظة الوحدات"
+              aria-label={isEn ? 'Portfolio unit filters' : 'فلاتر محفظة الوحدات'}
               className="flex flex-wrap items-center gap-1.5"
             >
               {(
                 [
-                  { id: 'all', label: 'الكل', count: portfolioCounts.all },
-                  { id: 'active', label: 'متاح حالياً', count: portfolioCounts.active },
-                  { id: 'featured', label: 'مميز', count: portfolioCounts.featured },
-                  { id: 'pending', label: 'بانتظار التفعيل', count: portfolioCounts.pending },
+                  { id: 'all', label: isEn ? 'All' : 'الكل', count: portfolioCounts.all },
+                  { id: 'active', label: isEn ? 'Active' : 'متاح حالياً', count: portfolioCounts.active },
+                  { id: 'featured', label: isEn ? 'Featured' : 'مميز', count: portfolioCounts.featured },
+                  {
+                    id: 'pending',
+                    label: isEn ? 'Pending' : 'بانتظار التفعيل',
+                    count: portfolioCounts.pending,
+                  },
                 ] as const
               ).map((tab) => {
                 const active = portfolioFilter === tab.id;
@@ -3853,11 +4729,11 @@ export function OwnerPortal({
                     onClick={() => setPortfolioFilter(tab.id)}
                     className={`min-h-[36px] rounded-xl px-3 py-1.5 text-xs font-bold transition ${
                       active
-                        ? 'bg-[#1E3A5F] text-white shadow-xs'
-                        : 'border border-stone-200/80 bg-white text-[#6B7280] hover:border-[#C5A880] hover:text-[#1E3A5F]'
+                        ? 'bg-[#0B3954] text-white shadow-xs'
+                        : 'border border-stone-200/80 bg-white text-[#6B7280] hover:border-[#D4A373] hover:text-[#0B3954]'
                     }`}
                   >
-                    {tab.label} ({tab.count.toLocaleString('ar-EG')})
+                    {tab.label} ({formatNum(tab.count, lang)})
                   </button>
                 );
               })}
@@ -3866,7 +4742,11 @@ export function OwnerPortal({
         </div>
 
         {loading && units.length === 0 ? (
-          <div className="space-y-3" aria-busy="true" aria-label="جاري تحميل وحداتك">
+          <div
+            className="space-y-3"
+            aria-busy="true"
+            aria-label={isEn ? 'Loading your units' : 'جاري تحميل وحداتك'}
+          >
             {Array.from({ length: 3 }).map((_, idx) => (
               <div
                 key={idx}
@@ -3883,23 +4763,29 @@ export function OwnerPortal({
           </div>
         ) : units.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center">
-            <Building2 className="mx-auto h-10 w-10 text-[#C5A880]" />
-            <h3 className="mt-3 text-base font-bold text-[#1F2937]">لم تضف أي وحدة بعد</h3>
+            <Building2 className="mx-auto h-10 w-10 text-[#D4A373]" />
+            <h3 className="mt-3 text-base font-bold text-[#1F2937]">
+              {isEn ? 'No units published yet' : 'لم تضف أي وحدة بعد'}
+            </h3>
             <p className="mt-1 text-xs text-[#6B7280]">
-              ابدأ بنشر وحدتك الأولى مجاناً واستقبل طلبات المستأجرين مباشرة على واتساب.
+              {isEn
+                ? 'Publish your first property for free and receive direct tenant inquiries on WhatsApp.'
+                : 'ابدأ بنشر وحدتك الأولى مجاناً واستقبل طلبات المستأجرين مباشرة على واتساب.'}
             </p>
             <button
               type="button"
               onClick={openAddForm}
-              className="mt-4 inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#1E3A5F] px-5 py-2 text-xs font-bold text-white hover:bg-[#172E4D]"
+              className="mt-4 inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#0B3954] px-5 py-2 text-xs font-bold text-white hover:bg-[#082A3E]"
             >
               <Plus className="h-4 w-4" />
-              <span>أضف وحدتك الأولى الآن</span>
+              <span>{isEn ? 'Add Your First Unit Now' : 'أضف وحدتك الأولى الآن'}</span>
             </button>
           </div>
         ) : filteredUnits.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs font-semibold text-[#6B7280]">
-            لا توجد وحدات مطابقة لهذا التصنيف حالياً.
+            {isEn
+              ? 'No units match this filter category.'
+              : 'لا توجد وحدات مطابقة لهذا التصنيف حالياً.'}
           </div>
         ) : (
           <div className="space-y-4">
@@ -3911,12 +4797,27 @@ export function OwnerPortal({
                 unit,
                 marketUnits.length > 0 ? marketUnits : units
               );
-              const freshness = getListingFreshnessInfo(unit.updatedAt, unit.createdAt);
+              const insightHeadline = isEn
+                ? pricingInsight.status === 'above_market'
+                  ? `${Math.abs(pricingInsight.deltaPercent)}% above market avg`
+                  : pricingInsight.status === 'below_market'
+                  ? `${Math.abs(pricingInsight.deltaPercent)}% below market avg`
+                  : pricingInsight.status === 'competitive'
+                  ? 'Competitive vs. market'
+                  : 'Insufficient area samples'
+                : pricingInsight.headlineAr;
+              const insightAdvice = isEn
+                ? pricingInsight.status === 'insufficient_data'
+                  ? 'Not enough similar listings in your city to benchmark yet.'
+                  : `Similar listings average ${formatCurrency(pricingInsight.marketAverage, lang)}.`
+                : pricingInsight.adviceAr;
+              const freshness = getListingFreshnessInfo(unit.updatedAt, unit.createdAt, undefined, lang);
               const coBrokerSetting = coBrokeringByUnit[unit.id];
               const icalSetting = icalSettingsByUnit[unit.id];
               const isCoBrokerEnabled = Boolean(
                 coBrokerSetting?.isEnabled ?? unit.allowCoBrokering
               );
+              const isShortlisted = shortlistSelectedIds.includes(unit.id);
               return (
                 <div
                   key={unit.id}
@@ -3936,7 +4837,7 @@ export function OwnerPortal({
                             className="h-full w-full object-cover"
                           />
                         ) : (
-                          <div className="flex h-full w-full items-center justify-center bg-[#1E3A5F] text-[#C5A880]">
+                          <div className="flex h-full w-full items-center justify-center bg-[#0B3954] text-[#D4A373]">
                             <Building2 className="h-6 w-6" />
                           </div>
                         )}
@@ -3951,55 +4852,47 @@ export function OwnerPortal({
                                 : 'bg-emerald-50 text-emerald-700'
                             }`}
                           >
-                            {isHidden ? 'مخفية' : 'نشطة'}
+                            {isHidden ? (isEn ? 'Hidden' : 'مخفية') : isEn ? 'Active' : 'نشطة'}
                           </span>
-                          <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E3A5F]">
-                            {unit.propertyType}
+                          <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-semibold text-[#0B3954]">
+                            {localizePropertyType(unit.propertyType, lang)}
                           </span>
                           {unit.isFeatured && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-[#C5A880] px-2.5 py-0.5 text-[11px] font-bold text-[#1F2937]">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[#D4A373] px-2.5 py-0.5 text-[11px] font-bold text-[#1F2937]">
                               <Sparkles className="h-3 w-3" />
-                              مميز
+                              {isEn ? 'Featured' : 'مميز'}
                             </span>
                           )}
                           {unit.ownerVerified && (
                             <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
                               <BadgeCheck className="h-3 w-3" />
-                              معلن موثق
+                              {isEn ? 'Verified Host' : 'معلن موثق'}
                             </span>
                           )}
                           {isCoBrokerEnabled && (
                             <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-bold text-sky-800">
                               <Handshake className="h-3 w-3" />
-                              ترشيح متبادل (
-                              {(
-                                coBrokerSetting?.commissionPercent ??
-                                unit.cobrokerCommission ??
-                                5
-                              ).toLocaleString('ar-EG')}
-                              ٪)
+                              {isEn ? 'Co-Brokering' : 'ترشيح متبادل'} (
+                              {formatNum(
+                                coBrokerSetting?.commissionPercent ?? unit.cobrokerCommission ?? 5,
+                                lang
+                              )}
+                              {isEn ? '%' : '٪'})
                             </span>
                           )}
-                          <span className="inline-flex items-center gap-1 rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E3A5F]">
-                            <Eye className="h-3 w-3 text-[#C5A880]" />
-                            المشاهدات:{' '}
-                            {(viewAnalytics?.perChaletViews[unit.id]?.totalViews ?? 0).toLocaleString(
-                              'ar-EG'
-                            )}
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-semibold text-[#0B3954]">
+                            <Eye className="h-3 w-3 text-[#D4A373]" />
+                            {isEn ? 'Views:' : 'المشاهدات:'}{' '}
+                            {formatNum(viewAnalytics?.perChaletViews[unit.id]?.totalViews ?? 0, lang)}
                           </span>
-                          <span className="inline-flex items-center gap-1 rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E3A5F]">
-                            <Phone className="h-3 w-3 text-[#C5A880]" />
-                            كشف الرقم:{' '}
-                            {(revealStats?.perChalet[unit.id]?.totalReveals ?? 0).toLocaleString(
-                              'ar-EG'
-                            )}
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-semibold text-[#0B3954]">
+                            <Phone className="h-3 w-3 text-[#D4A373]" />
+                            {isEn ? 'Phone reveals:' : 'كشف الرقم:'}{' '}
+                            {formatNum(revealStats?.perChalet[unit.id]?.totalReveals ?? 0, lang)}
                             {(revealStats?.perChalet[unit.id]?.revealsLast7Days ?? 0) > 0 && (
                               <span className="text-emerald-700">
-                                (
-                                {revealStats!.perChalet[unit.id].revealsLast7Days.toLocaleString(
-                                  'ar-EG'
-                                )}{' '}
-                                آخر ٧ أيام)
+                                ({formatNum(revealStats!.perChalet[unit.id].revealsLast7Days, lang)}{' '}
+                                {isEn ? 'last 7d' : 'آخر ٧ أيام'})
                               </span>
                             )}
                           </span>
@@ -4007,15 +4900,20 @@ export function OwnerPortal({
 
                         <h3 className="mt-1.5 text-base font-bold text-[#1F2937]">{unit.title}</h3>
                         <p className="mt-0.5 text-xs text-[#6B7280]">
-                          {[unit.governorate, unit.city, unit.areaOrVillage]
+                          {[
+                            localizeGovernorate(unit.governorate, lang),
+                            localizeCity(unit.city, lang),
+                            unit.areaOrVillage,
+                          ]
                             .filter(Boolean)
                             .join(' • ')}{' '}
                           —{' '}
-                          <strong className="text-[#1E3A5F]">
-                            {formatEGP(unit.pricePerNight)} ({getPriceUnitLabel(unit)})
+                          <strong className="text-[#0B3954]">
+                            {formatCurrency(unit.pricePerNight, lang)} (
+                            {localizePriceUnit(unit, lang)})
                           </strong>
                           {unit.ownerPhone && (
-                            <span className="mr-2 text-[#6B7280]" dir="ltr">
+                            <span className="ms-2 text-[#6B7280]" dir="ltr">
                               • {unit.ownerPhone}
                             </span>
                           )}
@@ -4033,13 +4931,14 @@ export function OwnerPortal({
                               ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
                               : 'border-stone-200 bg-[#FAF9F6] text-[#6B7280]'
                           }`}
-                          title={pricingInsight.adviceAr}
+                          title={insightAdvice}
                         >
                           <TrendingUp className="h-3.5 w-3.5 shrink-0" />
-                          <span className="font-bold">{pricingInsight.headlineAr}</span>
+                          <span className="font-bold">{insightHeadline}</span>
                           {pricingInsight.sampleSize > 0 && (
                             <span className="text-[10px]">
-                              (متوسط السوق: {formatEGP(pricingInsight.marketAverage)})
+                              ({isEn ? 'Market avg:' : 'متوسط السوق:'}{' '}
+                              {formatCurrency(pricingInsight.marketAverage, lang)})
                             </span>
                           )}
                         </div>
@@ -4056,12 +4955,15 @@ export function OwnerPortal({
                           {freshness.isStale ? (
                             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
                           ) : (
-                            <Clock className="h-3.5 w-3.5 shrink-0 text-[#C5A880]" />
+                            <Clock className="h-3.5 w-3.5 shrink-0 text-[#D4A373]" />
                           )}
                           <span>
-                            آخر تحديث: <strong>{freshness.formattedDate}</strong> (منذ{' '}
-                            {freshness.daysSinceUpdate.toLocaleString('ar-EG')} يوم) •{' '}
-                            {freshness.statusLabel}
+                            {isEn ? 'Last updated:' : 'آخر تحديث:'}{' '}
+                            <strong>{freshness.formattedDate}</strong> (
+                            {isEn
+                              ? `${formatNum(freshness.daysSinceUpdate, lang)}d ago`
+                              : `منذ ${formatNum(freshness.daysSinceUpdate, lang)} يوم`}
+                            ) • {freshness.statusLabel}
                           </span>
                           <button
                             type="button"
@@ -4069,12 +4971,16 @@ export function OwnerPortal({
                             onClick={() => void handleConfirmUnitFreshness(unit)}
                             className={`rounded-lg px-2.5 py-1 text-[10px] font-bold transition ${
                               freshness.isStale
-                                ? 'bg-[#1E3A5F] text-white hover:bg-[#172E4D]'
-                                : 'border border-stone-200 bg-white text-[#1E3A5F] hover:bg-stone-100'
+                                ? 'bg-[#0B3954] text-white hover:bg-[#082A3E]'
+                                : 'border border-stone-200 bg-white text-[#0B3954] hover:bg-stone-100'
                             } disabled:opacity-60`}
                           >
                             {refreshingFreshnessUnitId === unit.id
-                              ? 'جاري التأكيد...'
+                              ? isEn
+                                ? 'Confirming...'
+                                : 'جاري التأكيد...'
+                              : isEn
+                              ? 'Confirm Availability & Price'
                               : 'تأكيد التوافر والأسعار'}
                           </button>
                         </div>
@@ -4084,21 +4990,46 @@ export function OwnerPortal({
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
+                        onClick={() => handleToggleShortlistUnit(unit.id)}
+                        className={`inline-flex min-h-[38px] items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                          isShortlisted
+                            ? 'border-[#0B3954] bg-[#0B3954] text-white'
+                            : 'border-stone-200/70 bg-white text-[#0B3954] hover:border-[#D4A373]'
+                        }`}
+                      >
+                        <ListChecks className="h-3.5 w-3.5" />
+                        <span>
+                          {isShortlisted
+                            ? isEn
+                              ? 'In Shortlist'
+                              : 'ضمن الترشيح'
+                            : isEn
+                            ? '+ Shortlist'
+                            : '+ للترشيح'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => void handleCopyMarketingCopy(unit)}
                         className={`inline-flex min-h-[38px] items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
                           copiedMarketingUnitId === unit.id
                             ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
-                            : 'border-[#C5A880]/70 bg-[#FAF6F0] text-[#1E3A5F] hover:bg-[#C5A880]/15'
+                            : 'border-[#D4A373]/70 bg-[#FAF6F0] text-[#0B3954] hover:bg-[#D4A373]/15'
                         }`}
                       >
                         {copiedMarketingUnitId === unit.id ? (
                           <Check className="h-3.5 w-3.5 text-emerald-600" />
                         ) : (
-                          <Copy className="h-3.5 w-3.5 text-[#C5A880]" />
+                          <Copy className="h-3.5 w-3.5 text-[#D4A373]" />
                         )}
                         <span>
                           {copiedMarketingUnitId === unit.id
-                            ? 'تم نسخ الإعلان'
+                            ? isEn
+                              ? 'Ad Copied'
+                              : 'تم نسخ الإعلان'
+                            : isEn
+                            ? 'Copy Social Post'
                             : 'نسخ إعلان سوشيال ميديا'}
                         </span>
                       </button>
@@ -4108,10 +5039,13 @@ export function OwnerPortal({
                         onClick={() =>
                           setCalendarUnitId((prev) => (prev === unit.id ? null : unit.id))
                         }
-                        className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-slate-100"
+                        className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-1.5 text-xs font-semibold text-[#0B3954] hover:bg-slate-100"
                       >
-                        <Calendar className="h-3.5 w-3.5 text-[#C5A880]" />
-                        <span>التقويم و iCal ({unit.blockedDates.length})</span>
+                        <Calendar className="h-3.5 w-3.5 text-[#D4A373]" />
+                        <span>
+                          {isEn ? 'Calendar & iCal' : 'التقويم و iCal'} (
+                          {formatNum(unit.blockedDates.length, lang)})
+                        </span>
                       </button>
 
                       <button
@@ -4119,10 +5053,10 @@ export function OwnerPortal({
                         onClick={() =>
                           setCoBrokeringUnitOpenId((prev) => (prev === unit.id ? null : unit.id))
                         }
-                        className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/70 bg-white px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-slate-50"
+                        className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/70 bg-white px-3 py-1.5 text-xs font-semibold text-[#0B3954] hover:bg-slate-50"
                       >
-                        <Handshake className="h-3.5 w-3.5 text-[#C5A880]" />
-                        <span>الترشيح المتبادل</span>
+                        <Handshake className="h-3.5 w-3.5 text-[#D4A373]" />
+                        <span>{isEn ? 'Co-Brokering' : 'الترشيح المتبادل'}</span>
                       </button>
 
                       <button
@@ -4131,7 +5065,7 @@ export function OwnerPortal({
                         className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/70 bg-white px-3 py-1.5 text-xs font-semibold text-[#1F2937] hover:bg-slate-50"
                       >
                         <Edit3 className="h-3.5 w-3.5" />
-                        <span>تعديل</span>
+                        <span>{isEn ? 'Edit' : 'تعديل'}</span>
                       </button>
 
                       <button
@@ -4142,12 +5076,12 @@ export function OwnerPortal({
                         {isHidden ? (
                           <>
                             <Eye className="h-3.5 w-3.5 text-emerald-600" />
-                            <span>إظهار</span>
+                            <span>{isEn ? 'Show' : 'إظهار'}</span>
                           </>
                         ) : (
                           <>
                             <EyeOff className="h-3.5 w-3.5 text-amber-600" />
-                            <span>إخفاء</span>
+                            <span>{isEn ? 'Hide' : 'إخفاء'}</span>
                           </>
                         )}
                       </button>
@@ -4158,7 +5092,7 @@ export function OwnerPortal({
                         className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
-                        <span>حذف</span>
+                        <span>{isEn ? 'Delete' : 'حذف'}</span>
                       </button>
                     </div>
                   </div>
@@ -4168,22 +5102,32 @@ export function OwnerPortal({
                     <div className="mt-4 rounded-xl border border-sky-200/80 bg-sky-50/40 p-4 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <h4 className="font-bold text-[#1E3A5F]">
-                            إتاحة الوحدة للترشيح المتبادل بين البروكرز (Co-Brokering)
+                          <h4 className="font-bold text-[#0B3954]">
+                            {isEn
+                              ? 'Enable Unit for Broker Co-Brokering Network'
+                              : 'إتاحة الوحدة للترشيح المتبادل بين البروكرز (Co-Brokering)'}
                           </h4>
                           <p className="text-[11px] text-[#6B7280]">
-                            اسمح لوسطاء AgzStay الموثقين بترشيح وحدتك لعملائهم مقابل نسبة العمولة المحددة.
+                            {isEn
+                              ? 'Allow verified AgzStay brokers to pitch this unit to their clients for the specified commission rate.'
+                              : 'اسمح لوسطاء AgzStay الموثقين بترشيح وحدتك لعملائهم مقابل نسبة العمولة المحددة.'}
                           </p>
                         </div>
-                        <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#1E3A5F]">
-                          {isCoBrokerEnabled ? 'مفعّل' : 'غير مفعّل'}
+                        <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#0B3954]">
+                          {isCoBrokerEnabled
+                            ? isEn
+                              ? 'Enabled'
+                              : 'مفعّل'
+                            : isEn
+                            ? 'Disabled'
+                            : 'غير مفعّل'}
                         </span>
                       </div>
 
                       <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-4">
                         <div>
                           <label className="mb-1 block text-[11px] font-semibold text-[#6B7280]">
-                            نسبة عمولة الوسيط (٪)
+                            {isEn ? 'Broker Commission (%)' : 'نسبة عمولة الوسيط (٪)'}
                           </label>
                           <input
                             type="number"
@@ -4201,7 +5145,7 @@ export function OwnerPortal({
                         </div>
                         <div className="sm:col-span-2">
                           <label className="mb-1 block text-[11px] font-semibold text-[#6B7280]">
-                            شروط التعاون للوسطاء (اختياري)
+                            {isEn ? 'Co-Brokering Terms (Optional)' : 'شروط التعاون للوسطاء (اختياري)'}
                           </label>
                           <input
                             type="text"
@@ -4213,7 +5157,11 @@ export function OwnerPortal({
                                 [unit.id]: e.target.value,
                               }))
                             }
-                            placeholder="مثال: للعائلات فقط والتأكيد قبل الحجز بـ ٢٤ ساعة"
+                            placeholder={
+                              isEn
+                                ? 'e.g., Families only, confirm 24h prior'
+                                : 'مثال: للعائلات فقط والتأكيد قبل الحجز بـ ٢٤ ساعة'
+                            }
                             className="h-9 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-xs text-[#1F2937]"
                           />
                         </div>
@@ -4222,9 +5170,15 @@ export function OwnerPortal({
                             type="button"
                             disabled={savingCoBrokeringUnitId === unit.id}
                             onClick={() => void handleSaveCoBrokering(unit, true)}
-                            className="h-9 flex-1 rounded-lg bg-[#1E3A5F] px-3 text-[11px] font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+                            className="h-9 flex-1 rounded-lg bg-[#0B3954] px-3 text-[11px] font-bold text-white hover:bg-[#082A3E] disabled:opacity-60"
                           >
-                            {isCoBrokerEnabled ? 'تحديث' : 'تفعيل'}
+                            {isCoBrokerEnabled
+                              ? isEn
+                                ? 'Update'
+                                : 'تحديث'
+                              : isEn
+                              ? 'Enable'
+                              : 'تفعيل'}
                           </button>
                           {isCoBrokerEnabled && (
                             <button
@@ -4233,7 +5187,7 @@ export function OwnerPortal({
                               onClick={() => void handleSaveCoBrokering(unit, false)}
                               className="h-9 rounded-lg border border-red-200 bg-white px-2.5 text-[11px] font-bold text-red-700 hover:bg-red-50"
                             >
-                              إيقاف
+                              {isEn ? 'Disable' : 'إيقاف'}
                             </button>
                           )}
                         </div>
@@ -4246,13 +5200,15 @@ export function OwnerPortal({
                     <div className="mt-4 space-y-4 border-t border-stone-100 pt-4">
                       <div>
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <h4 className="text-xs font-bold text-[#1E3A5F]">
-                            تقويم التوافر المباشر (اضغط على أي يوم لتحديده كمحجوز أو إتاحته فوراً)
+                          <h4 className="text-xs font-bold text-[#0B3954]">
+                            {isEn
+                              ? 'Direct Availability Calendar (click any day to toggle booked/available)'
+                              : 'تقويم التوافر المباشر (اضغط على أي يوم لتحديده كمحجوز أو إتاحته فوراً)'}
                           </h4>
                           {savingCalendar && (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#1E3A5F]">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0B3954]">
                               <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                              جاري الحفظ...
+                              {isEn ? 'Saving...' : 'جاري الحفظ...'}
                             </span>
                           )}
                         </div>
@@ -4271,19 +5227,23 @@ export function OwnerPortal({
                       {/* iCal (.ics) Bi-Directional Sync Box */}
                       <div
                         data-testid="ical-sync-box"
-                        className="rounded-xl border border-[#C5A880]/70 bg-[#FAF6F0] p-3.5 text-xs"
+                        className="rounded-xl border border-[#D4A373]/70 bg-[#FAF6F0] p-3.5 text-xs"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5">
-                            <Link2 className="h-4 w-4 text-[#1E3A5F]" />
-                            <h4 className="font-bold text-[#1E3A5F]">
-                              مزامنة تقويم iCal (.ics) مع Airbnb و Booking
+                            <Link2 className="h-4 w-4 text-[#0B3954]" />
+                            <h4 className="font-bold text-[#0B3954]">
+                              {isEn
+                                ? 'iCal (.ics) Sync with Airbnb & Booking'
+                                : 'مزامنة تقويم iCal (.ics) مع Airbnb و Booking'}
                             </h4>
                           </div>
                           {icalSetting?.lastSyncedAt && (
                             <span className="text-[11px] font-semibold text-emerald-800">
-                              آخر مزامنة: {formatArabicDate(icalSetting.lastSyncedAt.slice(0, 10))} (
-                              {icalSetting.lastSyncCount.toLocaleString('ar-EG')} يوم)
+                              {isEn ? 'Last synced:' : 'آخر مزامنة:'}{' '}
+                              {formatDateLocale(icalSetting.lastSyncedAt.slice(0, 10), lang)} (
+                              {formatNum(icalSetting.lastSyncCount, lang)}{' '}
+                              {isEn ? 'days' : 'يوم'})
                             </span>
                           )}
                         </div>
@@ -4297,25 +5257,25 @@ export function OwnerPortal({
                               setIcalUrlInputs((prev) => ({ ...prev, [unit.id]: e.target.value }))
                             }
                             placeholder="https://www.airbnb.com/calendar/ical/..."
-                            className="h-10 flex-1 rounded-xl border border-stone-200 bg-white px-3 text-left text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none"
+                            className="h-10 flex-1 rounded-xl border border-stone-200 bg-white px-3 text-left text-xs text-[#1F2937] focus:border-[#0B3954] focus:outline-none"
                           />
                           <button
                             type="button"
                             disabled={syncingIcalUnitId === unit.id}
                             onClick={() => void handleSaveAndSyncIcalUrl(unit)}
-                            className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#1E3A5F] px-4 text-xs font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+                            className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#0B3954] px-4 text-xs font-bold text-white hover:bg-[#082A3E] disabled:opacity-60"
                           >
                             {syncingIcalUnitId === unit.id && (
                               <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                             )}
-                            <span>حفظ ومزامنة الرابط</span>
+                            <span>{isEn ? 'Save & Sync URL' : 'حفظ ومزامنة الرابط'}</span>
                           </button>
                         </div>
 
                         <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                          <label className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50">
-                            <Upload className="h-3.5 w-3.5 text-[#C5A880]" />
-                            <span>رفع ملف .ics من الجهاز</span>
+                          <label className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-[11px] font-bold text-[#0B3954] hover:bg-stone-50">
+                            <Upload className="h-3.5 w-3.5 text-[#D4A373]" />
+                            <span>{isEn ? 'Upload .ics File' : 'رفع ملف .ics من الجهاز'}</span>
                             <input
                               type="file"
                               accept=".ics,text/calendar"
@@ -4331,16 +5291,20 @@ export function OwnerPortal({
                           <button
                             type="button"
                             onClick={() => void handleCopyIcalExportUrl(unit)}
-                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-[11px] font-bold text-[#0B3954] hover:bg-stone-50"
                           >
                             {copiedIcalExportUnitId === unit.id ? (
                               <Check className="h-3.5 w-3.5 text-emerald-600" />
                             ) : (
-                              <Copy className="h-3.5 w-3.5 text-[#C5A880]" />
+                              <Copy className="h-3.5 w-3.5 text-[#D4A373]" />
                             )}
                             <span>
                               {copiedIcalExportUnitId === unit.id
-                                ? 'تم نسخ رابط التصدير'
+                                ? isEn
+                                  ? 'Export URL Copied'
+                                  : 'تم نسخ رابط التصدير'
+                                : isEn
+                                ? 'Copy iCal Export URL'
                                 : 'نسخ رابط تصدير iCal'}
                             </span>
                           </button>
@@ -4348,25 +5312,27 @@ export function OwnerPortal({
                           <button
                             type="button"
                             onClick={() => handleDownloadUnitIcs(unit)}
-                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-[11px] font-bold text-[#0B3954] hover:bg-stone-50"
                           >
-                            <Download className="h-3.5 w-3.5 text-[#C5A880]" />
-                            <span>تنزيل ملف .ics</span>
+                            <Download className="h-3.5 w-3.5 text-[#D4A373]" />
+                            <span>{isEn ? 'Download .ics' : 'تنزيل ملف .ics'}</span>
                           </button>
                         </div>
                       </div>
 
                       <div className="rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-3.5">
-                        <h4 className="text-xs font-bold text-[#1E3A5F]">
-                          أو حجب فترة تواريخ كاملة دفعة واحدة
+                        <h4 className="text-xs font-bold text-[#0B3954]">
+                          {isEn
+                            ? 'Or block a full date range at once'
+                            : 'أو حجب فترة تواريخ كاملة دفعة واحدة'}
                         </h4>
                         <div className="mt-2.5 flex flex-col gap-3 sm:flex-row sm:items-end">
                           <div className="flex-1">
                             <ArabicDateRangeField
                               checkInDate={blockStartDate}
                               checkOutDate={blockEndDate}
-                              checkInLabel="من تاريخ"
-                              checkOutLabel="إلى تاريخ"
+                              checkInLabel={isEn ? 'From Date' : 'من تاريخ'}
+                              checkOutLabel={isEn ? 'To Date' : 'إلى تاريخ'}
                               allowClear={false}
                               allowSameDay
                               defaultSpanDays={0}
@@ -4380,9 +5346,15 @@ export function OwnerPortal({
                             type="button"
                             disabled={savingCalendar}
                             onClick={() => void handleAddBlockedDatesRange(unit)}
-                            className="h-11 shrink-0 rounded-xl bg-[#1E3A5F] px-5 text-xs font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+                            className="h-11 shrink-0 rounded-xl bg-[#0B3954] px-5 text-xs font-bold text-white hover:bg-[#082A3E] disabled:opacity-60"
                           >
-                            {savingCalendar ? 'جاري الحفظ...' : 'إغلاق الفترة'}
+                            {savingCalendar
+                              ? isEn
+                                ? 'Saving...'
+                                : 'جاري الحفظ...'
+                              : isEn
+                              ? 'Block Dates'
+                              : 'إغلاق الفترة'}
                           </button>
                         </div>
                       </div>
@@ -4394,10 +5366,10 @@ export function OwnerPortal({
                               key={iso}
                               type="button"
                               onClick={() => void handleRemoveBlockedDate(unit, iso)}
-                              title="اضغط لإتاحة هذا التاريخ"
+                              title={isEn ? 'Click to unblock this date' : 'اضغط لإتاحة هذا التاريخ'}
                               className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100"
                             >
-                              <span>{formatArabicDate(iso)}</span>
+                              <span>{formatDateLocale(iso, lang)}</span>
                               <X className="h-3 w-3" />
                             </button>
                           ))}
@@ -4414,31 +5386,40 @@ export function OwnerPortal({
 
       {/* Co-Brokering Network Marketplace */}
       <section
-        aria-label="شبكة الترشيح المتبادل بين البروكرز"
+        aria-label={
+          isEn ? 'Broker Co-Brokering Network' : 'شبكة الترشيح المتبادل بين البروكرز'
+        }
         className="mt-8 rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs sm:p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 pb-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#1E3A5F]">
-              <Handshake className="h-4.5 w-4.5 text-[#C5A880]" />
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#0B3954]">
+              <Handshake className="h-4.5 w-4.5 text-[#D4A373]" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-[#1E3A5F]">
-                شبكة الترشيح المتبادل بين البروكرز (Co-Brokering)
+              <h2 className="text-sm font-bold text-[#0B3954]">
+                {isEn
+                  ? 'Broker Co-Brokering Network'
+                  : 'شبكة الترشيح المتبادل بين البروكرز (Co-Brokering)'}
               </h2>
               <p className="text-[11px] text-[#6B7280]">
-                وحدات متاحة من ملاك ووسطاء موثقين لترشيحها لعملائك عندما تكون وحداتك محجوزة.
+                {isEn
+                  ? 'Verified partner listings open for you to pitch to your clients when your own units are booked.'
+                  : 'وحدات متاحة من ملاك ووسطاء موثقين لترشيحها لعملائك عندما تكون وحداتك محجوزة.'}
               </p>
             </div>
           </div>
-          <span className="rounded-full bg-[#FAF9F6] px-3 py-1 text-xs font-bold text-[#1E3A5F]">
-            {coBrokeringMarketplace.length.toLocaleString('ar-EG')} وحدة متاحة للتعاون
+          <span className="rounded-full bg-[#FAF9F6] px-3 py-1 text-xs font-bold text-[#0B3954]">
+            {formatNum(coBrokeringMarketplace.length, lang)}{' '}
+            {isEn ? 'units open for co-brokering' : 'وحدة متاحة للتعاون'}
           </span>
         </div>
 
         {coBrokeringMarketplace.length === 0 ? (
           <div className="mt-4 rounded-xl border border-dashed border-stone-200 bg-[#FAF9F6] px-4 py-5 text-center text-xs text-[#6B7280]">
-            لا توجد وحدات خارجية مفعّلة في شبكة الترشيح المتبادل حالياً — يمكنك تفعيل إحدى وحداتك أعلاه لتظهر لباقي الوسطاء.
+            {isEn
+              ? 'No external co-brokering units available right now — you can enable one of your units above to collaborate.'
+              : 'لا توجد وحدات خارجية مفعّلة في شبكة الترشيح المتبادل حالياً — يمكنك تفعيل إحدى وحداتك أعلاه لتظهر لباقي الوسطاء.'}
           </div>
         ) : (
           <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -4449,14 +5430,22 @@ export function OwnerPortal({
               >
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-bold text-[#1E3A5F]">{item.title}</span>
+                    <span className="font-bold text-[#0B3954]">{item.title}</span>
                     <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
-                      عمولة {setting.commissionPercent.toLocaleString('ar-EG')}٪
+                      {isEn ? 'Commission' : 'عمولة'}{' '}
+                      {formatNum(setting.commissionPercent, lang)}
+                      {isEn ? '%' : '٪'}
                     </span>
                   </div>
                   <p className="mt-1 text-[#6B7280]">
-                    {[item.governorate, item.city, item.areaOrVillage].filter(Boolean).join(' • ')}{' '}
-                    — <strong className="text-[#1F2937]">{formatEGP(item.pricePerNight)}</strong>
+                    {[
+                      localizeGovernorate(item.governorate, lang),
+                      localizeCity(item.city, lang),
+                      item.areaOrVillage,
+                    ]
+                      .filter(Boolean)
+                      .join(' • ')}{' '}
+                    — <strong className="text-[#1F2937]">{formatCurrency(item.pricePerNight, lang)}</strong>
                   </p>
                   {setting.brokerNote && (
                     <p className="mt-1.5 rounded-lg bg-white px-2.5 py-1.5 text-[11px] text-[#4B5563]">
@@ -4469,14 +5458,16 @@ export function OwnerPortal({
                   <a
                     href={buildWhatsAppPhoneUrl(
                       setting.contactPhone,
-                      `مرحباً، أود التعاون في ترشيح وحدتكم "${item.title}" عبر شبكة AgzStay للترشيح المتبادل.`
+                      isEn
+                        ? `Hello, I'd like to collaborate on pitching your unit "${item.title}" via the AgzStay Co-Brokering Network.`
+                        : `مرحباً، أود التعاون في ترشيح وحدتكم "${item.title}" عبر شبكة AgzStay للترشيح المتبادل.`
                     )}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl bg-[#1E3A5F] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#172E4D]"
+                    className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl bg-[#0B3954] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#082A3E]"
                   >
-                    <Send className="h-3.5 w-3.5 text-[#C5A880]" />
-                    <span>تواصل مع المعلن للتنسيق</span>
+                    <Send className="h-3.5 w-3.5 text-[#D4A373]" />
+                    <span>{isEn ? 'Contact Advertiser to Coordinate' : 'تواصل مع المعلن للتنسيق'}</span>
                   </a>
                 )}
               </div>

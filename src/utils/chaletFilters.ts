@@ -84,6 +84,37 @@ export const PROXIMITY_OPTIONS: { id: ProximityFilter; label: string }[] = [
   { id: 'compound-pool', label: 'داخل كمبوند بحمامات سباحة' },
 ];
 
+/** Structural specs rendered exclusively inside Filter Group 2 (Property Specifications). */
+export const SPEC_STRUCTURAL_AMENITY_IDS: readonly AmenityId[] = [
+  'elevator',
+  'garden',
+  'parking',
+];
+
+/** Facility chips rendered exclusively inside Filter Group 3 (Amenities & Facilities — no guest policies or beachfront duplicates). */
+export const FACILITY_AMENITY_IDS: readonly AmenityId[] = [
+  'ac',
+  'wifi',
+  'free-beach-access',
+  'pets-allowed',
+  'pool',
+  'generator-solar',
+  'fiber-work',
+  'near-services',
+];
+
+export function formatLocalizedUnitCount(count: number, lang: 'ar' | 'en'): string {
+  if (lang === 'en') {
+    return count === 1 ? '1 unit' : `${count.toLocaleString('en-US')} units`;
+  }
+  const num = count.toLocaleString('ar-EG');
+  if (count === 0) return '٠ وحدة';
+  if (count === 1) return 'وحدة واحدة';
+  if (count === 2) return 'وحدتان';
+  if (count >= 3 && count <= 10) return `${num} وحدات`;
+  return `${num} وحدة`;
+}
+
 const CLEANING_FEE_RULE_REGEX = /^رسوم النظافة:\s*([\d.,٠-٩]+)\s*ج\.م?$/i;
 const SECURITY_DEPOSIT_RULE_REGEX =
   /^(?:التأمين المسترد|تأمين مسترد عند الاستلام):\s*([\d.,٠-٩]+)\s*ج\.م?$/i;

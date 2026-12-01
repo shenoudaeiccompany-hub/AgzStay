@@ -34,8 +34,6 @@ import {
   CURATED_EGYPT_UNITS,
   EDITABLE_ADVERTISER_ROLES,
   EDITABLE_PROPERTY_TYPES,
-  formatEGP,
-  getPriceUnitLabel,
 } from '@/data/chalets';
 import {
   ALL_GOVERNORATE_NAMES,
@@ -88,12 +86,22 @@ import type {
   SubscriptionRecord,
   SupportTicketRecord,
   SupportTicketStatus,
-  VerificationDocumentType,
 } from '@/types/chalet';
+import { buildWhatsAppPhoneUrl } from '@/utils/bookingPricing';
 import {
-  buildWhatsAppPhoneUrl,
-  formatArabicDate,
-} from '@/utils/bookingPricing';
+  formatCurrency,
+  formatDateLocale,
+  formatDateTimeLocale,
+  formatNum,
+  localizeAdvertiserRole,
+  localizeCity,
+  localizeGovernorate,
+  localizePriceUnit,
+  localizePropertyType,
+  localizeTicketCategory,
+  localizeTicketStatus,
+  localizeVerificationDocType,
+} from '@/utils/i18nHelpers';
 import {
   buildReportAlertSummary,
   buildSubscriptionAlertSummary,
@@ -101,28 +109,24 @@ import {
   buildTicketAlertSummary,
   buildVerificationAlertSummary,
 } from '@/utils/instantAlerts';
+import { useLanguage } from '@/utils/useLanguage';
 
 interface AdminDashboardProps {
   onNavigate?: (section: RouteSection) => void;
   onDataChanged?: () => void;
 }
 
-const VERIFICATION_DOC_LABELS: Record<VerificationDocumentType, string> = {
-  'national-id': 'بطاقة رقم قومي',
-  'resort-card': 'كارنيه قرية / اتحاد ملاك',
-  'ownership-contract': 'عقد ملكية أو إيجار موثق',
-  authorization: 'تفويض رسمي من المالك',
-};
-
-const QUICK_V2_SQL_HINT = `-- يرجى تنفيذ ملفات الترحيل الأمني بالترتيب في Supabase SQL Editor:
+const QUICK_V2_SQL_HINT = `-- Please run the security migration files in order in Supabase SQL Editor:
 -- 1) 006_secure_v2.sql
 -- 2) 007_maintenance_and_legacy_triggers_fix.sql
 -- 3) 008_verification_reports_and_stats.sql
 -- 4) 009_marketplace_enhancements.sql
 -- 5) 010_ux_support_audit_and_booking_hardening.sql
--- وتعيين role = 'admin' لحساب المدير في جدول profiles.`;
+-- And set role = 'admin' on the admin account in public.profiles.`;
 
 export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProps) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
   const [authChecking, setAuthChecking] = useState(true);
   const [authState, setAuthState] = useState<{
     authenticated: boolean;
@@ -312,7 +316,12 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
         setAdminWebhookUrl(res.data.webhookUrl);
         setAdminWebhookEnabled(res.data.isEnabled);
       }
-      setFeedback({ type: 'success', text: 'تم حفظ إعدادات Webhook للتنبيهات الفورية بنجاح.' });
+      setFeedback({
+        type: 'success',
+        text: isEn
+          ? 'Instant Webhook settings saved successfully.'
+          : 'تم حفظ إعدادات Webhook للتنبيهات الفورية بنجاح.',
+      });
     } finally {
       setSavingAdminWebhook(false);
     }
@@ -323,15 +332,27 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
     try {
       const res = await dispatchWebhookAlert({
         eventType: 'subscription',
-        title: 'اختبار تنبيه الإدارة الفوري — AgzStay',
-        message: `إشعار تجريبي: لديك ${pendingSubsCount} اشتراكات معلقة و${pendingVerificationsCount} طلبات توثيق قيد المراجعة.`,
+        title: isEn
+          ? 'AgzStay Admin Instant Alert Test'
+          : 'اختبار تنبيه الإدارة الفوري — AgzStay',
+        message: isEn
+          ? `Test alert: you have ${pendingSubsCount} pending subscriptions and ${pendingVerificationsCount} pending verifications.`
+          : `إشعار تجريبي: لديك ${pendingSubsCount} اشتراكات معلقة و${pendingVerificationsCount} طلبات توثيق قيد المراجعة.`,
         webhookUrl: adminWebhookUrl || undefined,
       });
       if (!res.sent) {
-        setFeedback({ type: 'error', text: res.error ?? 'تعذر إرسال التنبيه التجريبي.' });
+        setFeedback({
+          type: 'error',
+          text: res.error ?? (isEn ? 'Unable to send test alert.' : 'تعذر إرسال التنبيه التجريبي.'),
+        });
         return;
       }
-      setFeedback({ type: 'success', text: 'تم إرسال التنبيه التجريبي عبر Webhook بنجاح.' });
+      setFeedback({
+        type: 'success',
+        text: isEn
+          ? 'Test Webhook alert sent successfully.'
+          : 'تم إرسال التنبيه التجريبي عبر Webhook بنجاح.',
+      });
     } finally {
       setTestingAdminWebhook(false);
     }
@@ -378,7 +399,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
     try {
       const res = await signInWithEmailPassword(loginEmail, loginPassword);
       if (res.error || !res.data) {
-        setLoginError(res.error ?? 'تعذر تسجيل الدخول.');
+        setLoginError(
+          res.error ?? (isEn ? 'Unable to sign in.' : 'تعذر تسجيل الدخول.')
+        );
         return;
       }
       await verifyAdminSession({ silent: true });
@@ -417,7 +440,12 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
 
   const handleSeedSampleUnits = async () => {
     if (!isSupabaseConfigured) {
-      setFeedback({ type: 'error', text: 'الاتصال بـ Supabase غير مضبوط في هذه البيئة.' });
+      setFeedback({
+        type: 'error',
+        text: isEn
+          ? 'Supabase connection is not configured in this environment.'
+          : 'الاتصال بـ Supabase غير مضبوط في هذه البيئة.',
+      });
       return;
     }
     setSeedingSamples(true);
@@ -468,17 +496,22 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
       if (insertedCount > 0) {
         setFeedback({
           type: 'success',
-          text:
-            skippedCount > 0
-              ? `تم إدخال ${insertedCount} وحدة جديدة في جدول chalets (وتم تخطي ${skippedCount} موجودة مسبقاً).`
-              : `تم إدخال ${insertedCount} وحدات مصرية متكاملة في جدول chalets وحفظ أرقامها في chalet_contacts.`,
+          text: isEn
+            ? skippedCount > 0
+              ? `Inserted ${insertedCount} new units into chalets (${skippedCount} existing skipped).`
+              : `Inserted ${insertedCount} complete Egyptian units into chalets and saved contacts in chalet_contacts.`
+            : skippedCount > 0
+            ? `تم إدخال ${insertedCount} وحدة جديدة في جدول chalets (وتم تخطي ${skippedCount} موجودة مسبقاً).`
+            : `تم إدخال ${insertedCount} وحدات مصرية متكاملة في جدول chalets وحفظ أرقامها في chalet_contacts.`,
         });
         await loadAdminData();
         onDataChanged?.();
       } else if (skippedCount > 0) {
         setFeedback({
           type: 'success',
-          text: 'جميع الوحدات النموذجية (٩ وحدات) موجودة بالفعل في جدول chalets.',
+          text: isEn
+            ? 'All curated sample units (9 units) already exist in chalets.'
+            : 'جميع الوحدات النموذجية (٩ وحدات) موجودة بالفعل في جدول chalets.',
         });
       }
     } finally {
@@ -510,7 +543,10 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
     if (!editingUnit) return;
     const numPrice = Number(editPrice);
     if (!Number.isFinite(numPrice) || numPrice <= 0) {
-      setFeedback({ type: 'error', text: 'يرجى إدخال سعر صحيح.' });
+      setFeedback({
+        type: 'error',
+        text: isEn ? 'Please enter a valid price.' : 'يرجى إدخال سعر صحيح.',
+      });
       return;
     }
     setSavingEdit(true);
@@ -529,7 +565,10 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
         return;
       }
       setEditingUnit(null);
-      setFeedback({ type: 'success', text: 'تم تعديل الوحدة بنجاح.' });
+      setFeedback({
+        type: 'success',
+        text: isEn ? 'Unit updated successfully.' : 'تم تعديل الوحدة بنجاح.',
+      });
       await loadAdminData();
       onDataChanged?.();
     } finally {
@@ -563,13 +602,19 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
   };
 
   const handleDeleteUnit = async (unit: Chalet) => {
-    if (!window.confirm(`حذف "${unit.title}" نهائياً من جدول chalets؟`)) return;
+    const confirmMsg = isEn
+      ? `Permanently delete "${unit.title}" from chalets?`
+      : `حذف "${unit.title}" نهائياً من جدول chalets؟`;
+    if (!window.confirm(confirmMsg)) return;
     const res = await deleteChaletRecord(unit.id);
     if (res.error) {
       setFeedback({ type: 'error', text: res.error });
       return;
     }
-    setFeedback({ type: 'success', text: 'تم حذف الوحدة.' });
+    setFeedback({
+      type: 'success',
+      text: isEn ? 'Unit deleted.' : 'تم حذف الوحدة.',
+    });
     await loadAdminData();
     onDataChanged?.();
   };
@@ -577,7 +622,10 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
   const handlePreviewReceipt = async (sub: SubscriptionRecord) => {
     const res = await resolveReceiptPreviewUrl(sub.receiptPath, sub.receiptUrl);
     if (res.error || !res.data) {
-      setFeedback({ type: 'error', text: res.error ?? 'تعذر فتح الإيصال.' });
+      setFeedback({
+        type: 'error',
+        text: res.error ?? (isEn ? 'Unable to open receipt.' : 'تعذر فتح الإيصال.'),
+      });
       return;
     }
     setReceiptPreviewTitle(`${sub.ownerName} — ${sub.planName}`);
@@ -596,7 +644,11 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
       }
       setFeedback({
         type: 'success',
-        text: approve
+        text: isEn
+          ? approve
+            ? `Approved and activated "${sub.planName}" for ${sub.ownerName}; listings marked featured automatically.`
+            : `Rejected subscription request for ${sub.ownerName}.`
+          : approve
           ? `تم اعتماد وتفعيل باقة "${sub.planName}" لـ ${sub.ownerName} وتمييز وحداته تلقائياً في قاعدة البيانات.`
           : `تم رفض طلب اشتراك ${sub.ownerName}.`,
       });
@@ -615,14 +667,18 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
     if (!uuidPattern.test(trimmedId)) {
       setFeedback({
         type: 'error',
-        text: 'يرجى إدخال معرّف UUID صحيح لحساب المستخدم في Supabase Auth.',
+        text: isEn
+          ? 'Please enter a valid Supabase Auth user UUID.'
+          : 'يرجى إدخال معرّف UUID صحيح لحساب المستخدم في Supabase Auth.',
       });
       return;
     }
     if (!isValidEgyptianMobile(legacyPhone)) {
       setFeedback({
         type: 'error',
-        text: 'يرجى إدخال رقم هاتف مصري صحيح يبدأ بـ 010 أو 011 أو 012 أو 015.',
+        text: isEn
+          ? 'Please enter a valid Egyptian mobile starting with 010, 011, 012, or 015.'
+          : 'يرجى إدخال رقم هاتف مصري صحيح يبدأ بـ 010 أو 011 أو 012 أو 015.',
       });
       return;
     }
@@ -632,12 +688,19 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
     try {
       const res = await linkLegacyOwner(trimmedId, legacyPhone);
       if (res.error || !res.data) {
-        setFeedback({ type: 'error', text: res.error ?? 'تعذر ربط الحساب بالوحدات القديمة.' });
+        setFeedback({
+          type: 'error',
+          text:
+            res.error ??
+            (isEn ? 'Unable to link account with legacy units.' : 'تعذر ربط الحساب بالوحدات القديمة.'),
+        });
         return;
       }
       setFeedback({
         type: 'success',
-        text: `تم ربط الحساب بنجاح: ${res.data.linkedChalets} وحدة و ${res.data.linkedSubscriptions} اشتراك.`,
+        text: isEn
+          ? `Account linked successfully: ${res.data.linkedChalets} units and ${res.data.linkedSubscriptions} subscriptions.`
+          : `تم ربط الحساب بنجاح: ${res.data.linkedChalets} وحدة و ${res.data.linkedSubscriptions} اشتراك.`,
       });
       setLegacyUserId('');
       setLegacyPhone('');
@@ -651,10 +714,15 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
   const handlePreviewVerificationDoc = async (ver: OwnerVerificationRecord) => {
     const res = await resolveVerificationDocumentUrl(ver.documentPath);
     if (res.error || !res.data) {
-      setFeedback({ type: 'error', text: res.error ?? 'تعذر فتح مستند التوثيق.' });
+      setFeedback({
+        type: 'error',
+        text:
+          res.error ??
+          (isEn ? 'Unable to open verification document.' : 'تعذر فتح مستند التوثيق.'),
+      });
       return;
     }
-    setReceiptPreviewTitle(`${ver.ownerName} — ${VERIFICATION_DOC_LABELS[ver.documentType]}`);
+    setReceiptPreviewTitle(`${ver.ownerName} — ${localizeVerificationDocType(ver.documentType, lang)}`);
     setReceiptPreviewUrl(res.data);
   };
 
@@ -666,7 +734,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
     if (decision === 'unverified' && !reason) {
       setFeedback({
         type: 'error',
-        text: 'يرجى كتابة سبب رفض طلب التوثيق ليظهر للمالك.',
+        text: isEn
+          ? 'Please enter a rejection reason so the owner can see it.'
+          : 'يرجى كتابة سبب رفض طلب التوثيق ليظهر للمالك.',
       });
       return;
     }
@@ -681,10 +751,13 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
       }
       setFeedback({
         type: 'success',
-        text:
-          decision === 'verified'
-            ? `تم توثيق المعلن "${ver.ownerName}" وتفعيل شارة «معلن موثق» على جميع وحداته.`
-            : `تم رفض طلب توثيق "${ver.ownerName}" وإبلاغه بالسبب.`,
+        text: isEn
+          ? decision === 'verified'
+            ? `Verified advertiser "${ver.ownerName}" and activated Verified badge on all listings.`
+            : `Rejected verification request for "${ver.ownerName}" with reason.`
+          : decision === 'verified'
+          ? `تم توثيق المعلن "${ver.ownerName}" وتفعيل شارة «معلن موثق» على جميع وحداته.`
+          : `تم رفض طلب توثيق "${ver.ownerName}" وإبلاغه بالسبب.`,
       });
       await loadAdminData();
       onDataChanged?.();
@@ -708,12 +781,17 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
       }
       setFeedback({
         type: 'success',
-        text:
-          action === 'hide_listing'
-            ? 'تم إخفاء الوحدة المخالفة من البحث وإغلاق البلاغ.'
+        text: isEn
+          ? action === 'hide_listing'
+            ? 'Listing hidden from search and report closed.'
             : action === 'resolve_keep'
-            ? 'تمت مراجعة البلاغ وإبقاء الوحدة نشطة.'
-            : 'تم تجاهل البلاغ وإغلاقه.',
+            ? 'Report reviewed and listing kept active.'
+            : 'Report dismissed and closed.'
+          : action === 'hide_listing'
+          ? 'تم إخفاء الوحدة المخالفة من البحث وإغلاق البلاغ.'
+          : action === 'resolve_keep'
+          ? 'تمت مراجعة البلاغ وإبقاء الوحدة نشطة.'
+          : 'تم تجاهل البلاغ وإغلاقه.',
       });
       await loadAdminData();
       onDataChanged?.();
@@ -745,7 +823,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
     if (nextStatus === 'replied' && !replyText) {
       setFeedback({
         type: 'error',
-        text: 'يرجى كتابة نص الرد أولاً قبل إرسال الرد للمستخدم.',
+        text: isEn
+          ? 'Please write a reply before sending it to the user.'
+          : 'يرجى كتابة نص الرد أولاً قبل إرسال الرد للمستخدم.',
       });
       return;
     }
@@ -755,13 +835,19 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
     try {
       const res = await adminUpdateSupportTicketRpc(ticket.id, nextStatus, replyText);
       if (res.error || !res.data) {
-        setFeedback({ type: 'error', text: res.error ?? 'تعذر تحديث تذكرة الدعم.' });
+        setFeedback({
+          type: 'error',
+          text:
+            res.error ?? (isEn ? 'Unable to update support ticket.' : 'تعذر تحديث تذكرة الدعم.'),
+        });
         return;
       }
       setSupportTickets((prev) => prev.map((t) => (t.id === res.data!.id ? res.data! : t)));
       setFeedback({
         type: 'success',
-        text: `تم تحديث حالة التذكرة ${ticket.ticketCode || ''} بنجاح.`,
+        text: isEn
+          ? `Ticket ${ticket.ticketCode || ''} updated successfully.`
+          : `تم تحديث حالة التذكرة ${ticket.ticketCode || ''} بنجاح.`,
       });
     } finally {
       setUpdatingTicketId(null);
@@ -835,9 +921,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
   if (authChecking) {
     return (
       <main className="mx-auto flex w-full max-w-md flex-1 items-center justify-center px-4 py-16">
-        <div className="inline-flex items-center gap-2 rounded-2xl border border-stone-200/70 bg-white px-6 py-4 text-sm font-bold text-[#1E3A5F] shadow-xs">
-          <RefreshCw className="h-4 w-4 animate-spin text-[#C5A880]" />
-          <span>جاري التحقق من صلاحية الإدارة...</span>
+        <div className="inline-flex items-center gap-2 rounded-2xl border border-stone-200/70 bg-white px-6 py-4 text-sm font-bold text-[#0B3954] shadow-xs">
+          <RefreshCw className="h-4 w-4 animate-spin text-[#D4A373]" />
+          <span>{isEn ? 'Verifying admin access...' : 'جاري التحقق من صلاحية الإدارة...'}</span>
         </div>
       </main>
     );
@@ -848,12 +934,16 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
     return (
       <main className="mx-auto w-full max-w-md flex-1 px-4 py-14 sm:px-6">
         <div className="rounded-2xl border border-stone-200/70 bg-white p-6 shadow-xs sm:p-8">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#1E3A5F] text-white">
-            <Lock className="h-6 w-6 text-[#C5A880]" />
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0B3954] text-white">
+            <Lock className="h-6 w-6 text-[#D4A373]" />
           </div>
-          <h1 className="mt-4 text-2xl font-bold text-[#1E3A5F]">تسجيل دخول الإدارة</h1>
+          <h1 className="mt-4 text-2xl font-bold text-[#0B3954]">
+            {isEn ? 'Admin Sign In' : 'تسجيل دخول الإدارة'}
+          </h1>
           <p className="mt-1.5 text-sm leading-relaxed text-[#6B7280]">
-            سجّل الدخول بحساب المدير المعتمد في Supabase Auth (`profiles.role = &apos;admin&apos;`).
+            {isEn
+              ? "Sign in with the verified admin Supabase Auth account (profiles.role = 'admin')."
+              : "سجّل الدخول بحساب المدير المعتمد في Supabase Auth (`profiles.role = 'admin'`)."}
           </p>
 
           <form onSubmit={handleAdminLogin} className="mt-5 space-y-4">
@@ -862,7 +952,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                 htmlFor="admin-email"
                 className="mb-1.5 block text-xs font-semibold text-slate-700"
               >
-                البريد الإلكتروني للمدير
+                {isEn ? 'Admin Email' : 'البريد الإلكتروني للمدير'}
               </label>
               <div className="relative">
                 <Mail className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -874,7 +964,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                   value={loginEmail}
                   onChange={(e) => setLoginEmail(e.target.value)}
                   placeholder="admin@agzstay.com"
-                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] pl-3 pr-10 text-left text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                  className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] pl-3 pr-10 text-left text-sm text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                 />
               </div>
             </div>
@@ -884,7 +974,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                 htmlFor="admin-password"
                 className="mb-1.5 block text-xs font-semibold text-slate-700"
               >
-                كلمة المرور
+                {isEn ? 'Password' : 'كلمة المرور'}
               </label>
               <input
                 id="admin-password"
@@ -894,7 +984,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                 value={loginPassword}
                 onChange={(e) => setLoginPassword(e.target.value)}
                 placeholder="••••••"
-                className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-left text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-left text-sm text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
               />
             </div>
 
@@ -910,10 +1000,18 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
             <button
               type="submit"
               disabled={loginLoading}
-              className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#1E3A5F] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+              className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#0B3954] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#082A3E] disabled:opacity-60"
             >
               {loginLoading && <RefreshCw className="h-4 w-4 animate-spin" />}
-              <span>{loginLoading ? 'جاري التحقق...' : 'دخول إلى لوحة الإدارة'}</span>
+              <span>
+                {loginLoading
+                  ? isEn
+                    ? 'Verifying...'
+                    : 'جاري التحقق...'
+                  : isEn
+                  ? 'Enter Admin Dashboard'
+                  : 'دخول إلى لوحة الإدارة'}
+              </span>
             </button>
           </form>
         </div>
@@ -929,50 +1027,67 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-red-50 text-red-600">
             <ShieldAlert className="h-6 w-6" />
           </div>
-          <h1 className="mt-4 text-xl font-bold text-[#1F2937]">هذا الحساب لا يملك صلاحية الإدارة</h1>
+          <h1 className="mt-4 text-xl font-bold text-[#1F2937]">
+            {isEn ? 'This account does not have admin permissions' : 'هذا الحساب لا يملك صلاحية الإدارة'}
+          </h1>
           <p className="mt-2 text-sm leading-relaxed text-[#6B7280]">
-            الحساب المسجّل حالياً (<span dir="ltr">{authState.email}</span>) غير مصرح له بالدخول إلى لوحة الإدارة.
+            {isEn ? (
+              <>
+                The signed-in account (<span dir="ltr">{authState.email}</span>) is not authorized to access the admin dashboard.
+              </>
+            ) : (
+              <>
+                الحساب المسجّل حالياً (<span dir="ltr">{authState.email}</span>) غير مصرح له بالدخول إلى لوحة الإدارة.
+              </>
+            )}
           </p>
 
           {accessDiagnostic && (
             <div className="mt-4 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-4 py-3 text-xs text-[#4B5563]">
               {accessDiagnostic.errorMessage ? (
                 <p className="font-medium text-red-700">
-                  تعذر التحقق من جدول الصلاحيات في قاعدة البيانات. يرجى التأكد من تطبيق الترحيل الأمني على Supabase.
+                  {isEn
+                    ? 'Unable to verify permissions table in database. Please ensure security migrations are applied on Supabase.'
+                    : 'تعذر التحقق من جدول الصلاحيات في قاعدة البيانات. يرجى التأكد من تطبيق الترحيل الأمني على Supabase.'}
                 </p>
               ) : accessDiagnostic.profileExists ? (
                 <p>
-                  الدور الحالي لهذا الحساب في قاعدة البيانات:{' '}
-                  <strong className="text-[#1E3A5F]">
-                    {accessDiagnostic.currentRole ?? 'غير محدد'}
+                  {isEn ? 'Current role in database: ' : 'الدور الحالي لهذا الحساب في قاعدة البيانات: '}
+                  <strong className="text-[#0B3954]">
+                    {accessDiagnostic.currentRole ?? (isEn ? 'Unset' : 'غير محدد')}
                   </strong>{' '}
-                  (المطلوب: <strong className="text-[#1E3A5F]">admin</strong>).
+                  ({isEn ? 'Required: ' : 'المطلوب: '}
+                  <strong className="text-[#0B3954]">admin</strong>).
                 </p>
               ) : (
                 <p>
-                  هذا الحساب غير مضاف بعد كحساب مدير في جدول الصلاحيات.
+                  {isEn
+                    ? 'This account has not been added as an admin in the permissions table yet.'
+                    : 'هذا الحساب غير مضاف بعد كحساب مدير في جدول الصلاحيات.'}
                 </p>
               )}
               <div className="mt-2 space-y-1 border-t border-stone-200/70 pt-2 text-[11px] text-[#6B7280]">
                 {getSupabaseConfigStatus().urlHost && (
                   <p>
-                    المشروع المتصل:{' '}
-                    <span dir="ltr" className="font-mono text-[#1E3A5F]">
+                    {isEn ? 'Connected project: ' : 'المشروع المتصل: '}
+                    <span dir="ltr" className="font-mono text-[#0B3954]">
                       {getSupabaseConfigStatus().urlHost}
                     </span>
                   </p>
                 )}
                 {accessDiagnostic.userId && (
                   <p>
-                    معرّف الصف في جدول profiles:{' '}
-                    <span dir="ltr" className="font-mono text-[#1E3A5F]">
+                    {isEn ? 'Row ID in profiles: ' : 'معرّف الصف في جدول profiles: '}
+                    <span dir="ltr" className="font-mono text-[#0B3954]">
                       {accessDiagnostic.userId}
                     </span>
                   </p>
                 )}
               </div>
               <p className="mt-1.5 text-[11px] text-[#6B7280]">
-                يمكن لمالك المشروع ترقية الحساب إلى مدير من لوحة تحكم Supabase ثم الضغط على «إعادة التحقق».
+                {isEn
+                  ? 'The project owner can promote this account to admin in the Supabase dashboard, then click Re-verify.'
+                  : 'يمكن لمالك المشروع ترقية الحساب إلى مدير من لوحة تحكم Supabase ثم الضغط على «إعادة التحقق».'}
               </p>
             </div>
           )}
@@ -981,18 +1096,18 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
             <button
               type="button"
               onClick={() => void verifyAdminSession()}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#C5A880] px-5 py-2.5 text-xs font-bold text-[#1F2937] hover:bg-[#b5976d]"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#D4A373] px-5 py-2.5 text-xs font-bold text-[#1F2937] hover:bg-[#c39262]"
             >
               <RefreshCw className="h-4 w-4" />
-              <span>إعادة التحقق من الصلاحية</span>
+              <span>{isEn ? 'Re-verify Access' : 'إعادة التحقق من الصلاحية'}</span>
             </button>
             <button
               type="button"
               onClick={() => void handleAdminLogout()}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#1E3A5F] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#172E4D]"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#0B3954] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#082A3E]"
             >
               <LogOut className="h-4 w-4" />
-              <span>تسجيل الخروج</span>
+              <span>{isEn ? 'Sign Out' : 'تسجيل الخروج'}</span>
             </button>
             <button
               type="button"
@@ -1003,9 +1118,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                   window.location.assign('/');
                 }
               }}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-5 py-2.5 text-xs font-bold text-[#1E3A5F] hover:bg-slate-100"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-5 py-2.5 text-xs font-bold text-[#0B3954] hover:bg-slate-100"
             >
-              <span>العودة للرئيسية</span>
+              <span>{isEn ? 'Back to Home' : 'العودة للرئيسية'}</span>
             </button>
           </div>
         </div>
@@ -1018,9 +1133,19 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-stone-200/70 bg-white p-5 shadow-xs">
         <div>
-          <h1 className="text-2xl font-bold text-[#1E3A5F]">لوحة تحكم الأدمن — AgzStay</h1>
+          <h1 className="text-2xl font-bold text-[#0B3954]">
+            {isEn ? 'Admin Dashboard — AgzStay' : 'لوحة تحكم الأدمن — AgzStay'}
+          </h1>
           <p className="mt-1 text-xs text-[#6B7280]">
-            مسجّل كمدير (<span dir="ltr">{authState.email}</span>) • إدارة الوحدات ومراجعة إيصالات الباقات المحمية.
+            {isEn ? (
+              <>
+                Signed in as admin (<span dir="ltr">{authState.email}</span>) • Manage listings and review protected subscription receipts.
+              </>
+            ) : (
+              <>
+                مسجّل كمدير (<span dir="ltr">{authState.email}</span>) • إدارة الوحدات ومراجعة إيصالات الباقات المحمية.
+              </>
+            )}
           </p>
         </div>
 
@@ -1029,20 +1154,36 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
             type="button"
             disabled={testingDiag}
             onClick={() => void handleRunDiagnostics()}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3.5 py-2 text-xs font-semibold text-[#1E3A5F] hover:bg-slate-100"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3.5 py-2 text-xs font-semibold text-[#0B3954] hover:bg-slate-100"
           >
-            <Database className="h-4 w-4 text-[#C5A880]" />
-            <span>{testingDiag ? 'جاري الفحص...' : 'فحص الاتصال بـ Supabase'}</span>
+            <Database className="h-4 w-4 text-[#D4A373]" />
+            <span>
+              {testingDiag
+                ? isEn
+                  ? 'Checking...'
+                  : 'جاري الفحص...'
+                : isEn
+                ? 'Test Supabase Connection'
+                : 'فحص الاتصال بـ Supabase'}
+            </span>
           </button>
 
           <button
             type="button"
             disabled={seedingSamples}
             onClick={() => void handleSeedSampleUnits()}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#C5A880] px-3.5 py-2 text-xs font-bold text-[#1F2937] hover:bg-[#b5976d] disabled:opacity-60"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#D4A373] px-3.5 py-2 text-xs font-bold text-[#1F2937] hover:bg-[#c39262] disabled:opacity-60"
           >
             <Sparkles className="h-4 w-4" />
-            <span>{seedingSamples ? 'جاري الإدخال...' : 'إدخال ٩ وحدات مصرية متكاملة'}</span>
+            <span>
+              {seedingSamples
+                ? isEn
+                  ? 'Seeding...'
+                  : 'جاري الإدخال...'
+                : isEn
+                ? 'Seed 9 Curated Egyptian Units'
+                : 'إدخال ٩ وحدات مصرية متكاملة'}
+            </span>
           </button>
 
           <button
@@ -1052,7 +1193,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-stone-200/70 bg-white px-3.5 py-2 text-xs font-semibold text-[#1F2937] hover:bg-slate-50"
           >
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-            <span>تحديث</span>
+            <span>{isEn ? 'Refresh' : 'تحديث'}</span>
           </button>
 
           <button
@@ -1061,7 +1202,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100"
           >
             <LogOut className="h-4 w-4" />
-            <span>تسجيل الخروج</span>
+            <span>{isEn ? 'Sign Out' : 'تسجيل الخروج'}</span>
           </button>
         </div>
       </div>
@@ -1078,18 +1219,34 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-bold">
               {diagResult.ok
-                ? `الاتصال ناجح: جدول chalets يحتوي على ${diagResult.count} وحدة، وجداول subscriptions و plans ${
-                    diagResult.subscriptionsOk ? `متاحة (${diagResult.subscriptionsCount ?? 0})` : 'تحتاج مراجعة'
-                  }.`
+                ? isEn
+                  ? `Connected: chalets table has ${diagResult.count} units, and subscriptions/plans are ${
+                      diagResult.subscriptionsOk
+                        ? `available (${diagResult.subscriptionsCount ?? 0})`
+                        : 'need review'
+                    }.`
+                  : `الاتصال ناجح: جدول chalets يحتوي على ${diagResult.count} وحدة، وجداول subscriptions و plans ${
+                      diagResult.subscriptionsOk ? `متاحة (${diagResult.subscriptionsCount ?? 0})` : 'تحتاج مراجعة'
+                    }.`
+                : isEn
+                ? `Connection alert: ${diagResult.error ?? 'Unable to access table'}`
                 : `تنبيه الاتصال: ${diagResult.error ?? 'تعذر الوصول للجدول'}`}
             </span>
             <button
               type="button"
               onClick={() => void handleCopySqlHint()}
-              className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-[#1E3A5F]"
+              className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-[#0B3954]"
             >
               {sqlCopied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-              <span>{sqlCopied ? 'تم النسخ' : 'نسخ ملاحظة الترحيل SQL'}</span>
+              <span>
+                {sqlCopied
+                  ? isEn
+                    ? 'Copied'
+                    : 'تم النسخ'
+                  : isEn
+                  ? 'Copy SQL Migration Note'
+                  : 'نسخ ملاحظة الترحيل SQL'}
+              </span>
             </button>
           </div>
         </div>
@@ -1097,15 +1254,33 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
 
       {v008MissingWarning && (
         <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-950">
-          تنبيه: جداول ودوال التوثيق والبلاغات الجديدة تتطلب تشغيل ملف الترحيل{' '}
-          <code className="font-mono">008_verification_reports_and_stats.sql</code> في Supabase SQL Editor لتفعيلها بالكامل.
+          {isEn ? (
+            <>
+              Notice: Verification and report tables/RPCs require running migration{' '}
+              <code className="font-mono">008_verification_reports_and_stats.sql</code> in Supabase SQL Editor.
+            </>
+          ) : (
+            <>
+              تنبيه: جداول ودوال التوثيق والبلاغات الجديدة تتطلب تشغيل ملف الترحيل{' '}
+              <code className="font-mono">008_verification_reports_and_stats.sql</code> في Supabase SQL Editor لتفعيلها بالكامل.
+            </>
+          )}
         </div>
       )}
 
       {v010MissingWarning && (
         <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-950">
-          تنبيه: جداول ودوال تذاكر الدعم وسجل التدقيق والحجز المحدث تتطلب تشغيل ملف الترحيل{' '}
-          <code className="font-mono">010_ux_support_audit_and_booking_hardening.sql</code> في Supabase SQL Editor.
+          {isEn ? (
+            <>
+              Notice: Support tickets, audit logs, and hardened booking RPCs require running migration{' '}
+              <code className="font-mono">010_ux_support_audit_and_booking_hardening.sql</code> in Supabase SQL Editor.
+            </>
+          ) : (
+            <>
+              تنبيه: جداول ودوال تذاكر الدعم وسجل التدقيق والحجز المحدث تتطلب تشغيل ملف الترحيل{' '}
+              <code className="font-mono">010_ux_support_audit_and_booking_hardening.sql</code> في Supabase SQL Editor.
+            </>
+          )}
         </div>
       )}
 
@@ -1138,23 +1313,27 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
         openTicketsCount > 0) && (
         <div
           data-testid="admin-instant-alerts-banner"
-          className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#C5A880] bg-[#FAF6F0] px-4 py-3.5 text-xs shadow-xs"
+          className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#D4A373] bg-[#FAF6F0] px-4 py-3.5 text-xs shadow-xs"
           role="status"
         >
           <div className="flex items-start gap-2.5">
-            <BellRing className="mt-0.5 h-4 w-4 shrink-0 text-[#1E3A5F]" />
+            <BellRing className="mt-0.5 h-4 w-4 shrink-0 text-[#0B3954]" />
             <div>
-              <span className="font-bold text-[#1E3A5F]">
-                تنبيهات فورية تحتاج لمراجعة الإدارة:
+              <span className="font-bold text-[#0B3954]">
+                {isEn
+                  ? 'Instant alerts requiring admin review:'
+                  : 'تنبيهات فورية تحتاج لمراجعة الإدارة:'}
               </span>
               <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {pendingSubsCount > 0 && (
                   <button
                     type="button"
                     onClick={() => setActiveTab('subscriptions')}
-                    className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-[#1E3A5F] shadow-2xs hover:bg-stone-50"
+                    className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-[#0B3954] shadow-2xs hover:bg-stone-50"
                   >
-                    {pendingSubsCount.toLocaleString('ar-EG')} إيصال اشتراك جديد ←
+                    {isEn
+                      ? `${formatNum(pendingSubsCount, lang)} new subscription receipt(s) →`
+                      : `${formatNum(pendingSubsCount, lang)} إيصال اشتراك جديد ←`}
                   </button>
                 )}
                 {pendingVerificationsCount > 0 && (
@@ -1163,7 +1342,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                     onClick={() => setActiveTab('verifications')}
                     className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-800 shadow-2xs hover:bg-stone-50"
                   >
-                    {pendingVerificationsCount.toLocaleString('ar-EG')} طلب توثيق معلق ←
+                    {isEn
+                      ? `${formatNum(pendingVerificationsCount, lang)} pending verification(s) →`
+                      : `${formatNum(pendingVerificationsCount, lang)} طلب توثيق معلق ←`}
                   </button>
                 )}
                 {openReportsCount > 0 && (
@@ -1172,7 +1353,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                     onClick={() => setActiveTab('reports')}
                     className="rounded-lg bg-red-50 px-2.5 py-1 text-[11px] font-bold text-red-700 shadow-2xs hover:bg-red-100"
                   >
-                    {openReportsCount.toLocaleString('ar-EG')} بلاغ مفتوح ←
+                    {isEn
+                      ? `${formatNum(openReportsCount, lang)} open report(s) →`
+                      : `${formatNum(openReportsCount, lang)} بلاغ مفتوح ←`}
                   </button>
                 )}
                 {openTicketsCount > 0 && (
@@ -1181,7 +1364,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                     onClick={() => setActiveTab('tickets')}
                     className="rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900 shadow-2xs hover:bg-amber-100"
                   >
-                    {openTicketsCount.toLocaleString('ar-EG')} تذكرة دعم ←
+                    {isEn
+                      ? `${formatNum(openTicketsCount, lang)} support ticket(s) →`
+                      : `${formatNum(openTicketsCount, lang)} تذكرة دعم ←`}
                   </button>
                 )}
               </div>
@@ -1206,7 +1391,15 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                 : latestOpenTicket
                 ? buildTicketAlertSummary(latestOpenTicket)
                 : '';
-              const quickLabel = latestPendingSub
+              const quickLabel = isEn
+                ? latestPendingSub
+                  ? 'Telegram Latest Receipt'
+                  : latestPendingVer
+                  ? 'Telegram Latest Verification'
+                  : latestOpenReport
+                  ? 'Telegram Latest Report'
+                  : 'Telegram Latest Ticket'
+                : latestPendingSub
                 ? 'تليجرام أحدث إيصال'
                 : latestPendingVer
                 ? 'تليجرام أحدث توثيق'
@@ -1231,14 +1424,22 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                   <button
                     type="button"
                     onClick={() => void handleCopyAlertSummary('banner-quick', quickSummary)}
-                    className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#0B3954] hover:bg-stone-50"
                   >
                     {copiedAlertKey === 'banner-quick' ? (
                       <Check className="h-3 w-3 text-emerald-600" />
                     ) : (
-                      <Copy className="h-3 w-3 text-[#C5A880]" />
+                      <Copy className="h-3 w-3 text-[#D4A373]" />
                     )}
-                    <span>{copiedAlertKey === 'banner-quick' ? 'تم النسخ' : 'نسخ الملخص'}</span>
+                    <span>
+                      {copiedAlertKey === 'banner-quick'
+                        ? isEn
+                          ? 'Copied'
+                          : 'تم النسخ'
+                        : isEn
+                        ? 'Copy Summary'
+                        : 'نسخ الملخص'}
+                    </span>
                   </button>
                 </div>
               );
@@ -1246,10 +1447,18 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
             <button
               type="button"
               onClick={() => setShowWebhookPanel((prev) => !prev)}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-[11px] font-bold text-[#1E3A5F] hover:bg-stone-50"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-[11px] font-bold text-[#0B3954] hover:bg-stone-50"
             >
-              <Send className="h-3.5 w-3.5 text-[#C5A880]" />
-              <span>{showWebhookPanel ? 'إخفاء إعداد Webhook' : 'تنبيهات Webhook الفورية'}</span>
+              <Send className="h-3.5 w-3.5 text-[#D4A373]" />
+              <span>
+                {showWebhookPanel
+                  ? isEn
+                    ? 'Hide Webhook Setup'
+                    : 'إخفاء إعداد Webhook'
+                  : isEn
+                  ? 'Instant Webhook Alerts'
+                  : 'تنبيهات Webhook الفورية'}
+              </span>
             </button>
           </div>
         </div>
@@ -1263,9 +1472,11 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
         <div className="mt-4 rounded-2xl border border-stone-200/70 bg-white p-4 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <BellRing className="h-4 w-4 text-[#C5A880]" />
-              <span className="text-xs font-bold text-[#1E3A5F]">
-                ربط تنبيهات الإدارة الفورية (Webhook: سلاك / ديسكورد / تليجرام عبر الخادم)
+              <BellRing className="h-4 w-4 text-[#D4A373]" />
+              <span className="text-xs font-bold text-[#0B3954]">
+                {isEn
+                  ? 'Admin Instant Alerts Webhook (Slack / Discord / Telegram via Server)'
+                  : 'ربط تنبيهات الإدارة الفورية (Webhook: سلاك / ديسكورد / تليجرام عبر الخادم)'}
               </span>
             </div>
             <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#1F2937]">
@@ -1273,9 +1484,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                 type="checkbox"
                 checked={adminWebhookEnabled}
                 onChange={(e) => setAdminWebhookEnabled(e.target.checked)}
-                className="h-4 w-4 accent-[#1E3A5F]"
+                className="h-4 w-4 accent-[#0B3954]"
               />
-              <span>تفعيل</span>
+              <span>{isEn ? 'Enable' : 'تفعيل'}</span>
             </label>
           </div>
           <form onSubmit={handleSaveAdminWebhook} className="mt-3 flex flex-col gap-2 sm:flex-row">
@@ -1285,22 +1496,34 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
               value={adminWebhookUrl}
               onChange={(e) => setAdminWebhookUrl(e.target.value)}
               placeholder="https://hooks.slack.com/services/..."
-              className="h-10 flex-1 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-left text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+              className="h-10 flex-1 rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 text-left text-xs text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
             />
             <button
               type="submit"
               disabled={savingAdminWebhook}
-              className="h-10 shrink-0 rounded-xl bg-[#1E3A5F] px-4 text-xs font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+              className="h-10 shrink-0 rounded-xl bg-[#0B3954] px-4 text-xs font-bold text-white hover:bg-[#082A3E] disabled:opacity-60"
             >
-              {savingAdminWebhook ? 'جاري الحفظ...' : 'حفظ رابط التنبيه'}
+              {savingAdminWebhook
+                ? isEn
+                  ? 'Saving...'
+                  : 'جاري الحفظ...'
+                : isEn
+                ? 'Save Webhook URL'
+                : 'حفظ رابط التنبيه'}
             </button>
             <button
               type="button"
               disabled={testingAdminWebhook}
               onClick={() => void handleTestAdminWebhook()}
-              className="h-10 shrink-0 rounded-xl border border-[#C5A880] bg-[#FAF6F0] px-4 text-xs font-bold text-[#1E3A5F] hover:bg-[#C5A880]/15 disabled:opacity-60"
+              className="h-10 shrink-0 rounded-xl border border-[#D4A373] bg-[#FAF6F0] px-4 text-xs font-bold text-[#0B3954] hover:bg-[#D4A373]/15 disabled:opacity-60"
             >
-              {testingAdminWebhook ? 'جاري الإرسال...' : 'إرسال تنبيه تجريبي'}
+              {testingAdminWebhook
+                ? isEn
+                  ? 'Sending...'
+                  : 'جاري الإرسال...'
+                : isEn
+                ? 'Send Test Alert'
+                : 'إرسال تنبيه تجريبي'}
             </button>
           </form>
         </div>
@@ -1313,12 +1536,14 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
           onClick={() => setActiveTab('units')}
           className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition ${
             activeTab === 'units'
-              ? 'bg-[#1E3A5F] text-white shadow-xs'
+              ? 'bg-[#0B3954] text-white shadow-xs'
               : 'bg-white text-[#1F2937] hover:bg-slate-100'
           }`}
         >
           <Building2 className="h-4 w-4" />
-          <span>إدارة الوحدات ({units.length})</span>
+          <span>
+            {isEn ? `Units (${formatNum(units.length, lang)})` : `إدارة الوحدات (${units.length})`}
+          </span>
         </button>
 
         <button
@@ -1326,15 +1551,19 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
           onClick={() => setActiveTab('subscriptions')}
           className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition ${
             activeTab === 'subscriptions'
-              ? 'bg-[#1E3A5F] text-white shadow-xs'
+              ? 'bg-[#0B3954] text-white shadow-xs'
               : 'bg-white text-[#1F2937] hover:bg-slate-100'
           }`}
         >
-          <Crown className="h-4 w-4 text-[#C5A880]" />
-          <span>اشتراكات الباقات ({subscriptions.length})</span>
+          <Crown className="h-4 w-4 text-[#D4A373]" />
+          <span>
+            {isEn
+              ? `Subscriptions (${formatNum(subscriptions.length, lang)})`
+              : `اشتراكات الباقات (${subscriptions.length})`}
+          </span>
           {pendingSubsCount > 0 && (
-            <span className="rounded-full bg-[#C5A880] px-2 py-0.5 text-[11px] font-bold text-[#1F2937]">
-              {pendingSubsCount} جديد
+            <span className="rounded-full bg-[#D4A373] px-2 py-0.5 text-[11px] font-bold text-[#1F2937]">
+              {isEn ? `${pendingSubsCount} new` : `${pendingSubsCount} جديد`}
             </span>
           )}
         </button>
@@ -1344,15 +1573,19 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
           onClick={() => setActiveTab('verifications')}
           className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition ${
             activeTab === 'verifications'
-              ? 'bg-[#1E3A5F] text-white shadow-xs'
+              ? 'bg-[#0B3954] text-white shadow-xs'
               : 'bg-white text-[#1F2937] hover:bg-slate-100'
           }`}
         >
-          <BadgeCheck className="h-4 w-4 text-[#C5A880]" />
-          <span>توثيق الملاك ({verifications.length})</span>
+          <BadgeCheck className="h-4 w-4 text-[#D4A373]" />
+          <span>
+            {isEn
+              ? `Verifications (${formatNum(verifications.length, lang)})`
+              : `توثيق الملاك (${verifications.length})`}
+          </span>
           {pendingVerificationsCount > 0 && (
-            <span className="rounded-full bg-[#C5A880] px-2 py-0.5 text-[11px] font-bold text-[#1F2937]">
-              {pendingVerificationsCount} معلق
+            <span className="rounded-full bg-[#D4A373] px-2 py-0.5 text-[11px] font-bold text-[#1F2937]">
+              {isEn ? `${pendingVerificationsCount} pending` : `${pendingVerificationsCount} معلق`}
             </span>
           )}
         </button>
@@ -1362,15 +1595,19 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
           onClick={() => setActiveTab('reports')}
           className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition ${
             activeTab === 'reports'
-              ? 'bg-[#1E3A5F] text-white shadow-xs'
+              ? 'bg-[#0B3954] text-white shadow-xs'
               : 'bg-white text-[#1F2937] hover:bg-slate-100'
           }`}
         >
-          <Flag className="h-4 w-4 text-[#C5A880]" />
-          <span>البلاغات ({reports.length})</span>
+          <Flag className="h-4 w-4 text-[#D4A373]" />
+          <span>
+            {isEn
+              ? `Reports (${formatNum(reports.length, lang)})`
+              : `البلاغات (${reports.length})`}
+          </span>
           {openReportsCount > 0 && (
             <span className="rounded-full bg-red-600 px-2 py-0.5 text-[11px] font-bold text-white">
-              {openReportsCount} مفتوح
+              {isEn ? `${openReportsCount} open` : `${openReportsCount} مفتوح`}
             </span>
           )}
         </button>
@@ -1380,15 +1617,19 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
           onClick={() => setActiveTab('tickets')}
           className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition ${
             activeTab === 'tickets'
-              ? 'bg-[#1E3A5F] text-white shadow-xs'
+              ? 'bg-[#0B3954] text-white shadow-xs'
               : 'bg-white text-[#1F2937] hover:bg-slate-100'
           }`}
         >
-          <Headphones className="h-4 w-4 text-[#C5A880]" />
-          <span>تذاكر الدعم ({supportTickets.length})</span>
+          <Headphones className="h-4 w-4 text-[#D4A373]" />
+          <span>
+            {isEn
+              ? `Support Tickets (${formatNum(supportTickets.length, lang)})`
+              : `تذاكر الدعم (${supportTickets.length})`}
+          </span>
           {openTicketsCount > 0 && (
             <span className="rounded-full bg-amber-500 px-2 py-0.5 text-[11px] font-bold text-white">
-              {openTicketsCount} بانتظار الرد
+              {isEn ? `${openTicketsCount} awaiting reply` : `${openTicketsCount} بانتظار الرد`}
             </span>
           )}
         </button>
@@ -1398,12 +1639,16 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
           onClick={() => setActiveTab('audit')}
           className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition ${
             activeTab === 'audit'
-              ? 'bg-[#1E3A5F] text-white shadow-xs'
+              ? 'bg-[#0B3954] text-white shadow-xs'
               : 'bg-white text-[#1F2937] hover:bg-slate-100'
           }`}
         >
-          <History className="h-4 w-4 text-[#C5A880]" />
-          <span>سجل التدقيق ({auditLogs.length})</span>
+          <History className="h-4 w-4 text-[#D4A373]" />
+          <span>
+            {isEn
+              ? `Audit Logs (${formatNum(auditLogs.length, lang)})`
+              : `سجل التدقيق (${auditLogs.length})`}
+          </span>
         </button>
 
         <button
@@ -1411,12 +1656,12 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
           onClick={() => setActiveTab('legacy')}
           className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition ${
             activeTab === 'legacy'
-              ? 'bg-[#1E3A5F] text-white shadow-xs'
+              ? 'bg-[#0B3954] text-white shadow-xs'
               : 'bg-white text-[#1F2937] hover:bg-slate-100'
           }`}
         >
-          <Link2 className="h-4 w-4 text-[#C5A880]" />
-          <span>ربط الملاك القدامى</span>
+          <Link2 className="h-4 w-4 text-[#D4A373]" />
+          <span>{isEn ? 'Link Legacy Owners' : 'ربط الملاك القدامى'}</span>
         </button>
       </div>
 
@@ -1432,8 +1677,12 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                 setUnitSearch(e.target.value);
                 setVisibleUnitsCount(20);
               }}
-              placeholder="ابحث بالعنوان، المحافظة، اسم المعلن أو الهاتف..."
-              className="h-11 w-full rounded-xl border border-stone-200/70 bg-white pl-3 pr-10 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:outline-none sm:text-sm"
+              placeholder={
+                isEn
+                  ? 'Search by title, governorate, owner name, or phone...'
+                  : 'ابحث بالعنوان، المحافظة، اسم المعلن أو الهاتف...'
+              }
+              className="h-11 w-full rounded-xl border border-stone-200/70 bg-white pl-3 pr-10 text-xs text-[#1F2937] focus:border-[#0B3954] focus:outline-none sm:text-sm"
             />
           </div>
 
@@ -1448,7 +1697,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
             </div>
           ) : filteredUnits.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-[#6B7280]">
-              لا توجد وحدات مطابقة في جدول chalets حالياً.
+              {isEn
+                ? 'No matching units currently found in chalets.'
+                : 'لا توجد وحدات مطابقة في جدول chalets حالياً.'}
             </div>
           ) : (
             <div className="space-y-3">
@@ -1469,29 +1720,36 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                               : 'bg-emerald-50 text-emerald-700'
                           }`}
                         >
-                          {isHidden ? 'مخفية' : 'نشطة'}
+                          {isHidden ? (isEn ? 'Hidden' : 'مخفية') : isEn ? 'Active' : 'نشطة'}
                         </span>
-                        <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E3A5F]">
-                          {unit.propertyType}
+                        <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-semibold text-[#0B3954]">
+                          {localizePropertyType(unit.propertyType, lang)}
                         </span>
                         <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">
-                          {unit.advertiserRole}
+                          {localizeAdvertiserRole(unit.advertiserRole, lang)}
                         </span>
                         {unit.isFeatured && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-[#C5A880] px-2.5 py-0.5 text-[11px] font-bold text-[#1F2937]">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#D4A373] px-2.5 py-0.5 text-[11px] font-bold text-[#1F2937]">
                             <Sparkles className="h-3 w-3" />
-                            إعلان مميز
+                            {isEn ? 'Featured' : 'إعلان مميز'}
                           </span>
                         )}
                       </div>
 
                       <h3 className="text-base font-bold text-[#1F2937]">{unit.title}</h3>
                       <p className="text-xs text-[#6B7280]">
-                        {[unit.governorate, unit.city, unit.areaOrVillage].filter(Boolean).join(' • ')}{' '}
+                        {[
+                          localizeGovernorate(unit.governorate, lang),
+                          localizeCity(unit.city, lang),
+                          unit.areaOrVillage,
+                        ]
+                          .filter(Boolean)
+                          .join(' • ')}{' '}
                         | {unit.ownerName}
                         {contactPhone ? ` (${contactPhone})` : ''} |{' '}
-                        <strong className="text-[#1E3A5F]">
-                          {formatEGP(unit.pricePerNight)} ({getPriceUnitLabel(unit)})
+                        <strong className="text-[#0B3954]">
+                          {formatCurrency(unit.pricePerNight, lang)} (
+                          {localizePriceUnit(unit, lang)})
                         </strong>
                       </p>
                     </div>
@@ -1502,21 +1760,29 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                         onClick={() => void handleToggleFeatured(unit)}
                         className={`inline-flex min-h-[38px] items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
                           unit.isFeatured
-                            ? 'border-[#C5A880] bg-[#C5A880]/20 text-[#1E3A5F]'
+                            ? 'border-[#D4A373] bg-[#D4A373]/20 text-[#0B3954]'
                             : 'border-stone-200/70 bg-white text-slate-700 hover:bg-slate-50'
                         }`}
                       >
-                        <Sparkles className="h-3.5 w-3.5 text-[#C5A880]" />
-                        <span>{unit.isFeatured ? 'إلغاء التمييز' : 'تمييز الإعلان'}</span>
+                        <Sparkles className="h-3.5 w-3.5 text-[#D4A373]" />
+                        <span>
+                          {unit.isFeatured
+                            ? isEn
+                              ? 'Unfeature'
+                              : 'إلغاء التمييز'
+                            : isEn
+                            ? 'Feature'
+                            : 'تمييز الإعلان'}
+                        </span>
                       </button>
 
                       <button
                         type="button"
                         onClick={() => openEditUnitModal(unit)}
-                        className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-slate-100"
+                        className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-1.5 text-xs font-semibold text-[#0B3954] hover:bg-slate-100"
                       >
                         <Edit3 className="h-3.5 w-3.5" />
-                        <span>تعديل</span>
+                        <span>{isEn ? 'Edit' : 'تعديل'}</span>
                       </button>
 
                       <button
@@ -1527,12 +1793,12 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                         {isHidden ? (
                           <>
                             <Eye className="h-3.5 w-3.5 text-emerald-600" />
-                            <span>إظهار</span>
+                            <span>{isEn ? 'Show' : 'إظهار'}</span>
                           </>
                         ) : (
                           <>
                             <EyeOff className="h-3.5 w-3.5 text-amber-600" />
-                            <span>إخفاء</span>
+                            <span>{isEn ? 'Hide' : 'إخفاء'}</span>
                           </>
                         )}
                       </button>
@@ -1543,7 +1809,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                         className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
-                        <span>حذف</span>
+                        <span>{isEn ? 'Delete' : 'حذف'}</span>
                       </button>
                     </div>
                   </div>
@@ -1555,9 +1821,11 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                   <button
                     type="button"
                     onClick={() => setVisibleUnitsCount((prev) => prev + 20)}
-                    className="inline-flex min-h-[44px] items-center rounded-xl border border-stone-200/70 bg-white px-5 py-2 text-xs font-bold text-[#1E3A5F] hover:bg-stone-50"
+                    className="inline-flex min-h-[44px] items-center rounded-xl border border-stone-200/70 bg-white px-5 py-2 text-xs font-bold text-[#0B3954] hover:bg-stone-50"
                   >
-                    عرض المزيد من الوحدات ({filteredUnits.length - visibleUnitsCount} متبقية)
+                    {isEn
+                      ? `Load more units (${filteredUnits.length - visibleUnitsCount} remaining)`
+                      : `عرض المزيد من الوحدات (${filteredUnits.length - visibleUnitsCount} متبقية)`}
                   </button>
                 </div>
               )}
@@ -1572,10 +1840,10 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
           <div className="flex flex-wrap gap-2">
             {(
               [
-                { id: 'all', label: 'الكل' },
-                { id: 'pending', label: 'قيد المراجعة' },
-                { id: 'active', label: 'مفعّلة' },
-                { id: 'rejected', label: 'مرفوضة' },
+                { id: 'all', label: isEn ? 'All' : 'الكل' },
+                { id: 'pending', label: isEn ? 'Pending Review' : 'قيد المراجعة' },
+                { id: 'active', label: isEn ? 'Active' : 'مفعّلة' },
+                { id: 'rejected', label: isEn ? 'Rejected' : 'مرفوضة' },
               ] as const
             ).map((f) => (
               <button
@@ -1584,7 +1852,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                 onClick={() => setSubFilter(f.id)}
                 className={`rounded-xl px-3.5 py-2 text-xs font-bold transition ${
                   subFilter === f.id
-                    ? 'bg-[#1E3A5F] text-white'
+                    ? 'bg-[#0B3954] text-white'
                     : 'border border-stone-200/70 bg-white text-[#1F2937] hover:bg-slate-50'
                 }`}
               >
@@ -1595,7 +1863,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
 
           {filteredSubscriptions.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-10 text-center text-sm text-[#6B7280]">
-              لا توجد طلبات اشتراكات في هذا القسم.
+              {isEn ? 'No subscription requests in this filter.' : 'لا توجد طلبات اشتراكات في هذا القسم.'}
             </div>
           ) : (
             <div className="space-y-3">
@@ -1617,14 +1885,22 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                           }`}
                         >
                           {sub.status === 'active'
-                            ? 'مفعّلة'
+                            ? isEn
+                              ? 'Active'
+                              : 'مفعّلة'
                             : sub.status === 'rejected'
-                            ? 'مرفوضة'
+                            ? isEn
+                              ? 'Rejected'
+                              : 'مرفوضة'
                             : sub.status === 'expired'
-                            ? 'منتهية'
+                            ? isEn
+                              ? 'Expired'
+                              : 'منتهية'
+                            : isEn
+                            ? 'Pending Review'
                             : 'قيد المراجعة'}
                         </span>
-                        <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-bold text-[#1E3A5F]">
+                        <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-bold text-[#0B3954]">
                           {sub.planName}
                         </span>
                       </div>
@@ -1638,13 +1914,18 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                         )}
                       </h3>
                       <p className="text-xs text-[#6B7280]">
-                        القيمة: <strong className="text-[#1E3A5F]">{formatEGP(sub.price)}</strong> • الحد
-                        الأقصى: {sub.maxUnits} وحدات
-                        {sub.expiresAt && ` • ينتهي في ${formatArabicDate(sub.expiresAt.slice(0, 10))}`}
+                        {isEn ? 'Amount: ' : 'القيمة: '}
+                        <strong className="text-[#0B3954]">{formatCurrency(sub.price, lang)}</strong> •{' '}
+                        {isEn ? `Max: ${sub.maxUnits} units` : `الحد الأقصى: ${sub.maxUnits} وحدات`}
+                        {sub.expiresAt &&
+                          (isEn
+                            ? ` • Expires on ${formatDateLocale(sub.expiresAt.slice(0, 10), lang)}`
+                            : ` • ينتهي في ${formatDateLocale(sub.expiresAt.slice(0, 10), lang)}`)}
                       </p>
                       {sub.adminNote && (
-                        <p className="text-[11px] font-semibold text-[#1E3A5F]">
-                          ملاحظة الإدارة: {sub.adminNote}
+                        <p className="text-[11px] font-semibold text-[#0B3954]">
+                          {isEn ? 'Admin Note: ' : 'ملاحظة الإدارة: '}
+                          {sub.adminNote}
                         </p>
                       )}
                     </div>
@@ -1654,10 +1935,12 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                         <button
                           type="button"
                           onClick={() => void handlePreviewReceipt(sub)}
-                          className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-slate-100"
+                          className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-1.5 text-xs font-semibold text-[#0B3954] hover:bg-slate-100"
                         >
                           <ExternalLink className="h-3.5 w-3.5" />
-                          <span>معاينة الإيصال (رابط مؤقت)</span>
+                          <span>
+                            {isEn ? 'Preview Receipt (Signed URL)' : 'معاينة الإيصال (رابط مؤقت)'}
+                          </span>
                         </button>
                       )}
 
@@ -1671,7 +1954,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                           className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100"
                         >
                           <Link2 className="h-3.5 w-3.5" />
-                          <span>غير مربوط — اربط الحساب</span>
+                          <span>{isEn ? 'Unlinked — Link Account' : 'غير مربوط — اربط الحساب'}</span>
                         </button>
                       )}
 
@@ -1683,7 +1966,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                           className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
                         >
                           <CheckCircle2 className="h-3.5 w-3.5" />
-                          <span>اعتماد وتفعيل + تمييز الوحدات</span>
+                          <span>
+                            {isEn ? 'Approve & Feature Units' : 'اعتماد وتفعيل + تمييز الوحدات'}
+                          </span>
                         </button>
                       )}
 
@@ -1694,7 +1979,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                         className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-800 hover:bg-sky-100"
                       >
                         <Send className="h-3.5 w-3.5" />
-                        <span>تليجرام</span>
+                        <span>{isEn ? 'Telegram' : 'تليجرام'}</span>
                       </a>
 
                       <button
@@ -1702,28 +1987,38 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                         onClick={() =>
                           void handleCopyAlertSummary(`sub-${sub.id}`, buildSubscriptionAlertSummary(sub))
                         }
-                        className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/80 bg-white px-3 py-1.5 text-xs font-bold text-[#1E3A5F] hover:bg-stone-50"
+                        className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/80 bg-white px-3 py-1.5 text-xs font-bold text-[#0B3954] hover:bg-stone-50"
                       >
                         {copiedAlertKey === `sub-${sub.id}` ? (
                           <Check className="h-3.5 w-3.5 text-emerald-600" />
                         ) : (
-                          <Copy className="h-3.5 w-3.5 text-[#C5A880]" />
+                          <Copy className="h-3.5 w-3.5 text-[#D4A373]" />
                         )}
-                        <span>{copiedAlertKey === `sub-${sub.id}` ? 'تم النسخ' : 'نسخ الملخص'}</span>
+                        <span>
+                          {copiedAlertKey === `sub-${sub.id}`
+                            ? isEn
+                              ? 'Copied'
+                              : 'تم النسخ'
+                            : isEn
+                            ? 'Copy Summary'
+                            : 'نسخ الملخص'}
+                        </span>
                       </button>
 
                       {sub.ownerPhone && (
                         <a
                           href={buildWhatsAppPhoneUrl(
                             sub.ownerPhone,
-                            `أهلاً بك يا ${sub.ownerName} بخصوص اشتراك باقة "${sub.planName}" على AgzStay.`
+                            isEn
+                              ? `Hello ${sub.ownerName}, regarding your "${sub.planName}" subscription on AgzStay.`
+                              : `أهلاً بك يا ${sub.ownerName} بخصوص اشتراك باقة "${sub.planName}" على AgzStay.`
                           )}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
                         >
                           <MessageCircle className="h-3.5 w-3.5" />
-                          <span>واتساب المعلن</span>
+                          <span>{isEn ? 'WhatsApp Advertiser' : 'واتساب المعلن'}</span>
                         </a>
                       )}
 
@@ -1735,7 +2030,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                           className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-60"
                         >
                           <XCircle className="h-3.5 w-3.5" />
-                          <span>رفض</span>
+                          <span>{isEn ? 'Reject' : 'رفض'}</span>
                         </button>
                       )}
                     </div>
@@ -1752,8 +2047,12 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                             [sub.id]: e.target.value,
                           }))
                         }
-                        placeholder="ملاحظة اختيارية للمعلن عند القبول أو الرفض (p_note)..."
-                        className="h-9 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                        placeholder={
+                          isEn
+                            ? 'Optional note for the advertiser on approval or rejection...'
+                            : 'ملاحظة اختيارية للمعلن عند القبول أو الرفض (p_note)...'
+                        }
+                        className="h-9 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-xs text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                       />
                     </div>
                   )}
@@ -1765,9 +2064,11 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                   <button
                     type="button"
                     onClick={() => setVisibleSubsCount((prev) => prev + 20)}
-                    className="inline-flex min-h-[44px] items-center rounded-xl border border-stone-200/70 bg-white px-5 py-2 text-xs font-bold text-[#1E3A5F] hover:bg-stone-50"
+                    className="inline-flex min-h-[44px] items-center rounded-xl border border-stone-200/70 bg-white px-5 py-2 text-xs font-bold text-[#0B3954] hover:bg-stone-50"
                   >
-                    عرض المزيد من الاشتراكات ({filteredSubscriptions.length - visibleSubsCount} متبقي)
+                    {isEn
+                      ? `Load more subscriptions (${filteredSubscriptions.length - visibleSubsCount} remaining)`
+                      : `عرض المزيد من الاشتراكات (${filteredSubscriptions.length - visibleSubsCount} متبقي)`}
                   </button>
                 </div>
               )}
@@ -1782,10 +2083,10 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
           <div className="flex flex-wrap gap-2">
             {(
               [
-                { id: 'all', label: 'الكل' },
-                { id: 'pending', label: 'قيد المراجعة' },
-                { id: 'verified', label: 'موثقون' },
-                { id: 'unverified', label: 'مرفوضون' },
+                { id: 'all', label: isEn ? 'All' : 'الكل' },
+                { id: 'pending', label: isEn ? 'Pending Review' : 'قيد المراجعة' },
+                { id: 'verified', label: isEn ? 'Verified' : 'موثقون' },
+                { id: 'unverified', label: isEn ? 'Rejected' : 'مرفوضون' },
               ] as const
             ).map((f) => (
               <button
@@ -1794,7 +2095,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                 onClick={() => setVerFilter(f.id)}
                 className={`rounded-xl px-3.5 py-2 text-xs font-bold transition ${
                   verFilter === f.id
-                    ? 'bg-[#1E3A5F] text-white'
+                    ? 'bg-[#0B3954] text-white'
                     : 'border border-stone-200/70 bg-white text-[#1F2937] hover:bg-slate-50'
                 }`}
               >
@@ -1805,7 +2106,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
 
           {filteredVerifications.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-10 text-center text-sm text-[#6B7280]">
-              لا توجد طلبات توثيق في هذا القسم حالياً.
+              {isEn
+                ? 'No verification requests in this filter.'
+                : 'لا توجد طلبات توثيق في هذا القسم حالياً.'}
             </div>
           ) : (
             <div className="space-y-3">
@@ -1827,13 +2130,19 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                           }`}
                         >
                           {ver.status === 'verified'
-                            ? 'موثق'
+                            ? isEn
+                              ? 'Verified'
+                              : 'موثق'
                             : ver.status === 'unverified'
-                            ? 'مرفوض'
+                            ? isEn
+                              ? 'Rejected'
+                              : 'مرفوض'
+                            : isEn
+                            ? 'Pending Review'
                             : 'قيد المراجعة'}
                         </span>
-                        <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-bold text-[#1E3A5F]">
-                          {VERIFICATION_DOC_LABELS[ver.documentType]}
+                        <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-bold text-[#0B3954]">
+                          {localizeVerificationDocType(ver.documentType, lang)}
                         </span>
                       </div>
 
@@ -1847,12 +2156,17 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                         )}
                       </h3>
                       <p className="text-xs text-[#6B7280]">
-                        تاريخ التقديم: {formatArabicDate(ver.submittedAt.slice(0, 10))}
-                        {ver.documentNumber && ` • رقم المستند: ${ver.documentNumber}`}
+                        {isEn ? 'Submitted: ' : 'تاريخ التقديم: '}
+                        {formatDateLocale(ver.submittedAt.slice(0, 10), lang)}
+                        {ver.documentNumber &&
+                          (isEn
+                            ? ` • Doc No: ${ver.documentNumber}`
+                            : ` • رقم المستند: ${ver.documentNumber}`)}
                       </p>
                       {ver.rejectionReason && (
                         <p className="text-[11px] font-semibold text-red-700">
-                          سبب الرفض المسجل: {ver.rejectionReason}
+                          {isEn ? 'Recorded Rejection Reason: ' : 'سبب الرفض المسجل: '}
+                          {ver.rejectionReason}
                         </p>
                       )}
                     </div>
@@ -1862,10 +2176,12 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                         <button
                           type="button"
                           onClick={() => void handlePreviewVerificationDoc(ver)}
-                          className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-slate-100"
+                          className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 py-1.5 text-xs font-semibold text-[#0B3954] hover:bg-slate-100"
                         >
                           <ExternalLink className="h-3.5 w-3.5" />
-                          <span>معاينة المستند (رابط مؤقت)</span>
+                          <span>
+                            {isEn ? 'Preview Document (Signed URL)' : 'معاينة المستند (رابط مؤقت)'}
+                          </span>
                         </button>
                       )}
 
@@ -1877,7 +2193,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                           className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
                         >
                           <CheckCircle2 className="h-3.5 w-3.5" />
-                          <span>اعتماد وتفعيل «معلن موثق»</span>
+                          <span>
+                            {isEn ? 'Approve & Enable Verified Badge' : 'اعتماد وتفعيل «معلن موثق»'}
+                          </span>
                         </button>
                       )}
 
@@ -1888,7 +2206,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                         className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-800 hover:bg-sky-100"
                       >
                         <Send className="h-3.5 w-3.5" />
-                        <span>تليجرام</span>
+                        <span>{isEn ? 'Telegram' : 'تليجرام'}</span>
                       </a>
 
                       <button
@@ -1896,28 +2214,38 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                         onClick={() =>
                           void handleCopyAlertSummary(`ver-${ver.id}`, buildVerificationAlertSummary(ver))
                         }
-                        className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/80 bg-white px-3 py-1.5 text-xs font-bold text-[#1E3A5F] hover:bg-stone-50"
+                        className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/80 bg-white px-3 py-1.5 text-xs font-bold text-[#0B3954] hover:bg-stone-50"
                       >
                         {copiedAlertKey === `ver-${ver.id}` ? (
                           <Check className="h-3.5 w-3.5 text-emerald-600" />
                         ) : (
-                          <Copy className="h-3.5 w-3.5 text-[#C5A880]" />
+                          <Copy className="h-3.5 w-3.5 text-[#D4A373]" />
                         )}
-                        <span>{copiedAlertKey === `ver-${ver.id}` ? 'تم النسخ' : 'نسخ الملخص'}</span>
+                        <span>
+                          {copiedAlertKey === `ver-${ver.id}`
+                            ? isEn
+                              ? 'Copied'
+                              : 'تم النسخ'
+                            : isEn
+                            ? 'Copy Summary'
+                            : 'نسخ الملخص'}
+                        </span>
                       </button>
 
                       {ver.phone && (
                         <a
                           href={buildWhatsAppPhoneUrl(
                             ver.phone,
-                            `أهلاً بك يا ${ver.ownerName} بخصوص طلب توثيق حسابك على AgzStay.`
+                            isEn
+                              ? `Hello ${ver.ownerName}, regarding your AgzStay account verification request.`
+                              : `أهلاً بك يا ${ver.ownerName} بخصوص طلب توثيق حسابك على AgzStay.`
                           )}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
                         >
                           <MessageCircle className="h-3.5 w-3.5" />
-                          <span>واتساب</span>
+                          <span>{isEn ? 'WhatsApp' : 'واتساب'}</span>
                         </a>
                       )}
 
@@ -1929,7 +2257,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                           className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-60"
                         >
                           <XCircle className="h-3.5 w-3.5" />
-                          <span>رفض التوثيق</span>
+                          <span>{isEn ? 'Reject Verification' : 'رفض التوثيق'}</span>
                         </button>
                       )}
                     </div>
@@ -1946,8 +2274,12 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                             [ver.id]: e.target.value,
                           }))
                         }
-                        placeholder="سبب الرفض (مطلوب فقط عند الضغط على رفض التوثيق)..."
-                        className="h-9 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                        placeholder={
+                          isEn
+                            ? 'Rejection reason (required only when clicking Reject Verification)...'
+                            : 'سبب الرفض (مطلوب فقط عند الضغط على رفض التوثيق)...'
+                        }
+                        className="h-9 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-xs text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                       />
                     </div>
                   )}
@@ -1964,10 +2296,10 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
           <div className="flex flex-wrap gap-2">
             {(
               [
-                { id: 'all', label: 'الكل' },
-                { id: 'open', label: 'مفتوحة للمراجعة' },
-                { id: 'resolved', label: 'تمت المعالجة' },
-                { id: 'dismissed', label: 'مرفوضة / متجاهلة' },
+                { id: 'all', label: isEn ? 'All' : 'الكل' },
+                { id: 'open', label: isEn ? 'Open for Review' : 'مفتوحة للمراجعة' },
+                { id: 'resolved', label: isEn ? 'Resolved' : 'تمت المعالجة' },
+                { id: 'dismissed', label: isEn ? 'Dismissed' : 'مرفوضة / متجاهلة' },
               ] as const
             ).map((f) => (
               <button
@@ -1976,7 +2308,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                 onClick={() => setReportFilter(f.id)}
                 className={`rounded-xl px-3.5 py-2 text-xs font-bold transition ${
                   reportFilter === f.id
-                    ? 'bg-[#1E3A5F] text-white'
+                    ? 'bg-[#0B3954] text-white'
                     : 'border border-stone-200/70 bg-white text-[#1F2937] hover:bg-slate-50'
                 }`}
               >
@@ -1987,7 +2319,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
 
           {filteredReports.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-10 text-center text-sm text-[#6B7280]">
-              لا توجد بلاغات في هذا القسم حالياً.
+              {isEn ? 'No reports in this filter.' : 'لا توجد بلاغات في هذا القسم حالياً.'}
             </div>
           ) : (
             <div className="space-y-3">
@@ -2012,20 +2344,28 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                             }`}
                           >
                             {report.status === 'open'
-                              ? 'بلاغ مفتوح'
+                              ? isEn
+                                ? 'Open Report'
+                                : 'بلاغ مفتوح'
                               : report.status === 'resolved'
-                              ? 'تمت المعالجة'
+                              ? isEn
+                                ? 'Resolved'
+                                : 'تمت المعالجة'
+                              : isEn
+                              ? 'Dismissed'
                               : 'تم التجاهل'}
                           </span>
-                          <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-bold text-[#1E3A5F]">
+                          <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-bold text-[#0B3954]">
                             {report.reason}
                           </span>
                         </div>
 
                         <h3 className="text-base font-bold text-[#1F2937]">{resolvedTitle}</h3>
                         <p className="text-xs text-[#6B7280]">
-                          معرّف الوحدة: <span dir="ltr">{report.chaletId}</span> • تاريخ البلاغ:{' '}
-                          {formatArabicDate(report.createdAt.slice(0, 10))}
+                          {isEn ? 'Unit ID: ' : 'معرّف الوحدة: '}
+                          <span dir="ltr">{report.chaletId}</span> •{' '}
+                          {isEn ? 'Reported: ' : 'تاريخ البلاغ: '}
+                          {formatDateLocale(report.createdAt.slice(0, 10), lang)}
                         </p>
                         {report.details && (
                           <p className="rounded-xl bg-[#FAF9F6] px-3 py-2 text-xs leading-relaxed text-[#374151]">
@@ -2033,8 +2373,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                           </p>
                         )}
                         {report.adminNote && (
-                          <p className="text-[11px] font-semibold text-[#1E3A5F]">
-                            ملاحظة الإدارة: {report.adminNote}
+                          <p className="text-[11px] font-semibold text-[#0B3954]">
+                            {isEn ? 'Admin Note: ' : 'ملاحظة الإدارة: '}
+                            {report.adminNote}
                           </p>
                         )}
                       </div>
@@ -2047,7 +2388,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                           className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-800 hover:bg-sky-100"
                         >
                           <Send className="h-3.5 w-3.5" />
-                          <span>تليجرام</span>
+                          <span>{isEn ? 'Telegram' : 'تليجرام'}</span>
                         </a>
                         <button
                           type="button"
@@ -2057,14 +2398,22 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                               buildReportAlertSummary(report, resolvedTitle)
                             )
                           }
-                          className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/80 bg-white px-3 py-1.5 text-xs font-bold text-[#1E3A5F] hover:bg-stone-50"
+                          className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/80 bg-white px-3 py-1.5 text-xs font-bold text-[#0B3954] hover:bg-stone-50"
                         >
                           {copiedAlertKey === `rep-${report.id}` ? (
                             <Check className="h-3.5 w-3.5 text-emerald-600" />
                           ) : (
-                            <Copy className="h-3.5 w-3.5 text-[#C5A880]" />
+                            <Copy className="h-3.5 w-3.5 text-[#D4A373]" />
                           )}
-                          <span>{copiedAlertKey === `rep-${report.id}` ? 'تم النسخ' : 'نسخ الملخص'}</span>
+                          <span>
+                            {copiedAlertKey === `rep-${report.id}`
+                              ? isEn
+                                ? 'Copied'
+                                : 'تم النسخ'
+                              : isEn
+                              ? 'Copy Summary'
+                              : 'نسخ الملخص'}
+                          </span>
                         </button>
 
                         {report.status === 'open' && (
@@ -2076,7 +2425,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                               className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-red-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-60"
                             >
                               <EyeOff className="h-3.5 w-3.5" />
-                              <span>إخفاء الوحدة وإغلاق البلاغ</span>
+                              <span>
+                                {isEn ? 'Hide Unit & Close Report' : 'إخفاء الوحدة وإغلاق البلاغ'}
+                              </span>
                             </button>
 
                             <button
@@ -2086,7 +2437,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                               className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
                             >
                               <CheckCircle2 className="h-3.5 w-3.5" />
-                              <span>تمت المراجعة (إبقاء الوحدة)</span>
+                              <span>
+                                {isEn ? 'Resolve (Keep Unit)' : 'تمت المراجعة (إبقاء الوحدة)'}
+                              </span>
                             </button>
 
                             <button
@@ -2096,7 +2449,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                               className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-stone-200/70 bg-white px-3 py-1.5 text-xs font-semibold text-[#6B7280] hover:bg-slate-50 disabled:opacity-60"
                             >
                               <XCircle className="h-3.5 w-3.5" />
-                              <span>تجاهل البلاغ</span>
+                              <span>{isEn ? 'Dismiss Report' : 'تجاهل البلاغ'}</span>
                             </button>
                           </>
                         )}
@@ -2114,8 +2467,12 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                               [report.id]: e.target.value,
                             }))
                           }
-                          placeholder="ملاحظة إدارية اختيارية لحفظها مع سجل البلاغ..."
-                          className="h-9 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                          placeholder={
+                            isEn
+                              ? 'Optional admin note to save with this report record...'
+                              : 'ملاحظة إدارية اختيارية لحفظها مع سجل البلاغ...'
+                          }
+                          className="h-9 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-xs text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                         />
                       </div>
                     )}
@@ -2133,10 +2490,10 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
           <div className="flex flex-wrap gap-2">
             {(
               [
-                { id: 'all', label: 'الكل' },
-                { id: 'open', label: 'قيد المراجعة' },
-                { id: 'replied', label: 'تم الرد' },
-                { id: 'closed', label: 'مغلقة' },
+                { id: 'all', label: isEn ? 'All' : 'الكل' },
+                { id: 'open', label: isEn ? 'Under Review' : 'قيد المراجعة' },
+                { id: 'replied', label: isEn ? 'Replied' : 'تم الرد' },
+                { id: 'closed', label: isEn ? 'Closed' : 'مغلقة' },
               ] as const
             ).map((f) => (
               <button
@@ -2145,7 +2502,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                 onClick={() => setTicketFilter(f.id)}
                 className={`min-h-[40px] rounded-xl px-3.5 py-2 text-xs font-bold transition ${
                   ticketFilter === f.id
-                    ? 'bg-[#1E3A5F] text-white'
+                    ? 'bg-[#0B3954] text-white'
                     : 'border border-stone-200/70 bg-white text-[#1F2937] hover:bg-slate-50'
                 }`}
               >
@@ -2161,7 +2518,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
             </div>
           ) : filteredTickets.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-10 text-center text-sm text-[#6B7280]">
-              لا توجد تذاكر دعم في هذا القسم حالياً.
+              {isEn
+                ? 'No support tickets in this filter.'
+                : 'لا توجد تذاكر دعم في هذا القسم حالياً.'}
             </div>
           ) : (
             <div className="space-y-3">
@@ -2182,22 +2541,10 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                               : 'bg-amber-50 text-amber-800'
                           }`}
                         >
-                          {ticket.status === 'replied'
-                            ? 'تم الرد'
-                            : ticket.status === 'closed'
-                            ? 'مغلق'
-                            : 'قيد المراجعة'}
+                          {localizeTicketStatus(ticket.status, lang)}
                         </span>
-                        <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-bold text-[#1E3A5F]">
-                          {ticket.category === 'booking_modify'
-                            ? 'تعديل حجز'
-                            : ticket.category === 'booking_cancel'
-                            ? 'إلغاء حجز'
-                            : ticket.category === 'complaint'
-                            ? 'شكوى'
-                            : ticket.category === 'technical'
-                            ? 'مشكلة تقنية'
-                            : 'استفسار'}
+                        <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-bold text-[#0B3954]">
+                          {localizeTicketCategory(ticket.category, lang)}
                         </span>
                         {ticket.ticketCode && (
                           <span dir="ltr" className="font-mono text-[11px] font-bold text-[#6B7280]">
@@ -2206,15 +2553,17 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                         )}
                         {ticket.bookingId && (
                           <span className="rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold text-sky-800">
-                            حجز: #{ticket.bookingId.slice(0, 8).toUpperCase()}
+                            {isEn ? 'Booking:' : 'حجز:'} #{ticket.bookingId.slice(0, 8).toUpperCase()}
                           </span>
                         )}
                       </div>
 
                       <h3 className="text-base font-bold text-[#1F2937]">{ticket.subject}</h3>
                       <p className="text-xs text-[#6B7280]">
-                        المرسل: <strong>{ticket.contactName}</strong>
-                        {ticket.contactPhone && ` • هاتف: ${ticket.contactPhone}`}
+                        {isEn ? 'Sender: ' : 'المرسل: '}
+                        <strong>{ticket.contactName}</strong>
+                        {ticket.contactPhone &&
+                          (isEn ? ` • Phone: ${ticket.contactPhone}` : ` • هاتف: ${ticket.contactPhone}`)}
                         {ticket.contactEmail && ` • ${ticket.contactEmail}`}
                       </p>
                       <p className="mt-1 rounded-xl bg-[#FAF9F6] px-3 py-2 text-xs leading-relaxed text-[#374151]">
@@ -2223,7 +2572,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                     </div>
 
                     <span className="text-[11px] text-[#6B7280]">
-                      {formatArabicDate(ticket.createdAt.slice(0, 10))}
+                      {formatDateLocale(ticket.createdAt.slice(0, 10), lang)}
                     </span>
                   </div>
 
@@ -2237,18 +2586,22 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                           [ticket.id]: e.target.value,
                         }))
                       }
-                      placeholder="اكتب رد خدمة العملاء ليصل للمستخدم في صفحة الطلبات والإشعارات..."
-                      className="w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-2.5 text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                      placeholder={
+                        isEn
+                          ? 'Write a support reply to reach the user in their requests & notifications...'
+                          : 'اكتب رد خدمة العملاء ليصل للمستخدم في صفحة الطلبات والإشعارات...'
+                      }
+                      className="w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] p-2.5 text-xs text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
                     />
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         disabled={updatingTicketId === ticket.id}
                         onClick={() => void handleUpdateTicketStatus(ticket, 'replied')}
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#1E3A5F] px-4 py-2 text-xs font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0B3954] px-4 py-2 text-xs font-bold text-white hover:bg-[#082A3E] disabled:opacity-60"
                       >
                         <Send className="h-3.5 w-3.5" />
-                        <span>إرسال الرد (تم الرد)</span>
+                        <span>{isEn ? 'Send Reply (Replied)' : 'إرسال الرد (تم الرد)'}</span>
                       </button>
 
                       <a
@@ -2258,7 +2611,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                         className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs font-bold text-sky-800 hover:bg-sky-100"
                       >
                         <Send className="h-3.5 w-3.5" />
-                        <span>تليجرام</span>
+                        <span>{isEn ? 'Telegram' : 'تليجرام'}</span>
                       </a>
 
                       <button
@@ -2269,14 +2622,22 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                             buildTicketAlertSummary(ticket)
                           )
                         }
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-stone-200/80 bg-white px-3.5 py-2 text-xs font-bold text-[#1E3A5F] hover:bg-stone-50"
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-stone-200/80 bg-white px-3.5 py-2 text-xs font-bold text-[#0B3954] hover:bg-stone-50"
                       >
                         {copiedAlertKey === `ticket-${ticket.id}` ? (
                           <Check className="h-3.5 w-3.5 text-emerald-600" />
                         ) : (
-                          <Copy className="h-3.5 w-3.5 text-[#C5A880]" />
+                          <Copy className="h-3.5 w-3.5 text-[#D4A373]" />
                         )}
-                        <span>{copiedAlertKey === `ticket-${ticket.id}` ? 'تم النسخ' : 'نسخ الملخص'}</span>
+                        <span>
+                          {copiedAlertKey === `ticket-${ticket.id}`
+                            ? isEn
+                              ? 'Copied'
+                              : 'تم النسخ'
+                            : isEn
+                            ? 'Copy Summary'
+                            : 'نسخ الملخص'}
+                        </span>
                       </button>
 
                       {ticket.status !== 'closed' ? (
@@ -2287,7 +2648,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                           className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-4 py-2 text-xs font-bold text-[#6B7280] hover:bg-stone-100 disabled:opacity-60"
                         >
                           <XCircle className="h-3.5 w-3.5" />
-                          <span>إغلاق التذكرة</span>
+                          <span>{isEn ? 'Close Ticket' : 'إغلاق التذكرة'}</span>
                         </button>
                       ) : (
                         <button
@@ -2296,7 +2657,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                           onClick={() => void handleUpdateTicketStatus(ticket, 'open')}
                           className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-60"
                         >
-                          <span>إعادة فتح</span>
+                          <span>{isEn ? 'Reopen' : 'إعادة فتح'}</span>
                         </button>
                       )}
                     </div>
@@ -2310,10 +2671,10 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                     type="button"
                     disabled={loadingMoreTickets}
                     onClick={() => void handleLoadMoreTickets()}
-                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-stone-200/70 bg-white px-5 py-2 text-xs font-bold text-[#1E3A5F] hover:bg-stone-50"
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-stone-200/70 bg-white px-5 py-2 text-xs font-bold text-[#0B3954] hover:bg-stone-50"
                   >
                     {loadingMoreTickets && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
-                    <span>عرض تذاكر أقدم</span>
+                    <span>{isEn ? 'Load older tickets' : 'عرض تذاكر أقدم'}</span>
                   </button>
                 </div>
               )}
@@ -2328,11 +2689,11 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
           <div className="flex flex-wrap gap-2">
             {(
               [
-                { id: 'all', label: 'جميع العمليات' },
-                { id: 'booking', label: 'الحجوزات' },
-                { id: 'support_ticket', label: 'تذاكر الدعم' },
-                { id: 'subscription', label: 'الاشتراكات' },
-                { id: 'profile', label: 'الصلاحيات والتوثيق' },
+                { id: 'all', label: isEn ? 'All Actions' : 'جميع العمليات' },
+                { id: 'booking', label: isEn ? 'Bookings' : 'الحجوزات' },
+                { id: 'support_ticket', label: isEn ? 'Support Tickets' : 'تذاكر الدعم' },
+                { id: 'subscription', label: isEn ? 'Subscriptions' : 'الاشتراكات' },
+                { id: 'profile', label: isEn ? 'Permissions & Verification' : 'الصلاحيات والتوثيق' },
               ] as const
             ).map((f) => (
               <button
@@ -2341,7 +2702,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                 onClick={() => setAuditEntityFilter(f.id)}
                 className={`min-h-[40px] rounded-xl px-3.5 py-2 text-xs font-bold transition ${
                   auditEntityFilter === f.id
-                    ? 'bg-[#1E3A5F] text-white'
+                    ? 'bg-[#0B3954] text-white'
                     : 'border border-stone-200/70 bg-white text-[#1F2937] hover:bg-slate-50'
                 }`}
               >
@@ -2357,7 +2718,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
             </div>
           ) : filteredAuditLogs.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-10 text-center text-sm text-[#6B7280]">
-              لا توجد سجلات تدقيق مسجلة في هذا التصنيف حتى الآن.
+              {isEn
+                ? 'No audit logs recorded for this category yet.'
+                : 'لا توجد سجلات تدقيق مسجلة في هذا التصنيف حتى الآن.'}
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -2368,18 +2731,22 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-full bg-[#1E3A5F] px-2.5 py-0.5 font-mono text-[10px] font-bold text-white" dir="ltr">
+                      <span
+                        className="rounded-full bg-[#0B3954] px-2.5 py-0.5 font-mono text-[10px] font-bold text-white"
+                        dir="ltr"
+                      >
                         {log.action}
                       </span>
-                      <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-bold text-[#1E3A5F]">
+                      <span className="rounded-full bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-bold text-[#0B3954]">
                         {log.entityType}
                       </span>
                       <span className="rounded-full border border-stone-200/70 px-2 py-0.5 text-[10px] font-semibold text-[#6B7280]">
-                        بواسطة: {log.actorRole}
+                        {isEn ? 'By: ' : 'بواسطة: '}
+                        {log.actorRole}
                       </span>
                     </div>
                     <span className="text-[11px] text-[#6B7280]">
-                      {new Date(log.createdAt).toLocaleString('ar-EG')}
+                      {formatDateTimeLocale(log.createdAt, lang)}
                     </span>
                   </div>
 
@@ -2397,10 +2764,10 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                     type="button"
                     disabled={loadingMoreAudit}
                     onClick={() => void handleLoadMoreAuditLogs()}
-                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-stone-200/70 bg-white px-5 py-2 text-xs font-bold text-[#1E3A5F] hover:bg-stone-50"
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-stone-200/70 bg-white px-5 py-2 text-xs font-bold text-[#0B3954] hover:bg-stone-50"
                   >
                     {loadingMoreAudit && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
-                    <span>عرض سجلات أقدم</span>
+                    <span>{isEn ? 'Load older logs' : 'عرض سجلات أقدم'}</span>
                   </button>
                 </div>
               )}
@@ -2413,17 +2780,27 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
       {activeTab === 'legacy' && (
         <section className="mt-6 max-w-2xl rounded-2xl border border-stone-200/70 bg-white p-6 shadow-xs">
           <div className="flex items-start gap-3 border-b border-stone-100 pb-4">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#1E3A5F]">
-              <Link2 className="h-5 w-5 text-[#C5A880]" />
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FAF9F6] text-[#0B3954]">
+              <Link2 className="h-5 w-5 text-[#D4A373]" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-[#1E3A5F]">
-                ربط حساب مستخدم بالوحدات والاشتراكات القديمة
+              <h2 className="text-base font-bold text-[#0B3954]">
+                {isEn
+                  ? 'Link User Account to Legacy Units & Subscriptions'
+                  : 'ربط حساب مستخدم بالوحدات والاشتراكات القديمة'}
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-[#6B7280]">
-                يُستخدم هذا الإجراء لربط أي وحدات أو اشتراكات قديمة غير مرتبطة بـ{' '}
-                <code className="font-mono text-[#1E3A5F]">user_id</code> عبر مطابقة رقم هاتف
-                المعلن مع حسابه الجديد في Supabase Auth.
+                {isEn ? (
+                  <>
+                    Used to attach any unlinked legacy units or subscriptions lacking a{' '}
+                    <code className="font-mono text-[#0B3954]">user_id</code> by matching the advertiser phone with their Supabase Auth account.
+                  </>
+                ) : (
+                  <>
+                    يُستخدم هذا الإجراء لربط أي وحدات أو اشتراكات قديمة غير مرتبطة بـ{' '}
+                    <code className="font-mono text-[#0B3954]">user_id</code> عبر مطابقة رقم هاتف المعلن مع حسابه الجديد في Supabase Auth.
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -2434,7 +2811,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                 htmlFor="legacy-user-id"
                 className="mb-1.5 block text-xs font-semibold text-slate-700"
               >
-                معرّف المستخدم (UUID في Supabase Auth / جدول profiles)
+                {isEn
+                  ? 'User ID (UUID from Supabase Auth / profiles table)'
+                  : 'معرّف المستخدم (UUID في Supabase Auth / جدول profiles)'}
               </label>
               <input
                 id="legacy-user-id"
@@ -2444,7 +2823,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                 value={legacyUserId}
                 onChange={(e) => setLegacyUserId(e.target.value)}
                 placeholder="16d5068c-0f96-452a-bbcf-2c3e7dce53c0"
-                className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 font-mono text-left text-xs text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 font-mono text-left text-xs text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
               />
             </div>
 
@@ -2453,7 +2832,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                 htmlFor="legacy-phone"
                 className="mb-1.5 block text-xs font-semibold text-slate-700"
               >
-                رقم هاتف المعلن المسجل على الوحدات القديمة
+                {isEn
+                  ? 'Advertiser phone number registered on legacy units'
+                  : 'رقم هاتف المعلن المسجل على الوحدات القديمة'}
               </label>
               <input
                 id="legacy-phone"
@@ -2463,21 +2844,29 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                 value={legacyPhone}
                 onChange={(e) => setLegacyPhone(e.target.value)}
                 placeholder="01012345678"
-                className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-right text-sm text-[#1F2937] focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                className="h-11 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-3 text-left text-sm text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
               />
             </div>
 
             <button
               type="submit"
               disabled={linkingLegacy}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#1E3A5F] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#172E4D] disabled:opacity-60"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#0B3954] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#082A3E] disabled:opacity-60"
             >
               {linkingLegacy ? (
                 <RefreshCw className="h-4 w-4 animate-spin" />
               ) : (
-                <Link2 className="h-4 w-4 text-[#C5A880]" />
+                <Link2 className="h-4 w-4 text-[#D4A373]" />
               )}
-              <span>{linkingLegacy ? 'جاري الربط...' : 'ربط الوحدات والاشتراكات بالحساب'}</span>
+              <span>
+                {linkingLegacy
+                  ? isEn
+                    ? 'Linking...'
+                    : 'جاري الربط...'
+                  : isEn
+                  ? 'Link Units & Subscriptions to Account'
+                  : 'ربط الوحدات والاشتراكات بالحساب'}
+              </span>
             </button>
           </form>
         </section>
@@ -2492,7 +2881,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
         >
           <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl">
             <div className="flex items-center justify-between border-b border-stone-100 pb-3">
-              <h2 className="text-base font-bold text-[#1E3A5F]">تعديل سريع للوحدة</h2>
+              <h2 className="text-base font-bold text-[#0B3954]">
+                {isEn ? 'Quick Edit Unit' : 'تعديل سريع للوحدة'}
+              </h2>
               <button
                 type="button"
                 onClick={() => setEditingUnit(null)}
@@ -2504,7 +2895,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
 
             <form onSubmit={handleSaveAdminUnitEdit} className="mt-4 space-y-3.5">
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">العنوان</label>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  {isEn ? 'Title' : 'العنوان'}
+                </label>
                 <input
                   type="text"
                   required
@@ -2516,7 +2909,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">نوع العقار</label>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    {isEn ? 'Property Type' : 'نوع العقار'}
+                  </label>
                   <select
                     value={editPropertyType}
                     onChange={(e) => setEditPropertyType(e.target.value as PropertyType)}
@@ -2524,13 +2919,15 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                   >
                     {EDITABLE_PROPERTY_TYPES.map((t) => (
                       <option key={t} value={t}>
-                        {t}
+                        {localizePropertyType(t, lang)}
                       </option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">صفة المعلن</label>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    {isEn ? 'Advertiser Role' : 'صفة المعلن'}
+                  </label>
                   <select
                     value={editAdvertiserRole}
                     onChange={(e) => setEditAdvertiserRole(e.target.value as AdvertiserRoleLabel)}
@@ -2538,7 +2935,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                   >
                     {EDITABLE_ADVERTISER_ROLES.map((r) => (
                       <option key={r} value={r}>
-                        {r}
+                        {localizeAdvertiserRole(r, lang)}
                       </option>
                     ))}
                   </select>
@@ -2547,7 +2944,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
 
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">المحافظة</label>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    {isEn ? 'Governorate' : 'المحافظة'}
+                  </label>
                   <select
                     value={editGovernorate}
                     onChange={(e) => {
@@ -2565,20 +2964,22 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                   >
                     {ALL_GOVERNORATE_NAMES.map((g) => (
                       <option key={g} value={g}>
-                        {g}
+                        {localizeGovernorate(g, lang)}
                       </option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">المدينة</label>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    {isEn ? 'City' : 'المدينة'}
+                  </label>
                   {editManualCity ? (
                     <div className="flex gap-1">
                       <input
                         type="text"
                         value={editCity}
                         onChange={(e) => setEditCity(e.target.value)}
-                        placeholder="اكتب المدينة..."
+                        placeholder={isEn ? 'Enter city...' : 'اكتب المدينة...'}
                         className="h-10 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-2.5 text-xs"
                       />
                       <button
@@ -2589,9 +2990,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                           setEditCity(firstCity);
                           setEditArea(getAreasForCity(editGovernorate, firstCity)[0] ?? '');
                         }}
-                        className="h-10 shrink-0 rounded-xl border border-stone-200/70 px-2 text-[11px] font-semibold text-[#1E3A5F]"
+                        className="h-10 shrink-0 rounded-xl border border-stone-200/70 px-2 text-[11px] font-semibold text-[#0B3954]"
                       >
-                        قائمة
+                        {isEn ? 'List' : 'قائمة'}
                       </button>
                     </div>
                   ) : (
@@ -2614,16 +3015,18 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                     >
                       {getCitiesForGovernorate(editGovernorate).map((c) => (
                         <option key={c.name} value={c.name}>
-                          {c.name}
+                          {localizeCity(c.name, lang)}
                         </option>
                       ))}
-                      <option value="__custom__">+ أخرى (كتابة يدوياً)</option>
+                      <option value="__custom__">
+                        {isEn ? '+ Other (enter manually)' : '+ أخرى (كتابة يدوياً)'}
+                      </option>
                     </select>
                   )}
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    القرية / المنطقة
+                    {isEn ? 'Resort / Area' : 'القرية / المنطقة'}
                   </label>
                   {editManualCity || editManualArea ? (
                     <div className="flex gap-1">
@@ -2631,7 +3034,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                         type="text"
                         value={editArea}
                         onChange={(e) => setEditArea(e.target.value)}
-                        placeholder="اكتب القرية أو الكمبوند..."
+                        placeholder={isEn ? 'Enter resort or compound...' : 'اكتب القرية أو الكمبوند...'}
                         className="h-10 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-2.5 text-xs"
                       />
                       {!editManualCity && getAreasForCity(editGovernorate, editCity).length > 0 && (
@@ -2641,9 +3044,9 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                             setEditManualArea(false);
                             setEditArea(getAreasForCity(editGovernorate, editCity)[0] ?? '');
                           }}
-                          className="h-10 shrink-0 rounded-xl border border-stone-200/70 px-2 text-[11px] font-semibold text-[#1E3A5F]"
+                          className="h-10 shrink-0 rounded-xl border border-stone-200/70 px-2 text-[11px] font-semibold text-[#0B3954]"
                         >
-                          قائمة
+                          {isEn ? 'List' : 'قائمة'}
                         </button>
                       )}
                     </div>
@@ -2661,13 +3064,15 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                       }}
                       className="h-10 w-full rounded-xl border border-stone-200/70 bg-[#FAF9F6] px-2 text-xs"
                     >
-                      <option value="">اختر المنطقة (اختياري)</option>
+                      <option value="">{isEn ? 'Select area (optional)' : 'اختر المنطقة (اختياري)'}</option>
                       {getAreasForCity(editGovernorate, editCity).map((a) => (
                         <option key={a} value={a}>
                           {a}
                         </option>
                       ))}
-                      <option value="__custom__">+ أخرى (كتابة قرية أو كمبوند يدوياً)</option>
+                      <option value="__custom__">
+                        {isEn ? '+ Other (enter manually)' : '+ أخرى (كتابة قرية أو كمبوند يدوياً)'}
+                      </option>
                     </select>
                   )}
                 </div>
@@ -2675,7 +3080,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  السعر (ج.م)
+                  {isEn ? 'Price (EGP)' : 'السعر (ج.م)'}
                 </label>
                 <input
                   type="number"
@@ -2693,14 +3098,20 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                   onClick={() => setEditingUnit(null)}
                   className="rounded-xl border border-stone-200/70 px-4 py-2 text-xs font-bold text-[#6B7280]"
                 >
-                  إلغاء
+                  {isEn ? 'Cancel' : 'إلغاء'}
                 </button>
                 <button
                   type="submit"
                   disabled={savingEdit}
-                  className="rounded-xl bg-[#1E3A5F] px-5 py-2 text-xs font-bold text-white"
+                  className="rounded-xl bg-[#0B3954] px-5 py-2 text-xs font-bold text-white hover:bg-[#082A3E]"
                 >
-                  {savingEdit ? 'جاري الحفظ...' : 'حفظ التعديلات'}
+                  {savingEdit
+                    ? isEn
+                      ? 'Saving...'
+                      : 'جاري الحفظ...'
+                    : isEn
+                    ? 'Save Changes'
+                    : 'حفظ التعديلات'}
                 </button>
               </div>
             </form>
@@ -2717,7 +3128,7 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
         >
           <div className="w-full max-w-2xl rounded-2xl bg-white p-5 shadow-2xl">
             <div className="flex items-center justify-between border-b border-stone-100 pb-3">
-              <h2 className="text-sm font-bold text-[#1E3A5F]">{receiptPreviewTitle}</h2>
+              <h2 className="text-sm font-bold text-[#0B3954]">{receiptPreviewTitle}</h2>
               <button
                 type="button"
                 onClick={() => setReceiptPreviewUrl(null)}
@@ -2732,10 +3143,10 @@ export function AdminDashboard({ onNavigate, onDataChanged }: AdminDashboardProp
                   href={receiptPreviewUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 rounded-xl bg-[#1E3A5F] px-5 py-3 text-xs font-bold text-white"
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#0B3954] px-5 py-3 text-xs font-bold text-white"
                 >
                   <ExternalLink className="h-4 w-4" />
-                  <span>فتح ملف الإيصال (PDF)</span>
+                  <span>{isEn ? 'Open Receipt File (PDF)' : 'فتح ملف الإيصال (PDF)'}</span>
                 </a>
               ) : (
                 <img

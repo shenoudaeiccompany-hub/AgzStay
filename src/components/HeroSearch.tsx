@@ -1,16 +1,19 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   BadgeCheck,
   Bath,
   BedDouble,
   Briefcase,
   Building2,
+  ChevronDown,
   MapPin,
   Megaphone,
   Navigation,
   RotateCcw,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Star,
   Umbrella,
   Users,
@@ -27,14 +30,25 @@ import {
 } from '@/data/egyptLocations';
 import {
   DEFAULT_FILTERS,
+  FACILITY_AMENITY_IDS,
   GUEST_POLICY_OPTIONS,
   PROXIMITY_OPTIONS,
+  SPEC_STRUCTURAL_AMENITY_IDS,
   computeHeroFilterFacetCounts,
   filterAndSortChalets,
-  formatArabicUnitCount,
   hasActiveSearchFilters,
   sanitizePriceBounds,
 } from '@/utils/chaletFilters';
+import {
+  formatNum,
+  localizeAdvertiserRole,
+  localizeAmenity,
+  localizeCity,
+  localizeGovernorate,
+  localizeGuestPolicy,
+  localizePropertyType,
+  localizeProximity,
+} from '@/utils/i18nHelpers';
 import type {
   AdvertiserRoleLabel,
   AmenityId,
@@ -46,6 +60,8 @@ import type {
   RentalSegment,
 } from '@/types/chalet';
 import { useLanguage } from '@/utils/useLanguage';
+
+type AccordionGroupKey = 'location' | 'specs' | 'amenities' | 'policies' | 'trust';
 
 interface HeroSearchProps {
   allChalets?: Chalet[];
@@ -71,6 +87,13 @@ export function HeroSearch({
   const [showAdvancedDesktop, setShowAdvancedDesktop] = useState(false);
   const [showAdvancedMobile, setShowAdvancedMobile] = useState(false);
   const [priceValidationMsg, setPriceValidationMsg] = useState('');
+  const [openGroups, setOpenGroups] = useState<Record<AccordionGroupKey, boolean>>({
+    location: true,
+    specs: false,
+    amenities: false,
+    policies: false,
+    trust: false,
+  });
 
   // Keep draft synced when external filters change (chips removal, destination card, reset, popstate)
   useEffect(() => {
@@ -114,24 +137,39 @@ export function HeroSearch({
     ).length;
   }, [allChalets, draft, favorites]);
 
+  const groupActiveCounts: Record<AccordionGroupKey, number> = {
+    location:
+      (draft.city !== 'الكل' ? 1 : 0) +
+      (draft.areaOrVillage !== 'الكل' ? 1 : 0) +
+      (draft.checkInDate !== '' && draft.checkOutDate !== '' ? 1 : 0),
+    specs:
+      (draft.minBathrooms !== null ? 1 : 0) +
+      (draft.minGuests !== null ? 1 : 0) +
+      SPEC_STRUCTURAL_AMENITY_IDS.filter((id) => draft.amenities.includes(id)).length,
+    amenities: FACILITY_AMENITY_IDS.filter((id) => draft.amenities.includes(id)).length,
+    policies: (draft.proximity !== 'all' ? 1 : 0) + (draft.guestPolicy !== 'all' ? 1 : 0),
+    trust:
+      (draft.advertiserRole !== 'الكل' ? 1 : 0) +
+      (draft.minRating !== null ? 1 : 0) +
+      (draft.verifiedOnly ? 1 : 0) +
+      (draft.instantAvailability ? 1 : 0),
+  };
+
   const advancedFiltersCount =
-    (draft.city !== 'الكل' ? 1 : 0) +
-    (draft.areaOrVillage !== 'الكل' ? 1 : 0) +
-    (draft.minBathrooms !== null ? 1 : 0) +
-    (draft.minGuests !== null ? 1 : 0) +
-    (draft.proximity !== 'all' ? 1 : 0) +
-    (draft.guestPolicy !== 'all' ? 1 : 0) +
-    (draft.advertiserRole !== 'الكل' ? 1 : 0) +
-    (draft.minRating !== null ? 1 : 0) +
-    (draft.verifiedOnly ? 1 : 0) +
-    (draft.instantAvailability ? 1 : 0) +
-    (draft.checkInDate !== '' && draft.checkOutDate !== '' ? 1 : 0) +
-    draft.amenities.length;
+    groupActiveCounts.location +
+    groupActiveCounts.specs +
+    groupActiveCounts.amenities +
+    groupActiveCounts.policies +
+    groupActiveCounts.trust;
 
   const hasDraftFilters = hasActiveSearchFilters(draft) || hasActiveSearchFilters(filters);
 
   const updateDraft = (updater: (prev: FilterState) => FilterState) => {
     setDraft((prev) => updater(prev));
+  };
+
+  const toggleGroup = (key: AccordionGroupKey) => {
+    setOpenGroups((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
   const handleSegmentTab = (segment: RentalSegment) => {
@@ -192,355 +230,505 @@ export function HeroSearch({
     }));
   };
 
-  const renderAdvancedFields = () => (
-    <div className="space-y-5">
-      {/* Row A: Dependent City & Village / Resort + Dates */}
-      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-        <div>
-          <label
-            htmlFor="adv-city"
-            className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
-          >
-            {isEn ? 'City / Coastal Area' : 'المدينة / المنطقة'}
-          </label>
-          <div className="relative">
-            <Navigation className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
-            <select
-              id="adv-city"
-              value={draft.city}
-              disabled={cities.length === 0}
-              onChange={(e) =>
-                updateDraft((prev) => ({
-                  ...prev,
-                  city: e.target.value,
-                  areaOrVillage: 'الكل',
-                }))
-              }
-              className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <option value="الكل">
-                {isEn ? 'All Cities' : 'كل المدن'} - {formatArabicUnitCount(facetCounts.allCities)}
-              </option>
-              {cities.map((c) => (
-                <option key={c.name} value={c.name}>
-                  {c.name} - {formatArabicUnitCount(facetCounts.cities[c.name] ?? 0)}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
+  const renderAccordionSection = ({
+    groupKey,
+    title,
+    icon,
+    children,
+  }: {
+    groupKey: AccordionGroupKey;
+    title: string;
+    icon: ReactNode;
+    children: ReactNode;
+  }) => {
+    const isOpen = openGroups[groupKey];
+    const activeCount = groupActiveCounts[groupKey];
+    return (
+      <div
+        data-testid={`filter-group-${groupKey}`}
+        className="overflow-hidden rounded-2xl border border-stone-200/80 bg-[#FAF9F6]"
+      >
+        <button
+          type="button"
+          aria-expanded={isOpen}
+          onClick={() => toggleGroup(groupKey)}
+          className="flex min-h-[48px] w-full items-center justify-between gap-3 px-4 py-3 text-start transition hover:bg-white/70"
+        >
+          <span className="flex items-center gap-2 text-xs font-bold text-[#0B3954] sm:text-sm">
+            {icon}
+            <span>{title}</span>
+            {activeCount > 0 && (
+              <span className="rounded-full bg-[#0B3954] px-2 py-0.5 text-[10px] font-bold text-white">
+                {formatNum(activeCount, lang)}
+              </span>
+            )}
+          </span>
+          <ChevronDown
+            className={`h-4 w-4 shrink-0 text-[#6B7280] transition-transform duration-200 ${
+              isOpen ? 'rotate-180 text-[#0B3954]' : ''
+            }`}
+          />
+        </button>
 
-        <div>
-          <label
-            htmlFor="adv-area"
-            className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
-          >
-            {isEn ? 'Village / Resort' : 'القرية / المنتجع'}
-          </label>
-          <div className="relative">
-            <MapPin className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B7280]" />
-            <select
-              id="adv-area"
-              value={draft.areaOrVillage}
-              disabled={areas.length === 0}
-              onChange={(e) =>
-                updateDraft((prev) => ({ ...prev, areaOrVillage: e.target.value }))
-              }
-              className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <option value="الكل">
-                {isEn ? 'All Villages' : 'كل القرى والمناطق'} -{' '}
-                {formatArabicUnitCount(facetCounts.allAreas)}
-              </option>
-              {areas.map((a) => (
-                <option key={a} value={a}>
-                  {a} - {formatArabicUnitCount(facetCounts.areas[a] ?? 0)}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        {draft.rentalSegment !== 'monthly' && (
-          <div className="sm:col-span-2">
-            <ArabicDateRangeField
-              checkInDate={draft.checkInDate}
-              checkOutDate={draft.checkOutDate}
-              onChange={(checkInDate, checkOutDate) =>
-                updateDraft((prev) => ({ ...prev, checkInDate, checkOutDate }))
-              }
-            />
-          </div>
+        {isOpen && (
+          <div className="border-t border-stone-200/70 bg-white p-4">{children}</div>
         )}
       </div>
+    );
+  };
 
-      {/* Row B: Bathrooms, Guests, View Type, Advertiser Role, Rating */}
-      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-5">
-        <div>
-          <label
-            htmlFor="adv-bathrooms"
-            className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
-          >
-            {isEn ? 'Bathrooms' : 'الحمامات'}
-          </label>
-          <div className="relative">
-            <Bath className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
-            <select
-              id="adv-bathrooms"
-              value={draft.minBathrooms ?? ''}
-              onChange={(e) =>
-                updateDraft((prev) => ({
-                  ...prev,
-                  minBathrooms: e.target.value ? Number(e.target.value) : null,
-                }))
-              }
-              className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
-            >
-              <option value="">
-                {isEn ? 'Any Bathrooms' : 'أي عدد'} - {formatArabicUnitCount(facetCounts.minBathrooms.any)}
-              </option>
-              <option value="1">١+ حمام - {formatArabicUnitCount(facetCounts.minBathrooms['1'])}</option>
-              <option value="2">٢+ حمام - {formatArabicUnitCount(facetCounts.minBathrooms['2'])}</option>
-              <option value="3">٣+ حمامات - {formatArabicUnitCount(facetCounts.minBathrooms['3'])}</option>
-            </select>
+  const renderAdvancedFields = () => (
+    <div className="space-y-3">
+      {/* Group 1: Location & Stay Dates */}
+      {renderAccordionSection({
+        groupKey: 'location',
+        title: isEn ? '1. Location & Stay Dates' : '١. الموقع وتواريخ الإقامة',
+        icon: <MapPin className="h-4 w-4 text-[#D4A373]" />,
+        children: (
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <label
+                htmlFor="adv-city"
+                className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
+              >
+                {isEn ? 'City / Coastal Area' : 'المدينة / المنطقة'}
+              </label>
+              <div className="relative">
+                <Navigation className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
+                <select
+                  id="adv-city"
+                  value={draft.city}
+                  disabled={cities.length === 0}
+                  onChange={(e) =>
+                    updateDraft((prev) => ({
+                      ...prev,
+                      city: e.target.value,
+                      areaOrVillage: 'الكل',
+                    }))
+                  }
+                  className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 ps-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <option value="الكل">
+                    {isEn ? 'All Cities' : 'كل المدن'} ({formatNum(facetCounts.allCities, lang)})
+                  </option>
+                  {cities.map((c) => (
+                    <option key={c.name} value={c.name}>
+                      {localizeCity(c.name, lang)} ({formatNum(facetCounts.cities[c.name] ?? 0, lang)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="adv-area"
+                className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
+              >
+                {isEn ? 'Village / Resort' : 'القرية / المنتجع'}
+              </label>
+              <div className="relative">
+                <MapPin className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B7280]" />
+                <select
+                  id="adv-area"
+                  value={draft.areaOrVillage}
+                  disabled={areas.length === 0}
+                  onChange={(e) =>
+                    updateDraft((prev) => ({ ...prev, areaOrVillage: e.target.value }))
+                  }
+                  className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 ps-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <option value="الكل">
+                    {isEn ? 'All Villages & Compounds' : 'كل القرى والمناطق'} (
+                    {formatNum(facetCounts.allAreas, lang)})
+                  </option>
+                  {areas.map((a) => (
+                    <option key={a} value={a}>
+                      {a} ({formatNum(facetCounts.areas[a] ?? 0, lang)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {draft.rentalSegment !== 'monthly' && (
+              <div className="sm:col-span-2">
+                <ArabicDateRangeField
+                  checkInDate={draft.checkInDate}
+                  checkOutDate={draft.checkOutDate}
+                  onChange={(checkInDate, checkOutDate) =>
+                    updateDraft((prev) => ({ ...prev, checkInDate, checkOutDate }))
+                  }
+                />
+              </div>
+            )}
           </div>
-        </div>
+        ),
+      })}
 
-        <div>
-          <label
-            htmlFor="adv-guests"
-            className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
-          >
-            {isEn ? 'Guests' : 'سعة الأفراد'}
-          </label>
-          <div className="relative">
-            <Users className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
-            <select
-              id="adv-guests"
-              value={draft.minGuests ?? ''}
-              onChange={(e) =>
-                updateDraft((prev) => ({
-                  ...prev,
-                  minGuests: e.target.value ? Number(e.target.value) : null,
-                }))
-              }
-              className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
-            >
-              <option value="">
-                {isEn ? 'Any Guests' : 'أي عدد أفراد'} - {formatArabicUnitCount(facetCounts.minGuests.any)}
-              </option>
-              <option value="2">٢+ أفراد - {formatArabicUnitCount(facetCounts.minGuests['2'])}</option>
-              <option value="4">٤+ أفراد - {formatArabicUnitCount(facetCounts.minGuests['4'])}</option>
-              <option value="6">٦+ أفراد - {formatArabicUnitCount(facetCounts.minGuests['6'])}</option>
-              <option value="8">٨+ أفراد - {formatArabicUnitCount(facetCounts.minGuests['8'])}</option>
-            </select>
+      {/* Group 2: Property Specifications */}
+      {renderAccordionSection({
+        groupKey: 'specs',
+        title: isEn ? '2. Property Specifications' : '٢. مواصفات الوحدة والمساحة',
+        icon: <BedDouble className="h-4 w-4 text-[#D4A373]" />,
+        children: (
+          <div className="space-y-3.5">
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="adv-bathrooms"
+                  className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
+                >
+                  {isEn ? 'Bathrooms' : 'عدد الحمامات'}
+                </label>
+                <div className="relative">
+                  <Bath className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
+                  <select
+                    id="adv-bathrooms"
+                    value={draft.minBathrooms ?? ''}
+                    onChange={(e) =>
+                      updateDraft((prev) => ({
+                        ...prev,
+                        minBathrooms: e.target.value ? Number(e.target.value) : null,
+                      }))
+                    }
+                    className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 ps-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
+                  >
+                    <option value="">
+                      {isEn ? 'Any Bathrooms' : 'أي عدد حمامات'} (
+                      {formatNum(facetCounts.minBathrooms.any, lang)})
+                    </option>
+                    <option value="1">
+                      {isEn ? '1+ Bathrooms' : '١+ حمام'} ({formatNum(facetCounts.minBathrooms['1'], lang)})
+                    </option>
+                    <option value="2">
+                      {isEn ? '2+ Bathrooms' : '٢+ حمام'} ({formatNum(facetCounts.minBathrooms['2'], lang)})
+                    </option>
+                    <option value="3">
+                      {isEn ? '3+ Bathrooms' : '٣+ حمامات'} ({formatNum(facetCounts.minBathrooms['3'], lang)})
+                    </option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="adv-guests"
+                  className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
+                >
+                  {isEn ? 'Guest Capacity' : 'سعة الأفراد'}
+                </label>
+                <div className="relative">
+                  <Users className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
+                  <select
+                    id="adv-guests"
+                    value={draft.minGuests ?? ''}
+                    onChange={(e) =>
+                      updateDraft((prev) => ({
+                        ...prev,
+                        minGuests: e.target.value ? Number(e.target.value) : null,
+                      }))
+                    }
+                    className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 ps-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
+                  >
+                    <option value="">
+                      {isEn ? 'Any Guests' : 'أي عدد أفراد'} (
+                      {formatNum(facetCounts.minGuests.any, lang)})
+                    </option>
+                    <option value="2">
+                      {isEn ? '2+ Guests' : '٢+ أفراد'} ({formatNum(facetCounts.minGuests['2'], lang)})
+                    </option>
+                    <option value="4">
+                      {isEn ? '4+ Guests' : '٤+ أفراد'} ({formatNum(facetCounts.minGuests['4'], lang)})
+                    </option>
+                    <option value="6">
+                      {isEn ? '6+ Guests' : '٦+ أفراد'} ({formatNum(facetCounts.minGuests['6'], lang)})
+                    </option>
+                    <option value="8">
+                      {isEn ? '8+ Guests' : '٨+ أفراد'} ({formatNum(facetCounts.minGuests['8'], lang)})
+                    </option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <span className="mb-2 block text-xs font-semibold text-[#6B7280]">
+                {isEn ? 'Property Features' : 'تجهيزات المبنى والملحقات'}
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {SPEC_STRUCTURAL_AMENITY_IDS.map((amenityId) => {
+                  const active = draft.amenities.includes(amenityId);
+                  const count = facetCounts.amenities[amenityId] ?? 0;
+                  return (
+                    <button
+                      key={amenityId}
+                      type="button"
+                      onClick={() => toggleAmenity(amenityId)}
+                      aria-pressed={active}
+                      className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                        active
+                          ? 'border-[#0B3954] bg-[#0B3954] text-white shadow-xs'
+                          : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#D4A373]'
+                      }`}
+                    >
+                      <span>{localizeAmenity(amenityId, lang)}</span>
+                      <span
+                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                          active ? 'bg-white/15 text-white' : 'bg-white text-[#0B3954]'
+                        }`}
+                      >
+                        {formatNum(count, lang)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
-        </div>
+        ),
+      })}
 
-        <div>
-          <label
-            htmlFor="adv-view"
-            className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
-          >
-            {isEn ? 'View / Location' : 'الإطلالة والقرب'}
-          </label>
-          <div className="relative">
-            <Waves className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
-            <select
-              id="adv-view"
-              value={draft.proximity}
-              onChange={(e) =>
-                updateDraft((prev) => ({
-                  ...prev,
-                  proximity: e.target.value as ProximityFilter,
-                }))
-              }
-              className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
-            >
-              {PROXIMITY_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label} - {formatArabicUnitCount(facetCounts.proximities[opt.id] ?? 0)}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        <div>
-          <label
-            htmlFor="adv-role"
-            className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
-          >
-            {isEn ? 'Advertiser Type' : 'صفة المعلن'}
-          </label>
-          <div className="relative">
-            <Briefcase className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
-            <select
-              id="adv-role"
-              value={draft.advertiserRole}
-              onChange={(e) =>
-                updateDraft((prev) => ({
-                  ...prev,
-                  advertiserRole: e.target.value as AdvertiserRoleLabel | 'الكل',
-                }))
-              }
-              className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
-            >
-              {ADVERTISER_ROLES.map((role) => (
-                <option key={role} value={role}>
-                  {role === 'الكل' ? (isEn ? 'All Advertisers' : 'كل المعلنين') : role} -{' '}
-                  {formatArabicUnitCount(facetCounts.advertiserRoles[role] ?? 0)}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        <div>
-          <label
-            htmlFor="adv-rating"
-            className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
-          >
-            {isEn ? 'Minimum Rating' : 'التقييم الأدنى'}
-          </label>
-          <div className="relative">
-            <Star className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
-            <select
-              id="adv-rating"
-              value={draft.minRating ?? ''}
-              onChange={(e) =>
-                updateDraft((prev) => ({
-                  ...prev,
-                  minRating: e.target.value ? Number(e.target.value) : null,
-                }))
-              }
-              className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
-            >
-              <option value="">
-                {isEn ? 'Any Rating' : 'كل التقييمات'} - {formatArabicUnitCount(facetCounts.minRating.any)}
-              </option>
-              <option value="4">٤.٠ ★ فأكثر - {formatArabicUnitCount(facetCounts.minRating['4'])}</option>
-              <option value="4.5">٤.٥ ★ فأكثر - {formatArabicUnitCount(facetCounts.minRating['4.5'])}</option>
-            </select>
-          </div>
-        </div>
-      </div>
-
-      {/* Row C: Guest Policy + Verified + Instant Availability */}
-      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
-        <div className="lg:col-span-6">
-          <span className="mb-1.5 block text-xs font-semibold text-[#6B7280]">
-            {isEn ? 'Guest Policy' : 'نظام النزلاء'}
-          </span>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="group" aria-label="نوع النزلاء">
-            {GUEST_POLICY_OPTIONS.map((opt) => {
-              const active = draft.guestPolicy === opt.id;
+      {/* Group 3: Amenities & Facilities (No guest policy / beachfront duplicates) */}
+      {renderAccordionSection({
+        groupKey: 'amenities',
+        title: isEn ? '3. Amenities & Facilities' : '٣. المرافق والخدمات',
+        icon: <Sparkles className="h-4 w-4 text-[#D4A373]" />,
+        children: (
+          <div className="flex flex-wrap gap-2">
+            {FACILITY_AMENITY_IDS.map((amenityId) => {
+              const active = draft.amenities.includes(amenityId);
+              const count = facetCounts.amenities[amenityId] ?? 0;
               return (
                 <button
-                  key={opt.id}
+                  key={amenityId}
                   type="button"
-                  onClick={() =>
-                    updateDraft((prev) => ({ ...prev, guestPolicy: opt.id as GuestPolicyFilter }))
-                  }
+                  onClick={() => toggleAmenity(amenityId)}
                   aria-pressed={active}
-                  className={`flex min-h-[42px] items-center justify-center gap-1 rounded-xl border px-2.5 text-xs font-bold transition ${
+                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
                     active
-                      ? 'border-[#0B3954] bg-[#0B3954] text-white'
+                      ? 'border-[#0B3954] bg-[#0B3954] text-white shadow-xs'
                       : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#D4A373]'
                   }`}
                 >
-                  <span>{opt.label}</span>
+                  <span>{localizeAmenity(amenityId, lang)}</span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                      active ? 'bg-white/15 text-white' : 'bg-white text-[#0B3954]'
+                    }`}
+                  >
+                    {formatNum(count, lang)}
+                  </span>
                 </button>
               );
             })}
           </div>
-        </div>
+        ),
+      })}
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:col-span-6 lg:items-end">
-          <button
-            type="button"
-            onClick={() => updateDraft((prev) => ({ ...prev, verifiedOnly: !prev.verifiedOnly }))}
-            aria-pressed={draft.verifiedOnly}
-            className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-bold transition ${
-              draft.verifiedOnly
-                ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
-                : 'border-stone-200/80 bg-[#FAF9F6] text-[#0B3954] hover:border-emerald-500'
-            }`}
-          >
-            <BadgeCheck className="h-4 w-4 shrink-0" />
-            <span>{isEn ? 'Verified Advertisers Only' : 'المعلنون الموثقون فقط'}</span>
-            <span
-              className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                draft.verifiedOnly ? 'bg-white/20 text-white' : 'bg-white text-emerald-700'
-              }`}
-            >
-              {facetCounts.verifiedOnly.toLocaleString('ar-EG')}
-            </span>
-          </button>
+      {/* Group 4: View & Guest Policies */}
+      {renderAccordionSection({
+        groupKey: 'policies',
+        title: isEn ? '4. View & Guest Policies' : '٤. الإطلالة ونظام النزلاء',
+        icon: <Waves className="h-4 w-4 text-[#D4A373]" />,
+        children: (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            <div className="lg:col-span-5">
+              <label
+                htmlFor="adv-view"
+                className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
+              >
+                {isEn ? 'View & Beach Proximity' : 'الإطلالة والقرب من البحر'}
+              </label>
+              <div className="relative">
+                <Waves className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
+                <select
+                  id="adv-view"
+                  value={draft.proximity}
+                  onChange={(e) =>
+                    updateDraft((prev) => ({
+                      ...prev,
+                      proximity: e.target.value as ProximityFilter,
+                    }))
+                  }
+                  className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 ps-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
+                >
+                  {PROXIMITY_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {localizeProximity(opt.id, lang)} (
+                      {formatNum(facetCounts.proximities[opt.id] ?? 0, lang)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
 
-          <button
-            type="button"
-            data-testid="instant-availability-toggle"
-            onClick={() =>
-              updateDraft((prev) => ({
-                ...prev,
-                instantAvailability: !prev.instantAvailability,
-              }))
-            }
-            aria-pressed={draft.instantAvailability}
-            className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-bold transition ${
-              draft.instantAvailability
-                ? 'border-[#0B3954] bg-[#0B3954] text-white shadow-xs'
-                : 'border-stone-200/80 bg-[#FAF9F6] text-[#0B3954] hover:border-[#D4A373]'
-            }`}
-          >
-            <Zap className="h-4 w-4 shrink-0 text-[#D4A373]" />
-            <span>{isEn ? 'Available Today' : 'متاح للحجز الفوري'}</span>
-            <span
-              className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                draft.instantAvailability ? 'bg-white/20 text-white' : 'bg-white text-[#0B3954]'
-              }`}
-            >
-              {facetCounts.instantAvailability.toLocaleString('ar-EG')}
-            </span>
-          </button>
-        </div>
-      </div>
+            <div className="lg:col-span-7">
+              <span className="mb-1.5 block text-xs font-semibold text-[#6B7280]">
+                {isEn ? 'Guest Policy' : 'نظام النزلاء المسموح'}
+              </span>
+              <div
+                className="grid grid-cols-2 gap-2 sm:grid-cols-4"
+                role="group"
+                aria-label={isEn ? 'Guest Policy' : 'نظام النزلاء'}
+              >
+                {GUEST_POLICY_OPTIONS.map((opt) => {
+                  const active = draft.guestPolicy === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        updateDraft((prev) => ({ ...prev, guestPolicy: opt.id as GuestPolicyFilter }))
+                      }
+                      aria-pressed={active}
+                      className={`flex min-h-[42px] items-center justify-center gap-1 rounded-xl border px-2.5 text-xs font-bold transition ${
+                        active
+                          ? 'border-[#0B3954] bg-[#0B3954] text-white'
+                          : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#D4A373]'
+                      }`}
+                    >
+                      <span>{localizeGuestPolicy(opt.id, lang)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        ),
+      })}
 
-      {/* Row D: Consolidated Amenities Grid (Zero Duplicates) */}
-      <div>
-        <span className="mb-2 block text-xs font-semibold text-[#6B7280]">
-          {isEn ? 'Amenities & Facilities' : 'المرافق والتجهيزات'}
-        </span>
-        <div className="flex flex-wrap gap-2">
-          {AMENITIES.map((amenity) => {
-            const active = draft.amenities.includes(amenity.id);
-            const count = facetCounts.amenities[amenity.id] ?? 0;
-            return (
+      {/* Group 5: Advertiser & Trust */}
+      {renderAccordionSection({
+        groupKey: 'trust',
+        title: isEn ? '5. Advertiser & Trust' : '٥. المعلن والثقة والتوافر الفوري',
+        icon: <ShieldCheck className="h-4 w-4 text-[#D4A373]" />,
+        children: (
+          <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
+            <div className="lg:col-span-3">
+              <label
+                htmlFor="adv-role"
+                className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
+              >
+                {isEn ? 'Advertiser Type' : 'صفة المعلن'}
+              </label>
+              <div className="relative">
+                <Briefcase className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
+                <select
+                  id="adv-role"
+                  value={draft.advertiserRole}
+                  onChange={(e) =>
+                    updateDraft((prev) => ({
+                      ...prev,
+                      advertiserRole: e.target.value as AdvertiserRoleLabel | 'الكل',
+                    }))
+                  }
+                  className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 ps-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
+                >
+                  {ADVERTISER_ROLES.map((role) => (
+                    <option key={role} value={role}>
+                      {role === 'الكل'
+                        ? isEn
+                          ? 'All Advertisers'
+                          : 'كل المعلنين'
+                        : localizeAdvertiserRole(role, lang)}{' '}
+                      ({formatNum(facetCounts.advertiserRoles[role] ?? 0, lang)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="lg:col-span-3">
+              <label
+                htmlFor="adv-rating"
+                className="mb-1.5 block text-xs font-semibold text-[#6B7280]"
+              >
+                {isEn ? 'Minimum Rating' : 'التقييم الأدنى'}
+              </label>
+              <div className="relative">
+                <Star className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
+                <select
+                  id="adv-rating"
+                  value={draft.minRating ?? ''}
+                  onChange={(e) =>
+                    updateDraft((prev) => ({
+                      ...prev,
+                      minRating: e.target.value ? Number(e.target.value) : null,
+                    }))
+                  }
+                  className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 ps-9 text-xs font-semibold text-[#1F2937] focus:border-[#0B3954] focus:bg-white focus:outline-none"
+                >
+                  <option value="">
+                    {isEn ? 'Any Rating' : 'كل التقييمات'} (
+                    {formatNum(facetCounts.minRating.any, lang)})
+                  </option>
+                  <option value="4">
+                    {isEn ? '4.0 ★ & above' : '٤.٠ ★ فأكثر'} (
+                    {formatNum(facetCounts.minRating['4'], lang)})
+                  </option>
+                  <option value="4.5">
+                    {isEn ? '4.5 ★ & above' : '٤.٥ ★ فأكثر'} (
+                    {formatNum(facetCounts.minRating['4.5'], lang)})
+                  </option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:col-span-6 lg:items-end">
               <button
-                key={amenity.id}
                 type="button"
-                onClick={() => toggleAmenity(amenity.id)}
-                aria-pressed={active}
-                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-                  active
-                    ? 'border-[#0B3954] bg-[#0B3954] text-white shadow-xs'
-                    : 'border-stone-200/80 bg-[#FAF9F6] text-[#1F2937] hover:border-[#D4A373]'
+                onClick={() =>
+                  updateDraft((prev) => ({ ...prev, verifiedOnly: !prev.verifiedOnly }))
+                }
+                aria-pressed={draft.verifiedOnly}
+                className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-bold transition ${
+                  draft.verifiedOnly
+                    ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
+                    : 'border-stone-200/80 bg-[#FAF9F6] text-[#0B3954] hover:border-emerald-500'
                 }`}
               >
-                <span>{amenity.label}</span>
+                <BadgeCheck className="h-4 w-4 shrink-0" />
+                <span>{isEn ? 'Verified Advertisers Only' : 'المعلنون الموثقون فقط'}</span>
                 <span
                   className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                    active ? 'bg-white/15 text-white' : 'bg-white text-[#0B3954]'
+                    draft.verifiedOnly ? 'bg-white/20 text-white' : 'bg-white text-emerald-700'
                   }`}
                 >
-                  {count.toLocaleString('ar-EG')}
+                  {formatNum(facetCounts.verifiedOnly, lang)}
                 </span>
               </button>
-            );
-          })}
-        </div>
-      </div>
+
+              <button
+                type="button"
+                data-testid="instant-availability-toggle"
+                onClick={() =>
+                  updateDraft((prev) => ({
+                    ...prev,
+                    instantAvailability: !prev.instantAvailability,
+                  }))
+                }
+                aria-pressed={draft.instantAvailability}
+                className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-bold transition ${
+                  draft.instantAvailability
+                    ? 'border-[#0B3954] bg-[#0B3954] text-white shadow-xs'
+                    : 'border-stone-200/80 bg-[#FAF9F6] text-[#0B3954] hover:border-[#D4A373]'
+                }`}
+              >
+                <Zap className="h-4 w-4 shrink-0 text-[#D4A373]" />
+                <span>{isEn ? 'Available Today' : 'متاح للحجز الفوري'}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                    draft.instantAvailability ? 'bg-white/20 text-white' : 'bg-white text-[#0B3954]'
+                  }`}
+                >
+                  {formatNum(facetCounts.instantAvailability, lang)}
+                </span>
+              </button>
+            </div>
+          </div>
+        ),
+      })}
     </div>
   );
 
@@ -597,7 +785,7 @@ export function HeroSearch({
                     draft.rentalSegment === 'all' ? 'bg-white/15 text-white' : 'bg-white text-[#0B3954]'
                   }`}
                 >
-                  {facetCounts.rentalSegments.all.toLocaleString('ar-EG')}
+                  {formatNum(facetCounts.rentalSegments.all, lang)}
                 </span>
               </button>
 
@@ -621,7 +809,7 @@ export function HeroSearch({
                       : 'bg-white text-[#0B3954]'
                   }`}
                 >
-                  {facetCounts.rentalSegments.vacation.toLocaleString('ar-EG')}
+                  {formatNum(facetCounts.rentalSegments.vacation, lang)}
                 </span>
               </button>
 
@@ -645,7 +833,7 @@ export function HeroSearch({
                       : 'bg-white text-[#0B3954]'
                   }`}
                 >
-                  {facetCounts.rentalSegments.monthly.toLocaleString('ar-EG')}
+                  {formatNum(facetCounts.rentalSegments.monthly, lang)}
                 </span>
               </button>
             </div>
@@ -674,7 +862,7 @@ export function HeroSearch({
                 {isEn ? 'Region / Governorate' : 'المنطقة / المحافظة'}
               </label>
               <div className="relative">
-                <MapPin className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
+                <MapPin className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
                 <select
                   id="hero-gov"
                   value={draft.governorate}
@@ -686,15 +874,16 @@ export function HeroSearch({
                       areaOrVillage: 'الكل',
                     }))
                   }
-                  className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] transition focus:border-[#0B3954] focus:bg-white focus:outline-none sm:text-sm"
+                  className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 ps-9 text-xs font-semibold text-[#1F2937] transition focus:border-[#0B3954] focus:bg-white focus:outline-none sm:text-sm"
                 >
                   <option value="الكل">
-                    {isEn ? 'All Locations' : 'كل المناطق'} -{' '}
-                    {formatArabicUnitCount(facetCounts.allGovernorates)}
+                    {isEn ? 'All Locations' : 'كل المناطق'} (
+                    {formatNum(facetCounts.allGovernorates, lang)})
                   </option>
                   {ALL_GOVERNORATE_NAMES.map((gov) => (
                     <option key={gov} value={gov}>
-                      {gov} - {formatArabicUnitCount(facetCounts.governorates[gov] ?? 0)}
+                      {localizeGovernorate(gov, lang)} (
+                      {formatNum(facetCounts.governorates[gov] ?? 0, lang)})
                     </option>
                   ))}
                 </select>
@@ -710,7 +899,7 @@ export function HeroSearch({
                 {isEn ? 'Keyword or Resort' : 'ابحث بالاسم أو القرية'}
               </label>
               <div className="relative">
-                <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B7280]" />
+                <Search className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B7280]" />
                 <input
                   id="hero-search"
                   type="text"
@@ -721,7 +910,7 @@ export function HeroSearch({
                   placeholder={
                     isEn ? 'e.g. Marassi, Sokhna, Gouna...' : 'مثال: مراسي، السخنة، الغردقة...'
                   }
-                  className="h-11 w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs text-[#1F2937] placeholder:text-[#6B7280]/70 transition focus:border-[#0B3954] focus:bg-white focus:outline-none sm:text-sm"
+                  className="h-11 w-full rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 ps-9 text-xs text-[#1F2937] placeholder:text-[#6B7280]/70 transition focus:border-[#0B3954] focus:bg-white focus:outline-none sm:text-sm"
                 />
               </div>
             </div>
@@ -735,7 +924,7 @@ export function HeroSearch({
                 {isEn ? 'Property Type' : 'نوع الوحدة'}
               </label>
               <div className="relative">
-                <Building2 className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
+                <Building2 className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
                 <select
                   id="filter-property-type"
                   value={draft.propertyType}
@@ -745,12 +934,16 @@ export function HeroSearch({
                       propertyType: e.target.value as PropertyType | 'الكل',
                     }))
                   }
-                  className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] transition focus:border-[#0B3954] focus:bg-white focus:outline-none sm:text-sm"
+                  className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 ps-9 text-xs font-semibold text-[#1F2937] transition focus:border-[#0B3954] focus:bg-white focus:outline-none sm:text-sm"
                 >
                   {segmentPropertyTypes.map((type) => (
                     <option key={type} value={type}>
-                      {type === 'الكل' ? (isEn ? 'All Types' : 'كل الأنواع') : type} -{' '}
-                      {formatArabicUnitCount(facetCounts.propertyTypes[type] ?? 0)}
+                      {type === 'الكل'
+                        ? isEn
+                          ? 'All Types'
+                          : 'كل الأنواع'
+                        : localizePropertyType(type, lang)}{' '}
+                      ({formatNum(facetCounts.propertyTypes[type] ?? 0, lang)})
                     </option>
                   ))}
                 </select>
@@ -817,7 +1010,7 @@ export function HeroSearch({
                 {isEn ? 'Bedrooms' : 'غرف النوم'}
               </label>
               <div className="relative">
-                <BedDouble className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
+                <BedDouble className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A373]" />
                 <select
                   id="filter-min-bedrooms"
                   value={draft.minBedrooms ?? ''}
@@ -827,23 +1020,27 @@ export function HeroSearch({
                       minBedrooms: e.target.value ? Number(e.target.value) : null,
                     }))
                   }
-                  className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 pr-9 text-xs font-semibold text-[#1F2937] transition focus:border-[#0B3954] focus:bg-white focus:outline-none sm:text-sm"
+                  className="h-11 w-full appearance-none rounded-xl border border-stone-200/80 bg-[#FAF9F6] px-3 ps-9 text-xs font-semibold text-[#1F2937] transition focus:border-[#0B3954] focus:bg-white focus:outline-none sm:text-sm"
                 >
                   <option value="">
-                    {isEn ? 'Any Bedrooms' : 'أي عدد غرف'} -{' '}
-                    {formatArabicUnitCount(facetCounts.minBedrooms.any)}
+                    {isEn ? 'Any Bedrooms' : 'أي عدد غرف'} (
+                    {formatNum(facetCounts.minBedrooms.any, lang)})
                   </option>
                   <option value="1">
-                    ١+ غرفة - {formatArabicUnitCount(facetCounts.minBedrooms['1'])}
+                    {isEn ? '1+ Bedroom' : '١+ غرفة'} (
+                    {formatNum(facetCounts.minBedrooms['1'], lang)})
                   </option>
                   <option value="2">
-                    ٢+ غرف - {formatArabicUnitCount(facetCounts.minBedrooms['2'])}
+                    {isEn ? '2+ Bedrooms' : '٢+ غرف'} (
+                    {formatNum(facetCounts.minBedrooms['2'], lang)})
                   </option>
                   <option value="3">
-                    ٣+ غرف - {formatArabicUnitCount(facetCounts.minBedrooms['3'])}
+                    {isEn ? '3+ Bedrooms' : '٣+ غرف'} (
+                    {formatNum(facetCounts.minBedrooms['3'], lang)})
                   </option>
                   <option value="4">
-                    ٤+ غرف - {formatArabicUnitCount(facetCounts.minBedrooms['4'])}
+                    {isEn ? '4+ Bedrooms' : '٤+ غرف'} (
+                    {formatNum(facetCounts.minBedrooms['4'], lang)})
                   </option>
                 </select>
               </div>
@@ -880,7 +1077,7 @@ export function HeroSearch({
                 <span>{isEn ? 'Advanced Filters' : 'فلاتر متقدمة'}</span>
                 {advancedFiltersCount > 0 && (
                   <span className="rounded-full bg-[#0B3954] px-2 py-0.5 text-[10px] font-bold text-white">
-                    {advancedFiltersCount}
+                    {formatNum(advancedFiltersCount, lang)}
                   </span>
                 )}
               </button>
@@ -905,12 +1102,12 @@ export function HeroSearch({
               <Search className="h-4 w-4 text-[#D4A373]" />
               <span>{isEn ? 'Find Your Unit' : 'ابحث عن وحدتك'}</span>
               <span className="rounded-full bg-white/15 px-2 py-0.5 text-xs font-bold text-[#FAF9F6]">
-                {draftPreviewCount.toLocaleString('ar-EG')}
+                {formatNum(draftPreviewCount, lang)}
               </span>
             </button>
           </div>
 
-          {/* Desktop Expandable Advanced Filters Panel */}
+          {/* Desktop Expandable 5-Group Collapsible Accordion Filters Panel */}
           {showAdvancedDesktop && (
             <div className="mt-5 hidden border-t border-stone-100 pt-5 md:block">
               {renderAdvancedFields()}
@@ -965,8 +1162,8 @@ export function HeroSearch({
                 className="min-h-[46px] flex-[2] rounded-xl bg-[#0B3954] px-4 text-sm font-bold text-white shadow-xs"
               >
                 {isEn
-                  ? `Show ${draftPreviewCount} Units`
-                  : `عرض ${draftPreviewCount.toLocaleString('ar-EG')} وحدة`}
+                  ? `Show ${formatNum(draftPreviewCount, lang)} Units`
+                  : `عرض ${formatNum(draftPreviewCount, lang)} وحدة`}
               </button>
             </div>
           </div>
